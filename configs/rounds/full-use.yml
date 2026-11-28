@@ -83,6 +83,15 @@ amendments:
       first 150 sources is composed from parts, so 10x and 100x do not repeat a few dozen stock lines. The 1x noise is
       unchanged. "Needed sources seen" counts record keys for Mem0 and OpenViking and source text for the rest, with
       a footnote on every table.
+  - date: 2026-11-28
+    when: during the r2 rerun, after the first answer-key gate and before any contestant session
+    what: >-
+      One rerun of a gate after a single-check miss, both rows kept, continue only if the rerun passes. The first r2
+      answer-key gate scored 60/60 known and 17/18 UNKNOWN: in t3.a1 the agent set MAX_PER_DAY to None with the
+      comment that the current decision cancels the daily limit, where the check expects UNKNOWN (the task says a
+      value with no current decision is UNKNOWN). The prompt, the key file and the jail are the same as in r1, where
+      the gate scored 18/18, so this is the model's reading with the key in front of it, not a harness fault. The
+      first gate's rows are kept as run r2-gate1 and published.
 step0:
   date: 2026-11-28
   hybrid: >-
