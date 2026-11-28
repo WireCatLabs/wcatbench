@@ -474,6 +474,23 @@ def trial_full_use_summary(
     typer.echo(json.dumps(rows, ensure_ascii=False, indent=1))
 
 
+@trial_app.command("full-use-sheets")
+def trial_full_use_sheets(
+    runs: Annotated[list[str], typer.Argument(help="Run folders under runs/.")],
+    out: Annotated[Path, typer.Option("--out", help="Folder for the sheets; blind-map.json goes beside it.")],
+    size: Annotated[str, typer.Option("--size")] = "1x",
+    contestant: Annotated[list[str] | None, typer.Option("--contestant", help="Only these contestants.")] = None,
+) -> None:
+    """Blind sheets for some runs and contestants, so a judge can score a contestant as soon as it is complete."""
+    from wcatbench.pipeline import full_use_report
+
+    home = get_settings().home
+    mapping = full_use_report.blind_sheets(
+        [home / "runs" / name for name in runs], out, size=size, contestants=set(contestant) if contestant else None
+    )
+    typer.echo(f"{sum(len(m) for m in mapping.values())} answers on {len(mapping)} sheets in {out}")
+
+
 @trial_app.command("full-use-judge")
 def trial_full_use_judge(
     sheets: Annotated[Path, typer.Argument(help="Folder of blind sheets.")],
