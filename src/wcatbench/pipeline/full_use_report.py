@@ -242,7 +242,9 @@ def metrics(run: Path, datasets: dict[str, Path], memo_dbs: dict[str, Path] | No
                 "recall": mean([x * 100 for x in recalls]),
                 "mrr": mean([q["mrr"] for q in quality if q["mrr"] is not None]),
                 "precision": mean([q["precision"] * 100 for q in quality if q["precision"] is not None]),
-                "input_tokens": mean([r["usage"]["input_tokens"] for r in done]),
+                "input_tokens": mean(
+                    [input_tokens(r | ({"agent": "claude"} if "claude" in run.name else {})) for r in done]
+                ),
                 "output_tokens": mean([r["usage"]["output_tokens"] for r in done]),
                 "seconds_median": median([r["seconds"] for r in done]),
                 "search_seconds_median": round(statistics.median(search_seconds), 2) if search_seconds else None,
@@ -264,6 +266,19 @@ TOOL_WORDS = re.compile(r"(?i)\b(memo|ripgrep|rg|grep|mem0|openviking|viking|mem
 # `file://` links, OpenViking's `viking://` URIs, a bank or archive file.
 REFS = re.compile(r"(?:file|viking)://\S+|\b(?:msg:\S+|document:\d+)|\b(?:r\d{4})\b")
 PATHS = re.compile(r"[\w./\-\[\]]*/[\w.\-]+\.(?:md|json|mbox|vtt|docx|txt|py|yml|yaml)\b")
+
+
+def input_tokens(row: dict[str, Any]) -> int:
+    """All input the model read, cached included. Hermes reports input without the cached part (its usage_pricing
+    normalize_usage subtracts it); the Claude agent already adds the cache to input_tokens."""
+    usage = row["usage"]
+    if str(row.get("provider", "")).startswith("claude") or row.get("agent") == "claude":
+        return int(usage["input_tokens"])
+    return (
+        int(usage["input_tokens"])
+        + int(usage.get("cache_read_tokens") or 0)
+        + int(usage.get("cache_write_tokens") or 0)
+    )
 
 
 def masked(text: str) -> str:
