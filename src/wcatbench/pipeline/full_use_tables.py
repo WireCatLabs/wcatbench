@@ -241,8 +241,8 @@ SEEN_NOTE = (
     '"Needed sources seen" is the share of a task\'s rule sources that reached the agent. It is counted by record '
     "key where the tool names its records (Mem0, OpenViking), and by the source's own text where it does not (memo, "
     "the raw export, memo under hard limits): Mem0 and OpenViking return rewritten text that a text probe cannot "
-    "match. It is n/a for Memory Bank, whose bank is prose with no source identity. Mem0's reranker only reorders "
-    "the k hits its vector search already found: it cannot bring in a source the search missed."
+    "match. It is n/a for Memory Bank, whose bank is prose with no source identity. Mem0 runs with its default "
+    "config, reranker off."
 )
 
 

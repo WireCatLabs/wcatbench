@@ -102,8 +102,13 @@ amendments:
       refusal. Keys and tokens reach the jail through bwrap's environment, not its command line, and every saved
       file of a session is scrubbed of them. memo-full gets a fresh HOME per session and its store is hashed before
       and after each session. OpenViking paths are normalized before the resources check. One mask token for the
-      judge. Mem0's reranker gets 2000 output tokens, since the default 100 can leave a reasoning model with no
-      score, and Mem0 only reorders the k hits it already has.
+      judge.
+  - date: 2026-11-28
+    when: after the r2 Mem0 pilot, before any scored Mem0 session (NEED-144 A)
+    what: >-
+      Mem0 runs with its default config, reranker off, as it ships. The reranker only reorders the hits its search
+      already has, and here it made a search take about 40 s: both pilot sessions with it timed out at 900 s. Those
+      two sessions are kept, set aside. The store stays rebuilt in date order.
 step0:
   date: 2026-11-28
   hybrid: >-

@@ -506,8 +506,6 @@ class FullUseRound:
         """An adapter store, built once per size; the forgotten records are deleted through the store's own API."""
         name = STORE_OF[contestant]
         store = registry.load("stores", name)()
-        if contestant == "mem0-oss":
-            store.rerank = True
         workdir = self.stores / contestant
         store.open("full-use", workdir, datetime.now(UTC))
         forgotten = {s["id"] for s in content.SOURCES if s.get("deleted") or s.get("revoked")}
