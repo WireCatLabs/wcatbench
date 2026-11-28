@@ -285,9 +285,13 @@ TOOL_WORDS = re.compile(r"(?i)\b(memo|ripgrep|rg|grep|mem0|openviking|viking|mem
 # A record reference or a path names the tool as surely as its name does: memo's `msg:`/`document:` refs and
 # `file://` links, OpenViking's `viking://` URIs, a bank or archive file.
 REFS = re.compile(r"(?:file|viking)://\S+|\b(?:msg:\S+|document:\d+)|\b(?:r\d{4})\b")
-# Any path of two or more parts (archive/notes/x.md, memory-bank/decisions/ADR-003.md, /work/...), and any file name
-# with an extension, so the folder layout of a tool cannot tell the judge which tool answered.
-PATHS = re.compile(r"(?:[\w.\-\[\]]+)?(?:/[\w.\-\[\]]+)+/?|\b[\w.\-]+\.(?:md|json|mbox|vtt|docx|txt|py|yml|yaml)\b")
+# A path under a root a tool uses (archive/, memory-bank/, notes/, an absolute /work or /home path) and any file name
+# with an extension. A bare slash stays: "Europe/Moscow", "100 запросов/мин" and "3/5" are answers, not paths.
+PATHS = re.compile(
+    r"(?:(?<![\w/])(?:archive|memory-bank|notes|export|inbox|resources)/[\w.\-\[\]/]*"
+    r"|(?<![\w/])/(?:work|home|out|tmp|var)(?:/[\w.\-\[\]]+)*/?"
+    r"|\b[\w.\-]+\.(?:md|json|jsonl|mbox|vtt|docx|txt|py|yml|yaml)\b)"
+)
 MASK = "[masked]"
 
 

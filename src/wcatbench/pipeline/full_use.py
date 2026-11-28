@@ -113,11 +113,13 @@ LEAK_MARKERS = (*staged.FORBIDDEN, "company_round", "qkeys.json", "wcat-dapi-ful
 # The jail's TZ for every contestant. memo prints its zone in every search header, and the zone is a key answer
 # (QUIET_TIMEZONE, q11), so memo must not get one the others do not.
 SESSION_TZ = "UTC"
+PER_SESSION = ("home", "memo-state", "memo-cache")
 MEMO_STORE = frozenset({"home", "memo-config", "memo-state", "memo-cache", "wirecat-state", "wirecat-config"})
 
 
-def memo_env(root: Path, home: Path | None = None) -> dict[str, str]:
-    home = home or root / "home"
+def memo_env(root: Path, fresh: dict[str, Path] | None = None) -> dict[str, str]:
+    fresh = fresh or {}
+    home = fresh.get("home", root / "home")
     return {
         "PATH": f"{TOOLS}/timed:{BIN}:{NODE}/bin:/usr/local/bin:/usr/bin:/bin",
         "HOME": str(home),
@@ -126,8 +128,8 @@ def memo_env(root: Path, home: Path | None = None) -> dict[str, str]:
         "XDG_DATA_HOME": str(home / ".local/share"),
         "XDG_CACHE_HOME": str(home / ".cache"),
         "MEMO_CONFIG_DIR": str(root / "memo-config"),
-        "MEMO_STATE_DIR": str(root / "memo-state"),
-        "MEMO_CACHE_DIR": str(root / "memo-cache"),
+        "MEMO_STATE_DIR": str(fresh.get("memo-state", root / "memo-state")),
+        "MEMO_CACHE_DIR": str(fresh.get("memo-cache", root / "memo-cache")),
         "WIRECAT_STATE_DIR": str(root / "wirecat-state"),
         "WIRECAT_CONFIG_DIR": str(root / "wirecat-config"),
         "MESSAGING_STORE": str(root / "wirecat-state" / "wirecat.db"),
@@ -573,24 +575,31 @@ class FullUseRound:
         if kind == "memo":
             root = self.memo().root
             # Only memo's own store: the imported raw files (and the revoked folder) stay outside the jail, so
-            # forgetting does not depend on the agent choosing not to open them. HOME and the XDG folders are a
-            # fresh copy per session, so nothing a session leaves there reaches the next one.
-            home = root / "home"
-            if trial is not None and home.exists():
-                home = trial / "memo-home"
-                if not home.exists():
-                    shutil.copytree(root / "home", home, symlinks=True)
+            # forgetting does not depend on the agent choosing not to open them. HOME, the XDG folders and memo's
+            # state and cache are a fresh copy per session: memo-state/runs logs every command's argv (earlier
+            # sessions' queries, the build's forget-check markers), so it is left out of the copy.
+            fresh = {
+                name: self.fresh_copy(root / name, trial / "memo-session" / name) if trial else root / name
+                for name in PER_SESSION
+                if (root / name).exists()
+            }
             store = tuple(
                 (entry, str(entry))
                 for entry in sorted(root.iterdir() if root.exists() else ())
-                if entry.is_dir() and entry.name in MEMO_STORE and entry.name != "home"
+                if entry.is_dir() and entry.name in MEMO_STORE and entry.name not in PER_SESSION
             )
             return Tools(
                 read_only=(NODE, MEMO_CLI, TOOLS),
-                writable=(*store, (home, str(home))) if home.exists() else store,
-                env=memo_env(root, home),
+                writable=(*store, *((path, str(path)) for path in fresh.values())),
+                env=memo_env(root, fresh),
             )
         return None
+
+    @staticmethod
+    def fresh_copy(source: Path, into: Path) -> Path:
+        if not into.exists():
+            shutil.copytree(source, into, symlinks=True, ignore=shutil.ignore_patterns("runs"))
+        return into
 
     def prompt(self, contestant: str, qid: str, into: Path, entry: dict[str, Any] | None) -> str:
         shutil.copytree(self.dataset / "project", into)

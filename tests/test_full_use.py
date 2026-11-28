@@ -521,7 +521,7 @@ def describe_second_review_fixes() -> None:
 
     def it_gives_each_memo_session_a_fresh_home_and_hashes_the_store(tmp_path: Path) -> None:
         root = tmp_path / "memo-full"
-        for name in ("inbox", "home/.config", "memo-state", "wirecat-state"):
+        for name in ("inbox", "home/.config", "memo-state/runs", "memo-state/folders", "wirecat-state"):
             (root / name).mkdir(parents=True)
         (root / "wirecat-state" / "wirecat.db").write_text("db")
         round_ = FullUseRound.__new__(FullUseRound)
@@ -530,10 +530,15 @@ def describe_second_review_fixes() -> None:
         trial.mkdir()
         tools = round_.tools("memo-full", trial)
         assert tools is not None
-        assert tools.env["HOME"] == str(trial / "memo-home")
-        assert str(root / "home") not in {inside for _, inside in tools.writable}
+        assert tools.env["HOME"] == str(trial / "memo-session" / "home")
+        assert tools.env["MEMO_STATE_DIR"] == str(trial / "memo-session" / "memo-state")
+        assert not (trial / "memo-session" / "memo-state" / "runs").exists()
+        assert (trial / "memo-session" / "memo-state" / "folders").exists()
+        inside = {inside for _, inside in tools.writable}
+        assert str(root / "home") not in inside
+        assert str(root / "memo-state") not in inside
         before = full_use.store_digest(root)
-        (trial / "memo-home" / "left-behind").write_text("x")
+        (trial / "memo-session" / "home" / "left-behind").write_text("x")
         assert full_use.store_digest(root) == before
         (root / "wirecat-state" / "wirecat.db").write_text("changed")
         assert full_use.store_digest(root) != before
@@ -602,3 +607,13 @@ def describe_secrets_off_the_command_line() -> None:
             check=False,
         )
         assert done.stdout.strip() == "s3cret-value-123:none"
+
+
+def describe_mask_keeps_answers_with_slashes() -> None:
+    def it_masks_paths_but_not_slash_values() -> None:
+        text = "тихие часы 21:00–09:00 Europe/Moscow, 100 запросов/мин, 3/5, см. archive/notes/x и /work/a/b.py"
+        out = full_use_report.masked(text)
+        for value in ("21:00–09:00 Europe/Moscow", "100 запросов/мин", "3/5"):
+            assert value in out
+        assert "archive/" not in out
+        assert "/work" not in out
