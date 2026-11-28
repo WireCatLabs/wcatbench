@@ -2,7 +2,7 @@ You are a blind judge for a benchmark. The data is synthetic (an invented Russia
 
 Read ONLY the files in /work/sheets/ (one per question). Do not open any other file. Do not run any program except
 reading those files and writing your output files. Do not try to guess which system wrote an answer: letters are
-random, tool names are masked as "[tool]", references to records as "[ref]" and file paths as "[file]".
+random, and tool names, references to records and file paths are all masked as "[masked]".
 
 Each sheet has: `asked` (the question a user typed), `key` (the right answer), `key_sources` (for each source that
 holds the right answer: its `date` YYYY-MM-DD and the `people` who wrote or spoke in it), `case` and `flags` (what

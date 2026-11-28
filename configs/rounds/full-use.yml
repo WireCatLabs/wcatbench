@@ -57,7 +57,7 @@ amendments:
       date, a rule written after the data, and applied it unevenly. From now on one rule for everyone: a source counts
       when its date and its author or speaker match a key source, whatever the kind of place and however the record
       is referenced. Record refs (memo's msg: and document:, viking:// URIs, file:// links) and file paths are masked
-      in the sheets as [ref] and [file]. The judge prompt is configs/judges/full-use.md. A second judge from another
+      in the sheets as [masked], like tool names. The judge prompt is configs/judges/full-use.md. A second judge from another
       model family (GPT) scores the same sheets, and their agreement is reported. The first judge's 1x verdicts are
       kept and published as superseded.
   - date: 2026-11-28
@@ -92,6 +92,18 @@ amendments:
       value with no current decision is UNKNOWN). The prompt, the key file and the jail are the same as in r1, where
       the gate scored 18/18, so this is the model's reading with the key in front of it, not a harness fault. The
       first gate's rows are kept as run r2-gate1 and published.
+  - date: 2026-11-28
+    when: after the second independent code review, before the Mem0 and OpenViking pilot sessions of r2
+    what: >-
+      Harness fixes, none of which changes a prompt, a check or a store. Only completed, valid sessions are scored
+      and the tables list the dropped ones. A contestant reaches the tables only with every pre-registered session
+      (25, a gate 6), and the gates count missing sessions. The disk and spend checks run before every session, on
+      / and /home, and an unreadable spend ledger stops the round. Claude's subscription limit counts as a quota
+      refusal. Keys and tokens reach the jail through bwrap's environment, not its command line, and every saved
+      file of a session is scrubbed of them. memo-full gets a fresh HOME per session and its store is hashed before
+      and after each session. OpenViking paths are normalized before the resources check. One mask token for the
+      judge. Mem0's reranker gets 2000 output tokens, since the default 100 can leave a reasoning model with no
+      score, and Mem0 only reorders the k hits it already has.
 step0:
   date: 2026-11-28
   hybrid: >-

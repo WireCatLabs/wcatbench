@@ -41,7 +41,14 @@ def memory(root: str, llm: str, embedder: str, rerank: bool = False) -> Memory:
     reranker = {
         "reranker": {
             "provider": "llm_reranker",
-            "config": {"llm": {"provider": "openai", "config": {"model": llm, "is_reasoning_model": True}}},
+            # Its default max_tokens is 100; a reasoning model can spend that on reasoning and return no score,
+            # which Mem0 turns into 0.5 for every hit, leaving the order unchanged.
+            "config": {
+                "llm": {
+                    "provider": "openai",
+                    "config": {"model": llm, "is_reasoning_model": True, "max_tokens": 2000},
+                }
+            },
         }
     }
     return Memory.from_config(

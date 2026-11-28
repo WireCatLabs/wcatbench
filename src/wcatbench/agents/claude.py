@@ -63,6 +63,9 @@ class ClaudeAgent:
     def version(self) -> str:
         return f"claude-code {self.binary.name}"
 
+    def secrets(self) -> list[str]:
+        return [token()]
+
     def jail(self, workspace: Path, out: Path, tools: Tools | None = None, secret: str = "") -> Jail:  # nosec B107
         tools = tools or Tools()
         config = out / "claude-config"
@@ -80,12 +83,11 @@ class ClaudeAgent:
         }
         # The jail clears the environment; this drops an API key a tool's env might carry, so nothing bills the API.
         env = {key: value for key, value in env.items() if not key.startswith("ANTHROPIC_")}
-        if secret:
-            env["CLAUDE_CODE_OAUTH_TOKEN"] = secret
         return Jail(
             read_only=(self.binary, *tools.read_only),
             writable=((workspace, "/work"), (out, "/out"), *tools.writable),
             env=env,
+            secret_env={"CLAUDE_CODE_OAUTH_TOKEN": secret} if secret else {},
         )
 
     def argv(self, prompt: str) -> list[str]:
@@ -112,8 +114,10 @@ class ClaudeAgent:
         started = time.perf_counter()
         outcome = Outcome.COMPLETED
         try:
+            jail = self.jail(workspace, out, tools, secret)
             done = subprocess.run(  # noqa: S603  # nosec B603
-                self.jail(workspace, out, tools, secret).command(self.argv(prompt)),
+                jail.command(self.argv(prompt)),
+                env=jail.environ() or None,
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,

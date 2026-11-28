@@ -173,7 +173,10 @@ class Proxy:
                 with proxy.lock:
                     hits = proxy.store.search(query, k)
                 seconds = round(time.perf_counter() - started, 3)
-                rows = [{"rank": n, "text": hit.text or "", "keys": list(hit.keys)} for n, hit in enumerate(hits, 1)]
+                rows = [
+                    {"rank": n, "text": hit.text or "", "keys": list(hit.keys), "score": hit.score}
+                    for n, hit in enumerate(hits, 1)
+                ]
                 if proxy.log is not None:
                     with proxy.log.open("a") as lines:
                         lines.write(
@@ -190,7 +193,7 @@ class Proxy:
                 """OpenViking's own commands; `find` folds to whole records like `search`, the rest pass through."""
                 cmd = fields.get("cmd", "")
                 started = time.perf_counter()
-                status, keys = 200, []
+                status, keys, texts = 200, [], []
                 body: Any = None
                 try:
                     with proxy.lock:
@@ -199,6 +202,7 @@ class Proxy:
                             hits = proxy.store.search(fields.get("q", ""), k)
                             body = [{"rank": n, "text": hit.text or ""} for n, hit in enumerate(hits, 1)]
                             keys = [list(hit.keys) for hit in hits]
+                            texts = [hit.text or "" for hit in hits]
                         else:
                             body, keys = proxy.store.browse(cmd, fields)
                 except ValueError as error:
@@ -210,7 +214,10 @@ class Proxy:
                         if cmd == "find":
                             row |= {
                                 "q": fields.get("q", ""),
-                                "hits": [{"rank": n, "keys": hit_keys} for n, hit_keys in enumerate(keys, 1)],
+                                "hits": [
+                                    {"rank": n, "keys": hit_keys, "text": text}
+                                    for n, (hit_keys, text) in enumerate(zip(keys, texts, strict=True), 1)
+                                ],
                             }
                         lines.write(json.dumps(row, ensure_ascii=False) + "\n")
                 encoded = json.dumps(body, ensure_ascii=False, default=str).encode()

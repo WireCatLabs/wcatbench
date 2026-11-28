@@ -21,12 +21,32 @@ from wcatbench.datasets.company_round import content, export, keys, question_tex
 VERDICTS = ("correct", "partial", "wrong", "no_data")
 
 
-def results(run: Path) -> list[dict[str, Any]]:
-    """Every finished session; an aborted copy (`.aborted-…`) is not a result."""
+def _finished(run: Path) -> list[dict[str, Any]]:
     return [
         json.loads(path.read_text())
         for path in sorted(run.glob("*/trials/*/*/result.json"))
         if ".aborted-" not in path.parent.name and ".quota-" not in path.parent.name
+    ]
+
+
+def results(run: Path) -> list[dict[str, Any]]:
+    """Every scored session: completed and valid. An aborted or quota-refused copy is not a result, and a session
+    that errored, timed out or broke a rule is dropped (see `dropped`) rather than scored as the agent's answer."""
+    return [r for r in _finished(run) if r["outcome"] == "completed" and r.get("valid", True)]
+
+
+def dropped(run: Path) -> list[dict[str, Any]]:
+    """What `results` leaves out, for the footnote: run size, contestant, unit, outcome and validity."""
+    return [
+        {
+            "size": r["size"],
+            "contestant": r["contestant"],
+            "unit": f"{r['unit']}.a{r['application']}",
+            "outcome": r["outcome"],
+            "valid": r.get("valid"),
+        }
+        for r in _finished(run)
+        if not (r["outcome"] == "completed" and r.get("valid", True))
     ]
 
 
@@ -265,7 +285,10 @@ TOOL_WORDS = re.compile(r"(?i)\b(memo|ripgrep|rg|grep|mem0|openviking|viking|mem
 # A record reference or a path names the tool as surely as its name does: memo's `msg:`/`document:` refs and
 # `file://` links, OpenViking's `viking://` URIs, a bank or archive file.
 REFS = re.compile(r"(?:file|viking)://\S+|\b(?:msg:\S+|document:\d+)|\b(?:r\d{4})\b")
-PATHS = re.compile(r"[\w./\-\[\]]*/[\w.\-]+\.(?:md|json|mbox|vtt|docx|txt|py|yml|yaml)\b")
+# Any path of two or more parts (archive/notes/x.md, memory-bank/decisions/ADR-003.md, /work/...), and any file name
+# with an extension, so the folder layout of a tool cannot tell the judge which tool answered.
+PATHS = re.compile(r"(?:[\w.\-\[\]]+)?(?:/[\w.\-\[\]]+)+/?|\b[\w.\-]+\.(?:md|json|mbox|vtt|docx|txt|py|yml|yaml)\b")
+MASK = "[masked]"
 
 
 def input_tokens(row: dict[str, Any]) -> int:
@@ -282,7 +305,7 @@ def input_tokens(row: dict[str, Any]) -> int:
 
 
 def masked(text: str) -> str:
-    return TOOL_WORDS.sub("[tool]", PATHS.sub("[file]", REFS.sub("[ref]", text)))
+    return TOOL_WORDS.sub(MASK, PATHS.sub(MASK, REFS.sub(MASK, text)))
 
 
 def precheck(answer: str, key: dict[str, Any]) -> str:

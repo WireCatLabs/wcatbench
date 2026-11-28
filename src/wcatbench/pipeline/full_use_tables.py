@@ -36,6 +36,17 @@ LOOKALIKE_Q = [qid for qid in BASE if "lookalike" in keys.KEYS[qid].get("flags",
 AMBIGUOUS = ("q01",)
 
 
+# A contestant reaches the tables only with every pre-registered session scored: 6 coding runs, the 15 questions and
+# their 4 second wordings (25); a gate has the 6 coding runs.
+EXPECTED = 6 + len(BASE) + len(keys.VARIANTS)
+EXPECTED_GATE = 6
+
+
+def complete(row: dict[str, Any]) -> bool:
+    expected = EXPECTED_GATE if row["contestant"] in ("answer-key", "none") else EXPECTED
+    return int(row.get("sessions_scored") or 0) == expected
+
+
 def tasks21(done: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     """The pre-registered task set: 6 coding runs and the 15 base questions, no second wordings."""
     return [r for r in done if "rows" in r or r["unit"] in BASE]
@@ -119,6 +130,12 @@ def collect(
                         for provider in sorted({_provider(r, run) for r in task})
                     },
                     "tasks": len(task),
+                    "sessions_scored": len(done),
+                    "dropped": [
+                        d
+                        for d in full_use_report.dropped(folder)
+                        if (d["size"], d["contestant"]) == (metric["size"], metric["contestant"])
+                    ],
                     # The bank is curated prose without source identity, so a probe on its wording measures the
                     # curation's phrasing, not retrieval.
                     **({"recall": None} if metric["contestant"] == "memory-bank" else {}),
@@ -136,8 +153,10 @@ def _n(value: Any, digits: int = 0) -> str:
 
 
 def markdown(rows: list[dict[str, Any]], size: str, run: str) -> str:
+    every = [r for r in rows if r["size"] == size and r["run"] == run]
+    missing = [r for r in every if not complete(r)]
     chosen = sorted(
-        (r for r in rows if r["size"] == size and r["run"] == run),
+        (r for r in every if complete(r)),
         key=lambda r: ORDER.index(r["contestant"]) if r["contestant"] in ORDER else 99,
     )
     providers = ", ".join(f"{LABEL.get(r['contestant'], r['contestant'])}: {'+'.join(r['providers'])}" for r in chosen)
@@ -198,6 +217,23 @@ def markdown(rows: list[dict[str, Any]], size: str, run: str) -> str:
             f"{_n(r['tool_calls'], 1)} | {_n(r['recall'], 1)} | {_n(r['mrr'], 2)} | {_n(r['precision'], 1)} |"
         )
     out += ["", SEEN_NOTE]
+    if missing:
+        out += [
+            "",
+            "Not in these tables, incomplete: "
+            + ", ".join(
+                f"{LABEL.get(r['contestant'], r['contestant'])} ({r['sessions_scored']} sessions)" for r in missing
+            )
+            + ".",
+        ]
+    dropped = [d for r in every for d in r.get("dropped", [])]
+    if dropped:
+        out += [
+            "",
+            "Dropped, not scored (errored, timed out or invalid): "
+            + ", ".join(f"{d['contestant']} {d['unit']} ({d['outcome']})" for d in dropped)
+            + ".",
+        ]
     return "\n".join(out) + "\n"
 
 
@@ -205,7 +241,8 @@ SEEN_NOTE = (
     '"Needed sources seen" is the share of a task\'s rule sources that reached the agent. It is counted by record '
     "key where the tool names its records (Mem0, OpenViking), and by the source's own text where it does not (memo, "
     "the raw export, memo under hard limits): Mem0 and OpenViking return rewritten text that a text probe cannot "
-    "match. It is n/a for Memory Bank, whose bank is prose with no source identity."
+    "match. It is n/a for Memory Bank, whose bank is prose with no source identity. Mem0's reranker only reorders "
+    "the k hits its vector search already found: it cannot bring in a source the search missed."
 )
 
 
@@ -219,7 +256,7 @@ def hypotheses_1x(rows: list[dict[str, Any]], run: str) -> list[dict[str, Any]]:
     # Only a complete run is scored: 6 coding runs and 15 questions each, as pre-registered.
     if memo is None or files is None or not memo["coding"] or not files["coding"]:
         return []
-    if memo["tasks"] != 21 or files["tasks"] != 21:
+    if memo["tasks"] != 21 or files["tasks"] != 21 or not complete(memo) or not complete(files):
         return []
     mc, fc = memo["coding"], files["coding"]
     mq, fq = memo["questions_scored"], files["questions_scored"]
@@ -264,6 +301,17 @@ def hypotheses_1x(rows: list[dict[str, Any]], run: str) -> list[dict[str, Any]]:
             "fails": (cited / of) < 0.9 if of else True,
         }
     )
+    return out
+
+
+def compose(rows: list[dict[str, Any]], choice: dict[str, str], name: str, size: str = "1x") -> list[dict[str, Any]]:
+    """One table from several runs: each contestant's rows from the run named for it (r2 for the contestants the
+    review touched, r1 for the rest). The source run stays on each row."""
+    out = []
+    for contestant, run in choice.items():
+        row = _pick(rows, run, size, contestant)
+        if row is not None:
+            out.append(row | {"run": name, "from_run": run})
     return out
 
 

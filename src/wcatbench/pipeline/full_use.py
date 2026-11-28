@@ -25,6 +25,8 @@ from loguru import logger
 
 from wcatbench.agents.hermes import Tools, tool_activity
 from wcatbench.core import dataset_files, registry
+from wcatbench.core.errors import PermanentError
+from wcatbench.core.secrets import redact_tree
 from wcatbench.core.types import Outcome, Record
 from wcatbench.datasets.company_round import content
 from wcatbench.pipeline import memory_bank
@@ -114,8 +116,8 @@ SESSION_TZ = "UTC"
 MEMO_STORE = frozenset({"home", "memo-config", "memo-state", "memo-cache", "wirecat-state", "wirecat-config"})
 
 
-def memo_env(root: Path) -> dict[str, str]:
-    home = root / "home"
+def memo_env(root: Path, home: Path | None = None) -> dict[str, str]:
+    home = home or root / "home"
     return {
         "PATH": f"{TOOLS}/timed:{BIN}:{NODE}/bin:/usr/local/bin:/usr/bin:/bin",
         "HOME": str(home),
@@ -266,22 +268,77 @@ class MemoBuild:
         return hits
 
 
+def searched_text(logged: list[dict[str, Any]]) -> str:
+    """The text the proxy's ranked hits showed. OpenViking's browse rows (ls, read, grep) carry no hits: their text
+    reached the agent in tool output, which the transcript scan already reads."""
+    return "\n".join(str(hit.get("text") or "") for row in logged for hit in row.get("hits", []))
+
+
+def searches_of(logged: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [{"q": row.get("q", ""), "cmd": row.get("cmd", "search"), "seconds": row.get("seconds")} for row in logged]
+
+
+def guard_disk() -> None:
+    for disk in DISKS:
+        if disk.exists() and shutil.disk_usage(disk).free < MIN_FREE_BYTES:
+            raise PermanentError(f"{disk} has under 2 GB free: stopping before the next session")
+
+
+def guard_spend() -> None:
+    """Before every session: the round's API spend from the operator's ledger, against its cap. An unreadable ledger
+    stops the round, since the cap could no longer be kept."""
+    cap, script = os.environ.get("WCATBENCH_SPEND_CAP"), os.environ.get("WCATBENCH_SPEND_SCRIPT")
+    if not cap or not script:
+        return
+    done = subprocess.run(  # noqa: S603  # nosec B603
+        ["/usr/bin/python3", "-I", script, "--quiet"], capture_output=True, text=True, check=False
+    )
+    try:
+        spent = float(done.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError) as error:
+        raise PermanentError(f"cannot read the spend ledger {script}: stopping") from error
+    if spent >= float(cap):
+        raise PermanentError(f"API spend ${spent:.2f} reached the cap ${float(cap):.2f}: stopping")
+
+
+def store_digest(root: Path) -> str | None:
+    """A hash of memo's store, models and HOME aside, to prove a session left it as it found it."""
+    import hashlib
+
+    if not root.exists():
+        return None
+    digest = hashlib.sha256()
+    for path in sorted(root.rglob("*")):
+        relative = path.relative_to(root)
+        if relative.parts[0] in ("inbox", "home") or "models" in relative.parts or not path.is_file():
+            continue
+        if path.name.endswith(("-shm", "-wal")):
+            continue
+        digest.update(str(relative).encode())
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
 def folder_bytes(path: Path) -> int:
     return sum(item.stat().st_size for item in path.rglob("*") if item.is_file() and not item.is_symlink())
+
+
+def write_tool(path: Path, text: str) -> None:
+    """Atomically: a session in another worker may be running this tool while it is rewritten."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{os.getpid()}")
+    temporary.write_text(text)
+    temporary.chmod(0o755)
+    temporary.replace(path)
 
 
 def install_wrappers() -> Path:
     folder = TOOLS / "timed"
     folder.mkdir(parents=True, exist_ok=True)
     for name, real in TIMED.items():
-        (folder / name).write_text(WRAPPER.format(real=real, name=name))
-        (folder / name).chmod(0o755)
-    (TOOLS / "proxy").mkdir(parents=True, exist_ok=True)
-    (TOOLS / "proxy" / "search").write_text(SEARCH_TOOL)
-    (TOOLS / "proxy" / "search").chmod(0o755)
-    (TOOLS / "viking").mkdir(parents=True, exist_ok=True)
-    (TOOLS / "viking" / "ov").write_text(OV_TOOL)
-    (TOOLS / "viking" / "ov").chmod(0o755)
+        write_tool(folder / name, WRAPPER.format(real=real, name=name))
+    write_tool(TOOLS / "proxy" / "search", SEARCH_TOOL)
+    write_tool(TOOLS / "viking" / "ov", OV_TOOL)
     return folder
 
 
@@ -358,9 +415,8 @@ def curate_memory_bank(dataset: Path, store: Path, agent: Any) -> dict[str, Any]
     )
     (trial / "stdout.txt").write_text(reply.stdout)
     (trial / "stderr.txt").write_text(reply.stderr)
-    if reply.outcome is not Outcome.COMPLETED and (
-        QUOTA.search(reply.stdout + reply.stderr) or "HTTP 429" in (reply.stdout + reply.stderr)
-    ):
+    said = reply.stdout + reply.stderr
+    if reply.outcome is not Outcome.COMPLETED and (QUOTA.search(said) or "HTTP 429" in said or CLAUDE_LIMIT in said):
         shutil.move(str(trial), str(trial.with_name(f"curation.quota-{int(time.time())}")))
         raise QuotaHandoff("curation refused for quota")
     curated = store / "curated"
@@ -385,6 +441,10 @@ def curate_memory_bank(dataset: Path, store: Path, agent: Any) -> dict[str, Any]
 
 
 QUOTA = re.compile(r"quota exhausted \(429\); retry after (\d+)s")
+# Claude Code on a subscription prints this and stops; it carries no retry-after.
+CLAUDE_LIMIT = "hit your 5-hour limit"
+MIN_FREE_BYTES = 2 * 2**30
+DISKS = (Path("/"), Path("/home"))
 # Set by a scheduler with other workers: a refused session goes to them instead of waiting for the reset.
 HANDOFF = os.environ.get("WCATBENCH_QUOTA_HANDOFF") == "1"
 
@@ -400,7 +460,7 @@ def quota_wait(trial: Path) -> int | None:
         return None
     text = "".join((trial / name).read_text() for name in ("stdout.txt", "stderr.txt") if (trial / name).exists())
     found = QUOTA.search(text)
-    if found is None and "HTTP 429" not in text:
+    if found is None and "HTTP 429" not in text and CLAUDE_LIMIT not in text:
         return None
     shutil.move(str(trial), str(trial.with_name(f"{trial.name}.quota-{int(time.time())}")))
     return min(int(found.group(1)) + 60, 4 * 3600) if found else 1800
@@ -502,7 +562,7 @@ class FullUseRound:
         path.write_text(json.dumps(entry, ensure_ascii=False, indent=2))
         return entry
 
-    def tools(self, contestant: str) -> Tools | None:
+    def tools(self, contestant: str, trial: Path | None = None) -> Tools | None:
         kind = KIND[contestant]
         if kind == "proxy":
             return Tools(read_only=(TOOLS,), env={"PATH": f"{TOOLS}/proxy:/usr/local/bin:/usr/bin:/bin"})
@@ -513,13 +573,23 @@ class FullUseRound:
         if kind == "memo":
             root = self.memo().root
             # Only memo's own store: the imported raw files (and the revoked folder) stay outside the jail, so
-            # forgetting does not depend on the agent choosing not to open them.
+            # forgetting does not depend on the agent choosing not to open them. HOME and the XDG folders are a
+            # fresh copy per session, so nothing a session leaves there reaches the next one.
+            home = root / "home"
+            if trial is not None and home.exists():
+                home = trial / "memo-home"
+                if not home.exists():
+                    shutil.copytree(root / "home", home, symlinks=True)
             store = tuple(
                 (entry, str(entry))
                 for entry in sorted(root.iterdir() if root.exists() else ())
-                if entry.is_dir() and entry.name in MEMO_STORE
+                if entry.is_dir() and entry.name in MEMO_STORE and entry.name != "home"
             )
-            return Tools(read_only=(NODE, MEMO_CLI, TOOLS), writable=store, env=memo_env(root))
+            return Tools(
+                read_only=(NODE, MEMO_CLI, TOOLS),
+                writable=(*store, (home, str(home))) if home.exists() else store,
+                env=memo_env(root, home),
+            )
         return None
 
     def prompt(self, contestant: str, qid: str, into: Path, entry: dict[str, Any] | None) -> str:
@@ -563,17 +633,20 @@ class FullUseRound:
         (trial / "prompt.txt").write_text(prompt)
         if self.proxy is not None:
             self.proxy.log = trial / "searches.jsonl"
-        reply = self.agent.session(prompt, workspace, trial, self.tools(contestant))
+        guard_disk()
+        guard_spend()
+        store_before = store_digest(self.memo().root) if KIND[contestant] == "memo" else None
+        reply = self.agent.session(prompt, workspace, trial, self.tools(contestant, trial))
         (trial / "stdout.txt").write_text(reply.stdout)
         (trial / "stderr.txt").write_text(reply.stderr)
         activity = reply.details.get("tools") or tool_activity(trial / "hermes-home-after")
         seen = str(activity["outputs"])
-        if (trial / "searches.jsonl").exists():
-            seen += "\n".join(
-                hit["text"]
-                for line in (trial / "searches.jsonl").read_text().splitlines()
-                for hit in json.loads(line)["hits"]
-            )
+        logged = (
+            [json.loads(line) for line in (trial / "searches.jsonl").read_text().splitlines()]
+            if (trial / "searches.jsonl").exists()
+            else []
+        )
+        seen += searched_text(logged)
         if entry:
             seen += "\n" + (entry.get("text") or "")
         (trial / "seen.txt").write_text(seen)
@@ -584,14 +657,7 @@ class FullUseRound:
             if (trial / "out" / "calls.jsonl").exists()
             else []
         )
-        searches = (
-            [
-                {"q": json.loads(line)["q"], "seconds": json.loads(line).get("seconds")}
-                for line in (trial / "searches.jsonl").read_text().splitlines()
-            ]
-            if (trial / "searches.jsonl").exists()
-            else []
-        )
+        searches = searches_of(logged)
         valid = not leaks and reply.outcome is Outcome.COMPLETED
         result: dict[str, Any] = {
             "contestant": contestant,
@@ -625,11 +691,19 @@ class FullUseRound:
             checks = [check for check in self.checks if check["task"] == qid]
             result["rows"] = staged.rows(checks, None, seen or None, statuses, valid)
             result["extra"] = extra_rows(checks, statuses, sources_file(workspace))
+        if store_before is not None:
+            result["store_changed"] = store_before != store_digest(self.memo().root)
         done_file.write_text(json.dumps(result, ensure_ascii=False, indent=2))
+        redacted = redact_tree(trial, getattr(self.agent, "secrets", list)())
+        if redacted:
+            logger.warning("{} files in {} held a secret and were redacted", len(redacted), trial.name)
+            result = dict(json.loads(done_file.read_text()))
         return result
 
     def go(self, contestant: str, limit: int | None = None) -> None:
         store = None
+        guard_disk()
+        guard_spend()
         if contestant in STORE_OF:
             store = self.store(contestant)
         if contestant == "memo-full":

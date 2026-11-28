@@ -343,8 +343,7 @@ def describe_tables() -> None:
         for contestant in ("memo-full", "files-rg"):
             trial = FullUseRound(dataset, tmp_path / "run" / "1x", "1x", FakeAgent())
             for qid, application in trial.units(contestant):
-                if qid.startswith("t") or qid in full_use_tables.BASE:
-                    trial.session(contestant, qid, application)
+                trial.session(contestant, qid, application)
         verdicts = [
             {"question": qid, "run": "run", "size": "1x", "contestant": c, "verdict": "correct", "source_ok": True}
             for c in ("memo-full", "files-rg")
@@ -360,8 +359,9 @@ def describe_tables() -> None:
         assert "| h1 | ceiling |" in text
         hyps = {h["id"]: h for h in full_use_tables.hypotheses_1x(rows, "run")}
         assert not hyps["h1"]["fails"]
-        assert hyps["h7 (1x leg)"]["measured"].endswith("of 21")
+        assert hyps["h7 (1x leg)"]["measured"].endswith("of 25")
         assert full_use_tables.hypotheses_1x([{**memo, "tasks": 3}], "run") == []
+        assert full_use_tables.hypotheses_1x([{**memo, "sessions_scored": 12}, *rows[1:]], "run") == []
 
 
 def describe_review_fixes() -> None:
@@ -461,3 +461,144 @@ def describe_review_fixes() -> None:
         assert [row["cmd"] for row in rows] == ["find", "ls", "bad"]
         assert rows[0]["hits"][0]["keys"] == ["r0001"]
         assert rows[1]["keys"] == ["r0002"]
+
+
+def describe_second_review_fixes() -> None:
+    def it_reads_ov_browse_rows_that_have_no_hits() -> None:
+        logged = [
+            {"cmd": "ls", "uri": "viking://resources/rules-trial", "keys": []},
+            {"cmd": "find", "q": "тихие часы", "hits": [{"rank": 1, "keys": ["r0001"], "text": "тихие часы 21:00"}]},
+            {"q": "старый поиск", "hits": [{"rank": 1, "keys": ["r0002"]}]},
+        ]
+        assert "тихие часы 21:00" in full_use.searched_text(logged)
+        assert [s["cmd"] for s in full_use.searches_of(logged)] == ["ls", "find", "search"]
+
+    def it_takes_the_claude_limit_message_as_a_quota_refusal(tmp_path: Path) -> None:
+        trial = tmp_path / "q01.a1"
+        trial.mkdir()
+        (trial / "result.json").write_text(json.dumps({"outcome": "error"}))
+        (trial / "stdout.txt").write_text("You've hit your 5-hour limit · resets 8pm (UTC)")
+        assert full_use.quota_wait(trial) == 1800
+        assert not trial.exists()
+
+    def it_scores_only_completed_valid_sessions_and_lists_the_rest(tmp_path: Path) -> None:
+        for unit, outcome, valid in (("t1", "completed", True), ("t2", "error", False), ("t3", "completed", False)):
+            folder = tmp_path / "1x" / "trials" / "mem0-oss" / f"{unit}.a1"
+            folder.mkdir(parents=True)
+            row = {"size": "1x", "contestant": "mem0-oss", "unit": unit, "application": 1, "outcome": outcome}
+            (folder / "result.json").write_text(json.dumps(row | {"valid": valid}))
+        assert [r["unit"] for r in full_use_report.results(tmp_path)] == ["t1"]
+        assert [d["unit"] for d in full_use_report.dropped(tmp_path)] == ["t2.a1", "t3.a1"]
+
+    def it_keeps_an_incomplete_contestant_out_of_the_tables() -> None:
+        from wcatbench.pipeline import full_use_tables
+
+        assert full_use_tables.complete({"contestant": "mem0-oss", "sessions_scored": 25})
+        assert not full_use_tables.complete({"contestant": "mem0-oss", "sessions_scored": 12})
+        assert full_use_tables.complete({"contestant": "none", "sessions_scored": 6})
+
+    def it_stops_when_a_disk_is_nearly_full(monkeypatch: pytest.MonkeyPatch) -> None:
+        import shutil
+        from collections import namedtuple
+
+        usage = namedtuple("usage", "total used free")
+        monkeypatch.setattr(shutil, "disk_usage", lambda path: usage(10, 9, 2**20))
+        with pytest.raises(full_use.PermanentError, match="under 2 GB"):
+            full_use.guard_disk()
+
+    def it_stops_at_the_spend_cap_or_an_unreadable_ledger(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        ledger = tmp_path / "spend.py"
+        monkeypatch.setenv("WCATBENCH_SPEND_SCRIPT", str(ledger))
+        monkeypatch.setenv("WCATBENCH_SPEND_CAP", "30")
+        ledger.write_text("print('12.50')\n")
+        full_use.guard_spend()
+        ledger.write_text("print('30.10')\n")
+        with pytest.raises(full_use.PermanentError, match="reached the cap"):
+            full_use.guard_spend()
+        ledger.write_text("raise SystemExit(1)\n")
+        with pytest.raises(full_use.PermanentError, match="cannot read"):
+            full_use.guard_spend()
+
+    def it_gives_each_memo_session_a_fresh_home_and_hashes_the_store(tmp_path: Path) -> None:
+        root = tmp_path / "memo-full"
+        for name in ("inbox", "home/.config", "memo-state", "wirecat-state"):
+            (root / name).mkdir(parents=True)
+        (root / "wirecat-state" / "wirecat.db").write_text("db")
+        round_ = FullUseRound.__new__(FullUseRound)
+        round_.memo = lambda: MemoBuild(root)  # type: ignore[method-assign]
+        trial = tmp_path / "trial"
+        trial.mkdir()
+        tools = round_.tools("memo-full", trial)
+        assert tools is not None
+        assert tools.env["HOME"] == str(trial / "memo-home")
+        assert str(root / "home") not in {inside for _, inside in tools.writable}
+        before = full_use.store_digest(root)
+        (trial / "memo-home" / "left-behind").write_text("x")
+        assert full_use.store_digest(root) == before
+        (root / "wirecat-state" / "wirecat.db").write_text("changed")
+        assert full_use.store_digest(root) != before
+
+    def it_redacts_a_secret_from_every_saved_file(tmp_path: Path) -> None:
+        from wcatbench.core.secrets import redact_tree
+
+        (tmp_path / "out").mkdir()
+        (tmp_path / "out" / "calls.jsonl").write_text('{"env": "placeholder-not-a-key"}')
+        (tmp_path / "seen.txt").write_text("nothing here")
+        changed = redact_tree(tmp_path, ["placeholder-not-a-key"])
+        assert changed == [str(tmp_path / "out" / "calls.jsonl")]
+        assert "placeholder-not" not in (tmp_path / "out" / "calls.jsonl").read_text()
+
+    def it_keeps_ov_paths_inside_the_rounds_resources() -> None:
+        from wcatbench.stores.openviking import TARGET, OpenVikingStore, normalized
+
+        assert normalized(f"{TARGET}/a/../b/") == f"{TARGET}/b"
+        assert normalized(f"{TARGET}/../../user/x") == "viking://user/x"
+        store = OpenVikingStore()
+        store.names = {}
+        for uri in (f"{TARGET}/../../user", f"{TARGET}-other/x"):
+            with pytest.raises(ValueError, match="only"):
+                store.browse("ls", {"uri": uri})
+
+    def it_writes_tools_atomically(tmp_path: Path) -> None:
+        tool = tmp_path / "bin" / "ov"
+        full_use.write_tool(tool, "#!/bin/sh\n")
+        assert tool.read_text() == "#!/bin/sh\n"
+        assert tool.stat().st_mode & 0o111
+        assert [p.name for p in tool.parent.iterdir()] == ["ov"]
+
+    def it_masks_tools_refs_and_paths_with_one_token() -> None:
+        out = full_use_report.masked("см. /work/archive/notes/x и memory-bank/ADR-003.md, msg:telegram/1/2")
+        assert "/work" not in out
+        assert "ADR-003" not in out
+        assert "msg:" not in out
+        assert set(re.findall(r"\[\w+\]", out)) == {"[masked]"}
+
+
+def describe_secrets_off_the_command_line() -> None:
+    def it_passes_a_secret_in_the_environment_not_in_argv() -> None:
+        from wcatbench.core.jail import Jail
+
+        jail = Jail(env={"HOME": "/home/agent"}, secret_env={"OPENAI_API_KEY": "placeholder-not-a-key"})
+        argv = jail.command(["/bin/true"])
+        assert not any("placeholder-not" in arg for arg in argv)
+        assert "--clearenv" not in argv
+        assert jail.environ() == {"OPENAI_API_KEY": "placeholder-not-a-key"}
+        assert "--clearenv" in Jail().command(["/bin/true"])
+
+    def it_reaches_the_program_inside_the_jail(tmp_path: Path) -> None:
+        import shutil
+        import subprocess
+
+        from wcatbench.core.jail import Jail
+
+        if shutil.which("bwrap") is None:
+            pytest.skip("bwrap not installed")
+        jail = Jail(writable=((tmp_path, "/work"),), secret_env={"WCAT_TEST_SECRET": "s3cret-value-123"})
+        done = subprocess.run(
+            jail.command(["/bin/sh", "-c", 'echo "$WCAT_TEST_SECRET:${USER:-none}"']),
+            env=jail.environ(),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert done.stdout.strip() == "s3cret-value-123:none"

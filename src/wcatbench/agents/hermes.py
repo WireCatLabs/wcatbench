@@ -162,8 +162,10 @@ class HermesAgent:
         started = time.perf_counter()
         outcome = Outcome.COMPLETED
         try:
+            jail = self.jail(workspace, out, tools)
             done = subprocess.run(  # noqa: S603  # nosec B603
-                self.jail(workspace, out, tools).command(argv),
+                jail.command(argv),
+                env=jail.environ() or None,
                 capture_output=True,
                 text=True,
                 timeout=self.timeout,
@@ -308,10 +310,14 @@ class HermesApiAgent(HermesAgent):
             raise PermanentError(f"{self.home} holds a sign-in; the API home must not")
         (self.home / "config.yaml").write_text(API_CONFIG.format(model=self.model))
 
+    def secrets(self) -> list[str]:
+        return [keyring_secret("openai", "default")]
+
     def jail(self, workspace: Path, out: Path, tools: Tools | None = None) -> Jail:
         base = super().jail(workspace, out, tools)
         return Jail(
             read_only=base.read_only,
             writable=base.writable,
-            env={**base.env, "OPENAI_API_KEY": keyring_secret("openai", "default")},
+            env=base.env,
+            secret_env={"OPENAI_API_KEY": keyring_secret("openai", "default")},
         )

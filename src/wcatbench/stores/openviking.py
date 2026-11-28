@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import posixpath
 import re
 import signal
 import subprocess  # nosec B404
@@ -34,6 +35,16 @@ PORT = 1933
 VLM = "gpt-5-mini"
 EMBEDDINGS = "text-embedding-3-small"
 TARGET = "viking://resources/rules-trial"
+
+
+def normalized(uri: str) -> str:
+    """viking://a/b/../c as viking://a/c, so a path cannot climb out of the round's resources."""
+    scheme, _, rest = uri.partition("://")
+    if not rest:
+        return uri
+    return f"{scheme}://{posixpath.normpath(rest).lstrip('/')}".rstrip("/")
+
+
 BROWSE = frozenset({"ls", "tree", "stat", "abstract", "overview", "read", "grep", "glob"})
 
 
@@ -229,8 +240,8 @@ class OpenVikingStore:
         keys it names, so "needed sources seen" counts what the agent was shown."""
         if cmd not in BROWSE:
             raise ValueError(f"unknown command {cmd!r}; use one of: find, {', '.join(sorted(BROWSE))}")
-        uri = fields.get("uri") or TARGET
-        if not uri.startswith(TARGET):
+        uri = normalized(fields.get("uri") or TARGET)
+        if uri != TARGET and not uri.startswith(TARGET + "/"):
             raise ValueError(f"only {TARGET} is readable")
         request: dict[str, Any] = {"cmd": cmd, "uri": uri}
         if cmd in ("grep", "glob"):

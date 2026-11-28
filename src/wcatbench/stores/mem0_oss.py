@@ -110,7 +110,8 @@ class Mem0OssStore:
         hits = []
         for row in self.call("search", query=query, k=k)[:k]:
             key = (row.get("metadata") or {}).get("key")
-            hits.append(Hit(keys=(key,) if key else (), text=str(row["memory"]), score=row.get("score")))
+            score = row.get("rerank_score", row.get("score"))
+            hits.append(Hit(keys=(key,) if key else (), text=str(row["memory"]), score=score))
         return hits
 
     def forget(self, keys: Sequence[str]) -> int:
