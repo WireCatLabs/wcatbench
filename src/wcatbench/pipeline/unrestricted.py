@@ -102,6 +102,55 @@ if not hits:
 '''
 
 
+OV_TOOL = f'''#!/usr/bin/python3 -I
+"""ov <find|ls|tree|stat|abstract|overview|read|grep|glob> ...: OpenViking's own commands, through the local proxy."""
+import json
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+USAGE = (
+    "ov find '<запрос>' [--k N] | ov ls|tree [uri] | ov stat|abstract|overview|read <uri> | "
+    "ov grep|glob '<шаблон>' [uri]"
+)
+args = sys.argv[1:]
+if not args:
+    sys.exit(USAGE)
+cmd, rest = args[0], args[1:]
+fields = {{"cmd": cmd}}
+if "--k" in rest:
+    at = rest.index("--k")
+    fields["k"] = rest[at + 1]
+    del rest[at:at + 2]
+if cmd == "find":
+    fields["q"] = " ".join(rest)
+elif cmd in ("grep", "glob"):
+    if not rest:
+        sys.exit(USAGE)
+    fields["pattern"] = rest[0]
+    if len(rest) > 1:
+        fields["uri"] = rest[1]
+elif rest:
+    fields["uri"] = rest[0]
+url = "http://127.0.0.1:{PROXY_PORT}/ov?" + urllib.parse.urlencode(fields)
+try:
+    with urllib.request.urlopen(url, timeout=300) as reply:
+        body = json.loads(reply.read())
+except urllib.error.HTTPError as error:
+    sys.exit(error.read().decode() or str(error))
+if cmd == "find":
+    for hit in body:
+        print(f"### Результат {{hit['rank']}}\\n{{hit['text']}}\\n")
+    if not body:
+        print("ничего не найдено")
+elif isinstance(body, str):
+    print(body)
+else:
+    print(json.dumps(body, ensure_ascii=False, indent=1))
+'''
+
+
 class Proxy:
     """A local HTTP search over one open store; each query is written to the current session's log."""
 
@@ -113,7 +162,11 @@ class Proxy:
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:
-                params = parse_qs(urlparse(self.path).query)
+                parsed = urlparse(self.path)
+                if parsed.path == "/ov":
+                    self.browse({key: values[0] for key, values in parse_qs(parsed.query).items()})
+                    return
+                params = parse_qs(parsed.query)
                 query = params.get("q", [""])[0]
                 k = max(1, min(MAX_K, int(params.get("k", ["10"])[0])))
                 started = time.perf_counter()
@@ -132,6 +185,39 @@ class Proxy:
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
                 self.wfile.write(body.encode())
+
+            def browse(self, fields: dict[str, str]) -> None:
+                """OpenViking's own commands; `find` folds to whole records like `search`, the rest pass through."""
+                cmd = fields.get("cmd", "")
+                started = time.perf_counter()
+                status, keys = 200, []
+                body: Any = None
+                try:
+                    with proxy.lock:
+                        if cmd == "find":
+                            k = max(1, min(MAX_K, int(fields.get("k", "10"))))
+                            hits = proxy.store.search(fields.get("q", ""), k)
+                            body = [{"rank": n, "text": hit.text or ""} for n, hit in enumerate(hits, 1)]
+                            keys = [list(hit.keys) for hit in hits]
+                        else:
+                            body, keys = proxy.store.browse(cmd, fields)
+                except ValueError as error:
+                    status, body = 400, str(error)
+                seconds = round(time.perf_counter() - started, 3)
+                if proxy.log is not None:
+                    with proxy.log.open("a") as lines:
+                        row = {"cmd": cmd, **fields, "seconds": seconds, "status": status, "keys": keys}
+                        if cmd == "find":
+                            row |= {
+                                "q": fields.get("q", ""),
+                                "hits": [{"rank": n, "keys": hit_keys} for n, hit_keys in enumerate(keys, 1)],
+                            }
+                        lines.write(json.dumps(row, ensure_ascii=False) + "\n")
+                encoded = json.dumps(body, ensure_ascii=False, default=str).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(encoded)
 
             def log_message(self, *_: Any) -> None:
                 return None

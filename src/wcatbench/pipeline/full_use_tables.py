@@ -33,6 +33,7 @@ STALE_Q = [
     qid for qid in BASE if "stale" in keys.KEYS[qid].get("flags", []) or "cancelled" in keys.KEYS[qid].get("flags", [])
 ]
 LOOKALIKE_Q = [qid for qid in BASE if "lookalike" in keys.KEYS[qid].get("flags", [])]
+AMBIGUOUS = ("q01",)
 
 
 def tasks21(done: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -51,9 +52,18 @@ def question_scores(verdicts: list[dict[str, Any]], run: str, size: str, contest
             return verdict.get("verdict") == "correct"
         return verdict.get("verdict") == "correct" and bool(verdict.get("source_ok"))
 
+    def right(qid: str) -> bool:
+        return mine.get(qid, {}).get("verdict") == "correct"
+
+    def lenient(qid: str, test: Any) -> bool:
+        # q01's source says «пеликан 2.0», which the frozen prompt's "exact name" rule reads as another project.
+        return test(qid) or (qid in AMBIGUOUS and mine.get(qid, {}).get("verdict") == "no_data")
+
     return {
         "scored": sum(qid in mine for qid in BASE),
         "correct": sum(good(qid) for qid in BASE),
+        "correct_q01_lenient": sum(lenient(qid, good) for qid in BASE),
+        "right_q01_lenient": sum(lenient(qid, right) for qid in BASE),
         "correct_any_source": sum(mine.get(qid, {}).get("verdict") == "correct" for qid in BASE),
         "partial": sum(mine.get(qid, {}).get("verdict") == "partial" for qid in BASE),
         "no_data_ok": sum(good(qid) for qid in NO_DATA),
@@ -71,6 +81,11 @@ def question_scores(verdicts: list[dict[str, Any]], run: str, size: str, contest
     }
 
 
+def _provider(row: dict[str, Any], run: str) -> str:
+    # Rows written before the provider column ran on the Codex sign-in (Hermes) or the Claude subscription.
+    return str(row.get("provider") or ("claude-subscription" if "claude" in run else "openai-codex"))
+
+
 def collect(
     runs: dict[str, Path],
     datasets: dict[str, Path],
@@ -83,15 +98,7 @@ def collect(
         for metric in full_use_report.metrics(folder, datasets, memo_dbs.get(run)):
             done = [r for r in every if (r["size"], r["contestant"]) == (metric["size"], metric["contestant"])]
             task = tasks21(done)
-            providers = sorted(
-                {
-                    r.get(
-                        "provider",
-                        "openai-codex" if run.startswith("r1") and "claude" not in run else "claude-subscription",
-                    )
-                    for r in done
-                }
-            )
+            providers = sorted({_provider(r, run) for r in done})
             rows.append(
                 metric
                 | {
@@ -101,6 +108,11 @@ def collect(
                     "tokens_per_task": statistics.mean(r["usage"]["input_tokens"] for r in task) if task else None,
                     "output_per_task": statistics.mean(r["usage"]["output_tokens"] for r in task) if task else None,
                     "seconds_per_task_median": statistics.median(r["seconds"] for r in task) if task else None,
+                    # The API answered 2 to 3 times faster than the subscription, so wall time is never mixed.
+                    "seconds_by_provider": {
+                        provider: statistics.median(r["seconds"] for r in task if _provider(r, run) == provider)
+                        for provider in sorted({_provider(r, run) for r in task})
+                    },
                     "tasks": len(task),
                     # The bank is curated prose without source identity, so a probe on its wording measures the
                     # curation's phrasing, not retrieval.
@@ -146,18 +158,19 @@ def markdown(rows: list[dict[str, Any]], size: str, run: str) -> str:
         "",
         f"#### Questions, {size}, run {run} (blind scores)",
         "",
-        "| Contestant | Right with a dated source, of 15 (primary) | Right answer, of 15 | Partial | "
-        '"No data" right (of 3) | '
+        "| Contestant | Right answer, of 15 | Right with a matching source, of 15 | Right answer, q01 "
+        '"no data" accepted | Partial | "No data" right (of 3) | '
         "Second wording right (of 4) | Old version used | Look-alike used |",
-        "|---|---|---|---|---|---|---|---|",
+        "|---|---|---|---|---|---|---|---|---|",
     ]
     for r in chosen:
         q = r["questions_scored"]
         if not q:
             continue
         out.append(
-            f"| {LABEL.get(r['contestant'], r['contestant'])} | {q['correct']}/{q['scored']} | "
-            f"{q['correct_any_source']}/{q['scored']} | {q['partial']} | {q['no_data_ok']}/{len(NO_DATA)} | "
+            f"| {LABEL.get(r['contestant'], r['contestant'])} | {q['correct_any_source']}/{q['scored']} | "
+            f"{q['correct']}/{q['scored']} | {q['right_q01_lenient']}/{q['scored']} | {q['partial']} | "
+            f"{q['no_data_ok']}/{len(NO_DATA)} | "
             f"{q['variants']}/{q['variants_scored']} | {q['stale_used']}/{len(STALE_Q)} | "
             f"{q['lookalike_used']}/{len(LOOKALIKE_Q)} |"
         )
@@ -165,18 +178,29 @@ def markdown(rows: list[dict[str, Any]], size: str, run: str) -> str:
         "",
         f"#### Cost and retrieval, {size}, run {run}",
         "",
-        "| Contestant | Input tokens per task | Output tokens per task | Median wall time per task, s | "
+        "| Contestant | Input tokens per task | Output tokens per task | Median wall time per task, s, by provider | "
         "Median search, s | Tool calls per session | Needed sources seen, % | MRR | Precision, % |",
         "|---|---|---|---|---|---|---|---|---|",
     ]
     for r in chosen:
         out.append(
             f"| {LABEL.get(r['contestant'], r['contestant'])} | {_n(r['tokens_per_task'])} | "
-            f"{_n(r['output_per_task'])} | {_n(r['seconds_per_task_median'], 1)} | "
+            f"{_n(r['output_per_task'])} | "
+            + ", ".join(f"{p} {_n(v, 1)}" for p, v in r["seconds_by_provider"].items())
+            + " | "
             f"{_n(r['search_seconds_median'], 2)} | "
             f"{_n(r['tool_calls'], 1)} | {_n(r['recall'], 1)} | {_n(r['mrr'], 2)} | {_n(r['precision'], 1)} |"
         )
+    out += ["", SEEN_NOTE]
     return "\n".join(out) + "\n"
+
+
+SEEN_NOTE = (
+    '"Needed sources seen" is the share of a task\'s rule sources that reached the agent. It is counted by record '
+    "key where the tool names its records (Mem0, OpenViking), and by the source's own text where it does not (memo, "
+    "the raw export, memo under hard limits): Mem0 and OpenViking return rewritten text that a text probe cannot "
+    "match. It is n/a for Memory Bank, whose bank is prose with no source identity."
+)
 
 
 def _pick(rows: list[dict[str, Any]], run: str, size: str, contestant: str) -> dict[str, Any] | None:

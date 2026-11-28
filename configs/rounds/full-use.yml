@@ -38,6 +38,51 @@ amendments:
       identifier. Search MRR and precision now score a hit by its source identity (ref, title), not by a regex on the
       excerpt.
 
+  - date: 2026-11-28
+    when: after the 1x data came in, recorded after an independent review
+    what: >-
+      Provider. The Codex sign-in hit its usage limit. The last 9 of Memory Bank's 25 1x sessions ran on an OpenAI
+      API key (provider openai-api, the same model and harness, reasoning effort pinned to medium, which Hermes sends
+      by default on the Codex path). Every session row names its provider, and wall time is reported per provider,
+      never mixed: the API answered 2 to 3 times faster. A 5-session check on both providers matched on every check.
+  - date: 2026-11-28
+    when: same
+    what: >-
+      Counts as the content came out: 9 rules (content.RULES), not about 12. The owner raised the API cap from 20 to
+      50 USD for this phase.
+  - date: 2026-11-28
+    when: same
+    what: >-
+      Judge rule. The first 1x judge (Claude) read "a source consistent with the key" as the right kind of place and
+      date, a rule written after the data, and applied it unevenly. From now on one rule for everyone: a source counts
+      when its date and its author or speaker match a key source, whatever the kind of place and however the record
+      is referenced. Record refs (memo's msg: and document:, viking:// URIs, file:// links) and file paths are masked
+      in the sheets as [ref] and [file]. The judge prompt is configs/judges/full-use.md. A second judge from another
+      model family (GPT) scores the same sheets, and their agreement is reported. The first judge's 1x verdicts are
+      kept and published as superseded.
+  - date: 2026-11-28
+    when: same
+    what: >-
+      Question accuracy. The pre-registered measure stays metrics.accuracy, correct answers with a source, under the
+      rule above, in h1, h2 and h4. Tables show "right answer" first and "right with a matching source" next to it.
+      The word "primary" in the first 1x tables was ours, written after the data. q01 («пеликан 2.0» in the source,
+      read against the prompt's exact-name rule) is reported both as scored and with "no data" accepted. The scored
+      count decides the hypotheses.
+  - date: 2026-11-28
+    when: same, before any rerun
+    what: >-
+      Harness fixes from the review, applied to every size. memo-full sessions bind only memo's store, not the
+      imported raw files, so the revoked folder is out of reach whatever the agent tries (it was mounted before, and no
+      session opened it). Every contestant's jail runs with TZ=UTC: memo-full had Europe/Moscow, and memo prints its
+      zone in every search header, while Europe/Moscow is a key answer (q11, t3 QUIET_TIMEZONE). Every Hermes session
+      gets a fresh cache folder (the shared one held terminal output of earlier sessions, and no session read it). Stores
+      ingest records in date order, as an archive grows (Mem0 updates memories from what came before). Mem0 searches
+      with its documented reranker (llm_reranker on gpt-5-mini). OpenViking gets its own documented commands through
+      the proxy (find, ls, tree, stat, abstract, overview, read, grep, glob, inside the round's resources), not only
+      top-k find. Its reranker stays off: the default is Volcengine's and there is no key. Background noise past the
+      first 150 sources is composed from parts, so 10x and 100x do not repeat a few dozen stock lines. The 1x noise is
+      unchanged. "Needed sources seen" counts record keys for Mem0 and OpenViking and source text for the rest, with
+      a footnote on every table.
 step0:
   date: 2026-11-28
   hybrid: >-

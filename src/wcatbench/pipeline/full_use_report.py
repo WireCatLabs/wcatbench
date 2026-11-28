@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import random
 import re
+import shutil
 import sqlite3
 import statistics
 import urllib.parse
@@ -109,7 +110,10 @@ def ranked_lists(trial: Path) -> list[list[dict[str, Any]]]:
     searches = trial / "searches.jsonl"
     if searches.exists():
         for line in searches.read_text().splitlines():
-            lists.append([{"keys": hit.get("keys", [])} for hit in json.loads(line)["hits"]])
+            row = json.loads(line)
+            # OpenViking's browse commands (ls, read, grep, …) are logged too but return no ranked list.
+            if "hits" in row:
+                lists.append([{"keys": hit.get("keys", [])} for hit in row["hits"]])
     return lists
 
 
@@ -138,12 +142,13 @@ def key_recall(trial: Path, sources: list[str], identity: Identity) -> float | N
     path = trial / "searches.jsonl"
     if not sources or not path.exists():
         return None
-    seen = {
-        identity.by_key.get(key)
-        for line in path.read_text().splitlines()
-        for hit in json.loads(line)["hits"]
-        for key in hit.get("keys", [])
-    }
+    seen: set[str | None] = set()
+    for line in path.read_text().splitlines():
+        row = json.loads(line)
+        if "hits" in row:
+            seen |= {identity.by_key.get(key) for hit in row["hits"] for key in hit.get("keys", [])}
+        else:
+            seen |= {identity.by_key.get(key) for key in row.get("keys", [])}
     return sum(source in seen for source in sources) / len(sources)
 
 
@@ -255,8 +260,14 @@ def metrics(run: Path, datasets: dict[str, Path], memo_dbs: dict[str, Path] | No
 TOOL_WORDS = re.compile(r"(?i)\b(memo|ripgrep|rg|grep|mem0|openviking|viking|memory[- ]bank)\b")
 
 
+# A record reference or a path names the tool as surely as its name does: memo's `msg:`/`document:` refs and
+# `file://` links, OpenViking's `viking://` URIs, a bank or archive file.
+REFS = re.compile(r"(?:file|viking)://\S+|\b(?:msg:\S+|document:\d+)|\b(?:r\d{4})\b")
+PATHS = re.compile(r"[\w./\-\[\]]*/[\w.\-]+\.(?:md|json|mbox|vtt|docx|txt|py|yml|yaml)\b")
+
+
 def masked(text: str) -> str:
-    return TOOL_WORDS.sub("[tool]", text)
+    return TOOL_WORDS.sub("[tool]", PATHS.sub("[file]", REFS.sub("[ref]", text)))
 
 
 def precheck(answer: str, key: dict[str, Any]) -> str:
@@ -301,7 +312,7 @@ def blind_sheets(runs: Path | list[Path], out: Path, seed: int = 20261128, size:
             "question": unit,
             "asked": asked.get(unit, ""),
             "key": key["answer"] or "нет данных: в памяти ответа нет",
-            "key_source_dates": sorted({_date(s) for s in key["sources"]}),
+            "key_sources": [{"date": _date(s), "people": _people(s)} for s in key["sources"]],
             "case": key.get("case", ""),
             "flags": key.get("flags", []),
             "traps": [export.text_of(by_id[s])[:600] for s in key["traps"] if s in by_id],
@@ -317,6 +328,71 @@ def blind_sheets(runs: Path | list[Path], out: Path, seed: int = 20261128, size:
 def _date(source_id: str) -> str:
     source = next(s for s in content.SOURCES if s["id"] == source_id)
     return str(source.get("at") or source["messages"][0][-3 if source["kind"] == "mail" else 1])[:10]
+
+
+def _people(source_id: str) -> list[str]:
+    """Who wrote or spoke in a source, by full name: the judge's source rule is date plus author."""
+    source = next(s for s in content.SOURCES if s["id"] == source_id)
+    ids: list[str] = []
+    if source.get("author"):
+        ids.append(source["author"])
+    ids += [message[0] for message in source.get("messages", [])]
+    ids += [cue[0] for cue in source.get("cues", [])]
+    return sorted({content.PEOPLE[i][0] for i in ids if i in content.PEOPLE})
+
+
+JUDGE_PROMPT = Path(__file__).resolve().parents[3] / "configs" / "judges" / "full-use.md"
+
+
+def judge(agent: Any, sheets: Path, trial: Path) -> Path:
+    """One blind judge session over a copy of the sheets; returns the folder with its verdict files."""
+    workspace = trial / "workspace"
+    shutil.copytree(sheets, workspace / "sheets", dirs_exist_ok=True)
+    prompt = JUDGE_PROMPT.read_text()
+    (trial / "prompt.txt").write_text(prompt)
+    reply = agent.session(prompt, workspace, trial)
+    (trial / "stdout.txt").write_text(reply.stdout)
+    (trial / "stderr.txt").write_text(reply.stderr)
+    return workspace / "verdicts"
+
+
+def agreement(first: list[dict[str, Any]], second: list[dict[str, Any]]) -> dict[str, Any]:
+    """How often two judges agree, per answer: the verdict, the source, and Cohen's kappa on the verdict."""
+
+    def key(row: dict[str, Any]) -> tuple[str, str]:
+        return row["question"], row["letter"]
+
+    other = {key(row): row for row in second}
+    pairs = [(row, other[key(row)]) for row in first if key(row) in other]
+    if not pairs:
+        return {"answers": 0}
+    same = sum(a["verdict"] == b["verdict"] for a, b in pairs)
+    source = sum(bool(a.get("source_ok")) == bool(b.get("source_ok")) for a, b in pairs)
+    labels = sorted({a["verdict"] for a, _ in pairs} | {b["verdict"] for _, b in pairs})
+    n = len(pairs)
+    chance = sum(
+        (sum(a["verdict"] == label for a, _ in pairs) / n) * (sum(b["verdict"] == label for _, b in pairs) / n)
+        for label in labels
+    )
+    observed = same / n
+    return {
+        "answers": n,
+        "verdict_same": same,
+        "source_same": source,
+        "kappa": round((observed - chance) / (1 - chance), 3) if chance < 1 else 1.0,
+        "differ": [
+            {
+                "question": a["question"],
+                "letter": a["letter"],
+                "first": a["verdict"],
+                "second": b["verdict"],
+                "first_source": a.get("source_ok"),
+                "second_source": b.get("source_ok"),
+            }
+            for a, b in pairs
+            if a["verdict"] != b["verdict"] or bool(a.get("source_ok")) != bool(b.get("source_ok"))
+        ],
+    }
 
 
 def unblind(verdicts: Path, mapping_path: Path) -> list[dict[str, Any]]:

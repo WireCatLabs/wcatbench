@@ -39,6 +39,9 @@ KEEP = frozenset(
         ".codex_gpt55_autoraise_notice",
     }
 )
+CACHE_SEED = frozenset(
+    {"model_catalog.json", "openrouter_curated_catalog.json", "plugin-catalog.json", "reasoning_caps.json"}
+)
 CONFIG = """model:
   default: {model}
   provider: openai-codex
@@ -106,11 +109,29 @@ class HermesAgent:
             raise PermanentError(f"{self.home} holds files from an earlier session: {', '.join(stray)}")
         (self.home / "config.yaml").write_text(CONFIG.format(model=self.model))
 
+    def session_cache(self, out: Path) -> Path:
+        """A fresh cache folder per session, seeded with Hermes' own catalogs only. The shared one kept terminal
+        output (corpus text) from earlier sessions of every contestant."""
+        cache = out / "hermes-cache"
+        cache.mkdir(parents=True, exist_ok=True)
+        shared = self.home / "cache"
+        for entry in shared.iterdir() if shared.exists() else ():
+            if entry.is_file() and entry.suffix == ".json" and entry.name in CACHE_SEED:
+                shutil.copy2(entry, cache / entry.name)
+        return cache
+
     def jail(self, workspace: Path, out: Path, tools: Tools | None = None) -> Jail:
         tools = tools or Tools()
+        cache = self.session_cache(out)
         return Jail(
             read_only=(interpreter_root(self.python), self.root, *tools.read_only),
-            writable=((workspace, "/work"), (out, "/out"), (self.home, str(self.home)), *tools.writable),
+            writable=(
+                (workspace, "/work"),
+                (out, "/out"),
+                (self.home, str(self.home)),
+                (cache, str(self.home / "cache")),
+                *tools.writable,
+            ),
             env={
                 "HERMES_HOME": str(self.home),
                 "CODEX_HOME": "/tmp/codex-empty",  # nosec B108

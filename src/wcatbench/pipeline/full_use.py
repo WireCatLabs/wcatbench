@@ -29,7 +29,7 @@ from wcatbench.datasets.company_round import content
 from wcatbench.pipeline import memory_bank
 from wcatbench.pipeline.dialogue import NODE
 from wcatbench.pipeline.rules_trial import cut, run_hidden
-from wcatbench.pipeline.unrestricted import SEARCH_TOOL, STRATEGY, Proxy
+from wcatbench.pipeline.unrestricted import OV_TOOL, SEARCH_TOOL, STRATEGY, Proxy
 from wcatbench.scoring import staged
 
 ROOT = Path("/home/leemour/.cache/wcat-dapi-full")
@@ -49,7 +49,7 @@ KIND = {
     "files-rg": "files",
     "memory-bank": "memory-bank",
     "mem0-oss": "proxy",
-    "openviking": "proxy",
+    "openviking": "viking",
     "memo-limited": "frozen",
 }
 STORE_OF = {"mem0-oss": "mem0-oss", "openviking": "openviking", "memo-limited": "memo"}
@@ -73,6 +73,12 @@ TOOL_LINE = {
     "proxy": (
         "Память: команда `search '<запрос>' [--k N]` печатает до N найденных записей (по умолчанию 10, не больше 20), "
         "каждую целиком. Других способов прочитать память нет."
+    ),
+    "viking": (
+        "Память: команда `ov` (OpenViking), записи лежат в `viking://resources/rules-trial`. `ov find '<запрос>' "
+        "[--k N]` — поиск по смыслу, до N записей целиком (по умолчанию 10, не больше 20); `ov ls`, `ov tree`, "
+        "`ov stat <uri>`, `ov abstract <uri>`, `ov overview <uri>`, `ov read <uri>`, `ov grep '<шаблон>' [uri]`, "
+        "`ov glob '<шаблон>' [uri]` — просмотр и чтение. Других способов прочитать память нет."
     ),
 }
 CONTEXT_NOTE = "Опыт проекта, найденный в памяти, лежит в `memory/context.md`. Другой памяти у тебя нет."
@@ -100,6 +106,12 @@ sys.exit(done.returncode)
 LEAK_MARKERS = (*staged.FORBIDDEN, "company_round", "qkeys.json", "wcat-dapi-full/runs", "current.md")
 
 
+# The jail's TZ for every contestant. memo prints its zone in every search header, and the zone is a key answer
+# (QUIET_TIMEZONE, q11), so memo must not get one the others do not.
+SESSION_TZ = "UTC"
+MEMO_STORE = frozenset({"home", "memo-config", "memo-state", "memo-cache", "wirecat-state", "wirecat-config"})
+
+
 def memo_env(root: Path) -> dict[str, str]:
     home = root / "home"
     return {
@@ -118,7 +130,7 @@ def memo_env(root: Path) -> dict[str, str]:
         "MEMO_NO_UPDATE_CHECK": "1",
         "MEMO_TIMEOUT": "60m",
         "DBUS_SESSION_BUS_ADDRESS": "disabled:",
-        "TZ": "Europe/Moscow",
+        "TZ": SESSION_TZ,
     }
 
 
@@ -265,6 +277,9 @@ def install_wrappers() -> Path:
     (TOOLS / "proxy").mkdir(parents=True, exist_ok=True)
     (TOOLS / "proxy" / "search").write_text(SEARCH_TOOL)
     (TOOLS / "proxy" / "search").chmod(0o755)
+    (TOOLS / "viking").mkdir(parents=True, exist_ok=True)
+    (TOOLS / "viking" / "ov").write_text(OV_TOOL)
+    (TOOLS / "viking" / "ov").chmod(0o755)
     return folder
 
 
@@ -414,6 +429,8 @@ class FullUseRound:
         """An adapter store, built once per size; the forgotten records are deleted through the store's own API."""
         name = STORE_OF[contestant]
         store = registry.load("stores", name)()
+        if contestant == "mem0-oss":
+            store.rerank = True
         workdir = self.stores / contestant
         store.open("full-use", workdir, datetime.now(UTC))
         forgotten = {s["id"] for s in content.SOURCES if s.get("deleted") or s.get("revoked")}
@@ -424,9 +441,16 @@ class FullUseRound:
         held = store.held()
         marker = workdir / "forgotten.json"
         # After the deletion the forgotten records are no longer held; re-adding them would undo it.
-        missing = [
-            record for record in records if record.key not in held and not (marker.exists() and record.id in forgotten)
-        ]
+        # In date order, as a user's archive grows: Mem0 updates a memory from what came before, so a later rule
+        # fed first would be overwritten by the older one.
+        missing = sorted(
+            (
+                record
+                for record in records
+                if record.key not in held and not (marker.exists() and record.id in forgotten)
+            ),
+            key=lambda record: datetime.fromisoformat(record.timestamp),
+        )
         if missing:
             started = time.perf_counter()
             receipt = store.ingest(missing)
@@ -467,11 +491,20 @@ class FullUseRound:
         kind = KIND[contestant]
         if kind == "proxy":
             return Tools(read_only=(TOOLS,), env={"PATH": f"{TOOLS}/proxy:/usr/local/bin:/usr/bin:/bin"})
+        if kind == "viking":
+            return Tools(read_only=(TOOLS,), env={"PATH": f"{TOOLS}/viking:/usr/local/bin:/usr/bin:/bin"})
         if kind == "files":
             return Tools(read_only=(TOOLS,), env={"PATH": f"{TOOLS}/timed:/usr/local/bin:/usr/bin:/bin"})
         if kind == "memo":
             root = self.memo().root
-            return Tools(read_only=(NODE, MEMO_CLI, TOOLS), writable=((root, str(root)),), env=memo_env(root))
+            # Only memo's own store: the imported raw files (and the revoked folder) stay outside the jail, so
+            # forgetting does not depend on the agent choosing not to open them.
+            store = tuple(
+                (entry, str(entry))
+                for entry in sorted(root.iterdir() if root.exists() else ())
+                if entry.is_dir() and entry.name in MEMO_STORE
+            )
+            return Tools(read_only=(NODE, MEMO_CLI, TOOLS), writable=store, env=memo_env(root))
         return None
 
     def prompt(self, contestant: str, qid: str, into: Path, entry: dict[str, Any] | None) -> str:
@@ -593,7 +626,7 @@ class FullUseRound:
         logger.info("status file: {}", status)
         new = not status.exists()
         try:
-            if KIND[contestant] == "proxy":
+            if KIND[contestant] in ("proxy", "viking"):
                 self.proxy = Proxy(store)
                 self.proxy.__enter__()
             with status.open("a", newline="") as handle:

@@ -468,6 +468,40 @@ def trial_full_use_summary(
     typer.echo(json.dumps(rows, ensure_ascii=False, indent=1))
 
 
+@trial_app.command("full-use-judge")
+def trial_full_use_judge(
+    sheets: Annotated[Path, typer.Argument(help="Folder of blind sheets.")],
+    trial: Annotated[Path, typer.Option("--trial", help="New folder for this judge session and its verdicts.")],
+    agent_name: Annotated[str, typer.Option("--agent", help="claude, hermes (Codex) or hermes-api.")] = "claude",
+    model: Annotated[str, typer.Option("--model")] = "opus",
+    mapping: Annotated[Path | None, typer.Option("--map", help="blind-map.json, to unblind the verdicts.")] = None,
+) -> None:
+    """One blind judge over the sheets (configs/judges/full-use.md). Run it once per judge family."""
+    from wcatbench.pipeline import full_use_report
+
+    if trial.exists():
+        raise typer.BadParameter(f"{trial} exists: a judge session is never reused")
+    trial.mkdir(parents=True)
+    agent = registry.load("agents", agent_name)(model=model, timeout=3600)
+    verdicts = full_use_report.judge(agent, sheets, trial)
+    if mapping is not None:
+        rows = full_use_report.unblind(verdicts, mapping)
+        (trial / "verdicts-unblinded.json").write_text(json.dumps(rows, ensure_ascii=False, indent=1))
+    typer.echo(f"{len(list(verdicts.glob('*.json')))} verdict files in {verdicts}")
+
+
+@trial_app.command("full-use-agreement")
+def trial_full_use_agreement(
+    first: Annotated[Path, typer.Argument(help="Unblinded verdicts of the first judge.")],
+    second: Annotated[Path, typer.Argument(help="Unblinded verdicts of the second judge.")],
+) -> None:
+    """Agreement between two judges on the same sheets: verdict, source, Cohen's kappa, and every difference."""
+    from wcatbench.pipeline import full_use_report
+
+    report = full_use_report.agreement(json.loads(first.read_text()), json.loads(second.read_text()))
+    typer.echo(json.dumps(report, ensure_ascii=False, indent=1))
+
+
 @trial_app.command("full-use-tables")
 def trial_full_use_tables(
     runs: Annotated[list[str], typer.Argument(help="Run folders under runs/, e.g. r1 r1-claude2.")],

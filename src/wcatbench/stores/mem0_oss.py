@@ -33,6 +33,7 @@ class Mem0OssStore:
 
     def __init__(self, python: Path = VENV_PYTHON) -> None:
         self.python = python
+        self.rerank = False
         self.root: Path | None = None
         self.space = ""
 
@@ -46,7 +47,15 @@ class Mem0OssStore:
         return f"mem0ai 2.2.1 (llm {LLM}, embedder {EMBEDDER})"
 
     def call(self, op: str, **fields: Any) -> Any:
-        request = {"op": op, "root": str(self.base), "llm": LLM, "embedder": EMBEDDER, "user_id": self.space, **fields}
+        request = {
+            "op": op,
+            "root": str(self.base),
+            "llm": LLM,
+            "embedder": EMBEDDER,
+            "user_id": self.space,
+            "rerank": self.rerank,
+            **fields,
+        }
         env = {
             "PATH": "/usr/bin:/bin",
             "HOME": str(self.base / "home"),

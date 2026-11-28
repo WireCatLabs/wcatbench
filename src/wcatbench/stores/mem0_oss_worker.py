@@ -36,9 +36,17 @@ chat.Completions.create = counted(chat.Completions.create, "chat")
 embeddings.Embeddings.create = counted(embeddings.Embeddings.create, "embedding")
 
 
-def memory(root: str, llm: str, embedder: str) -> Memory:
+def memory(root: str, llm: str, embedder: str, rerank: bool = False) -> Memory:
+    # Mem0's documented reranker on the same OpenAI model as extraction; off by default in Mem0 and in rules-trial.
+    reranker = {
+        "reranker": {
+            "provider": "llm_reranker",
+            "config": {"llm": {"provider": "openai", "config": {"model": llm, "is_reasoning_model": True}}},
+        }
+    }
     return Memory.from_config(
         {
+            **(reranker if rerank else {}),
             "llm": {"provider": "openai", "config": {"model": llm, "is_reasoning_model": True}},
             "embedder": {"provider": "openai", "config": {"model": embedder}},
             "vector_store": {
@@ -52,7 +60,7 @@ def memory(root: str, llm: str, embedder: str) -> Memory:
 
 def main() -> None:
     request = json.loads(sys.stdin.read())
-    store = memory(request["root"], request["llm"], request["embedder"])
+    store = memory(request["root"], request["llm"], request["embedder"], bool(request.get("rerank")))
     user = request["user_id"]
     if request["op"] == "add":
         out = []
@@ -61,7 +69,9 @@ def main() -> None:
             out.append({"key": row["key"], "results": reply.get("results", [])})
         print(json.dumps(out, ensure_ascii=False))
     elif request["op"] == "search":
-        reply = store.search(request["query"], top_k=request["k"], filters={"user_id": user})
+        reply = store.search(
+            request["query"], top_k=request["k"], filters={"user_id": user}, rerank=bool(request.get("rerank"))
+        )
         print(json.dumps(reply.get("results", []), ensure_ascii=False, default=str))
     elif request["op"] == "forget":
         rows = store.get_all(filters={"user_id": user}, top_k=10000).get("results", [])

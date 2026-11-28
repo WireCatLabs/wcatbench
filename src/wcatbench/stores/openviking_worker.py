@@ -53,6 +53,19 @@ def main() -> None:
             client.rm(request["uri"], recursive=True, wait=True)
             client.wait_processed()
             print(json.dumps({"removed": request["uri"]}))
+        elif request["op"] == "browse":
+            uri, cmd = request["uri"], request["cmd"]
+            if cmd == "ls":
+                reply = client.ls(uri)
+            elif cmd == "tree":
+                reply = client.tree(uri)
+            elif cmd == "grep":
+                reply = client.grep(uri, request["pattern"], case_insensitive=True)
+            elif cmd == "glob":
+                reply = client.glob(request["pattern"], uri=uri)
+            else:
+                reply = getattr(client, cmd)(uri)
+            print(json.dumps({"reply": reply}, ensure_ascii=False, default=str))
         elif request["op"] == "ls":
             reply = client.ls(request["uri"], recursive=True)
             print(json.dumps(reply, ensure_ascii=False, default=str))

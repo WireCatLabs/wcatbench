@@ -362,3 +362,102 @@ def describe_tables() -> None:
         assert not hyps["h1"]["fails"]
         assert hyps["h7 (1x leg)"]["measured"].endswith("of 21")
         assert full_use_tables.hypotheses_1x([{**memo, "tasks": 3}], "run") == []
+
+
+def describe_review_fixes() -> None:
+    def it_masks_record_refs_and_paths_in_blind_answers() -> None:
+        text = "8 секунд, msg:telegram/1001/5000/84882 и document:27, файл memory-bank/decisions/ADR-003.md"
+        out = full_use_report.masked(text)
+        assert "msg:" not in out
+        assert "document:27" not in out
+        assert "ADR-003.md" not in out
+        assert "8 секунд" in out
+
+    def it_gives_the_judge_dates_and_people_of_each_key_source() -> None:
+        assert full_use_report._people("s02")
+        assert all(" " in name for name in full_use_report._people("s02"))
+
+    def it_measures_agreement_between_two_judges() -> None:
+        first = [{"question": "q01", "letter": f"A{n}", "verdict": "correct", "source_ok": True} for n in range(4)]
+        second = [dict(row) for row in first]
+        second[0] = second[0] | {"verdict": "wrong"}
+        report = full_use_report.agreement(first, second)
+        assert (report["answers"], report["verdict_same"], len(report["differ"])) == (4, 3, 1)
+
+    def it_keeps_the_1x_noise_and_varies_what_comes_after() -> None:
+        assert noise.sources(1500, 7)[: noise.LEGACY] == noise.sources(150, 7)
+        lines = Counter(
+            line
+            for source in noise.sources(1500, 7)[noise.LEGACY :]
+            for line in export.text_of(source).splitlines()
+            if len(line) > 25
+        )
+        assert lines.most_common(1)[0][1] < 20
+
+    def it_binds_only_memos_store_with_one_timezone(tmp_path: Path) -> None:
+        root = tmp_path / "memo-full"
+        for name in ("inbox", "home", "memo-state", "wirecat-state"):
+            (root / name).mkdir(parents=True)
+        round_ = FullUseRound.__new__(FullUseRound)
+        round_.memo = lambda: MemoBuild(root)  # type: ignore[method-assign]
+        tools = round_.tools("memo-full")
+        assert tools is not None
+        bound = {Path(outside).name for outside, _ in tools.writable}
+        assert "inbox" not in bound
+        assert {"home", "memo-state", "wirecat-state"} <= bound
+        assert tools.env["TZ"] == "UTC"
+
+    def it_seeds_each_hermes_session_cache_with_catalogs_only(tmp_path: Path) -> None:
+        from wcatbench.agents.hermes import HermesAgent
+
+        home = tmp_path / "home"
+        (home / "cache" / "terminal-output").mkdir(parents=True)
+        (home / "cache" / "model_catalog.json").write_text("{}")
+        (home / "cache" / "terminal-output" / "out-1.log").write_text("corpus text")
+        cache = HermesAgent(model="m", home=home).session_cache(tmp_path / "out")
+        assert sorted(p.name for p in cache.iterdir()) == ["model_catalog.json"]
+
+    def it_serves_openvikings_own_commands_inside_the_round(monkeypatch: pytest.MonkeyPatch) -> None:
+        from wcatbench.stores.openviking import TARGET, OpenVikingStore
+
+        store = OpenVikingStore()
+        store.names = {"2026-01-01-r0001": "r0001"}
+        replies = {"grep": {"matches": [{"uri": f"{TARGET}/2026-01-01-r0001/2026-01-01-r0001.md"}]}, "ls": [{"x": 1}]}
+        monkeypatch.setattr(store, "call", lambda op, **f: {"reply": replies.get(f["cmd"], "text")})
+        assert store.browse("grep", {"pattern": "x"})[1] == ["r0001"]
+        assert store.browse("ls", {})[1] == []
+        assert store.browse("read", {"uri": f"{TARGET}/2026-01-01-r0001/2026-01-01-r0001.md"})[1] == ["r0001"]
+        with pytest.raises(ValueError, match="only"):
+            store.browse("ls", {"uri": "viking://user"})
+        with pytest.raises(ValueError, match="unknown"):
+            store.browse("rm", {})
+
+    def it_logs_browse_and_find_through_the_proxy(tmp_path: Path) -> None:
+        import urllib.request
+
+        from wcatbench.core.types import Hit
+        from wcatbench.pipeline.unrestricted import PROXY_PORT, Proxy
+
+        class Store:
+            def search(self, query: str, k: int) -> list[Hit]:
+                return [Hit(keys=("r0001",), text="тихие часы")]
+
+            def browse(self, cmd: str, fields: dict[str, str]) -> tuple[Any, list[str]]:
+                if cmd == "bad":
+                    raise ValueError("unknown command")
+                return {"ok": cmd}, ["r0002"]
+
+        with Proxy(Store()) as proxy:
+            proxy.log = tmp_path / "searches.jsonl"
+            base = f"http://127.0.0.1:{PROXY_PORT}/ov?"
+            for query in ("cmd=find&q=x&k=3", "cmd=ls"):
+                with urllib.request.urlopen(base + query, timeout=30) as reply:  # noqa: S310
+                    assert reply.status == 200
+            with pytest.raises(urllib.error.HTTPError) as refused:
+                urllib.request.urlopen(base + "cmd=bad", timeout=30)  # noqa: S310
+            assert refused.value.code == 400
+            refused.value.close()
+        rows = [json.loads(line) for line in (tmp_path / "searches.jsonl").read_text().splitlines()]
+        assert [row["cmd"] for row in rows] == ["find", "ls", "bad"]
+        assert rows[0]["hits"][0]["keys"] == ["r0001"]
+        assert rows[1]["keys"] == ["r0002"]
