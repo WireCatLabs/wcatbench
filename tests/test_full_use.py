@@ -617,3 +617,29 @@ def describe_mask_keeps_answers_with_slashes() -> None:
             assert value in out
         assert "archive/" not in out
         assert "/work" not in out
+
+
+def describe_note_authors() -> None:
+    def it_gives_every_note_file_its_author_and_date_like_the_store_records(tmp_path: Path) -> None:
+        from wcatbench.datasets.company_round import content, export
+
+        note = next(s for s in content.SOURCES if s["kind"] == "note")
+        text = export.note_file(note)
+        head = export.text_of(note).splitlines()[0]
+        date, author = head.split(" · ")
+        assert text.startswith(f"---\nauthor: {author}\ndate: {date}\n---\n")
+        assert text.endswith(note["body"] + "\n")
+
+
+def describe_cache_writes() -> None:
+    def it_counts_the_cache_writes_hermes_logged_but_the_session_did_not_save(tmp_path: Path) -> None:
+        from wcatbench.pipeline import full_use_report
+
+        trial = tmp_path / "1x" / "trials" / "mem0-oss" / "q01.a1"
+        (trial / "out").mkdir(parents=True)
+        usage = {"input_tokens": 100, "output_tokens": 5, "cache_read_tokens": 50, "cache_write_tokens": 0}
+        row = {"provider": "openai-api", "outcome": "completed", "usage": usage}
+        (trial / "result.json").write_text(json.dumps(row))
+        (trial / "out" / "usage.json").write_text(json.dumps({**usage, "cache_write_tokens": 30}))
+        [result] = full_use_report.results(tmp_path)
+        assert full_use_report.input_tokens(result) == 180

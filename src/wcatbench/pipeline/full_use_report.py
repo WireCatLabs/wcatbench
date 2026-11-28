@@ -23,10 +23,23 @@ VERDICTS = ("correct", "partial", "wrong", "no_data")
 
 def _finished(run: Path) -> list[dict[str, Any]]:
     return [
-        json.loads(path.read_text())
+        _with_cache_writes(path, json.loads(path.read_text()))
         for path in sorted(run.glob("*/trials/*/*/result.json"))
         if ".aborted-" not in path.parent.name and ".quota-" not in path.parent.name
     ]
+
+
+def _with_cache_writes(path: Path, row: dict[str, Any]) -> dict[str, Any]:
+    """Hermes sessions saved before the harness kept cache writes: Hermes's own usage file has them."""
+    raw = path.parent / "out" / "usage.json"
+    if (
+        not str(row.get("provider", "")).startswith("claude")
+        and not row.get("usage", {}).get("cache_write_tokens", 1)
+        and raw.exists()
+    ):
+        writes = json.loads(raw.read_text()).get("cache_write_tokens") or 0
+        row["usage"] = {**row["usage"], "cache_write_tokens": int(writes)}
+    return row
 
 
 def results(run: Path) -> list[dict[str, Any]]:

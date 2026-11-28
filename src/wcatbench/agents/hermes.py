@@ -185,6 +185,7 @@ class HermesAgent:
             input_tokens=int(usage_raw.get("input_tokens") or 0),
             output_tokens=int(usage_raw.get("output_tokens") or 0),
             cache_read_tokens=int(usage_raw.get("cache_read_tokens") or 0),
+            cache_write_tokens=int(usage_raw.get("cache_write_tokens") or 0),
             source="agent-files" if usage_raw else "none",
         )
         return SessionResult(

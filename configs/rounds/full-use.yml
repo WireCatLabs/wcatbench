@@ -109,6 +109,17 @@ amendments:
       Mem0 runs with its default config, reranker off, as it ships. The reranker only reorders the hits its search
       already has, and here it made a search take about 40 s: both pilot sessions with it timed out at 900 s. Those
       two sessions are kept, set aside. The store stays rebuilt in date order.
+  - date: 2026-11-28
+    when: after every 1x session and score, on the third review
+    what: >-
+      Note files carry their author and date in YAML front matter. Mem0 and OpenViking got both facts as a
+      "date · author" line from the start, while the raw note files and memo's notes had no author, so every raw-note
+      reader missed q06's and q06v's source author. memo stores front matter natively (its documents table) and
+      prints it with `memo notes show`. The key, ids and corpus are unchanged. memo-full and files-rg ran again on
+      the fixed data (run r3, 25 sessions each). Memory Bank was not curated again, so its rows keep the author-less
+      notes, a named deviation. The r1 rows were masked again with the fixed mask and judged again. Input
+      tokens and spend count Hermes's cache writes, which the harness had not saved (read back from Hermes's usage
+      file). The tables give the median tokens per task beside the mean.
 step0:
   date: 2026-11-28
   hybrid: >-

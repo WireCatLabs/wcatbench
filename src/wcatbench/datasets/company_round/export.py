@@ -275,6 +275,12 @@ def touch(path: Path, stamp: str) -> None:
     os.utime(path, (seconds, seconds))
 
 
+def note_file(source: dict[str, Any]) -> str:
+    """A note as a user keeps it, with its author and date in front matter. Mem0 and OpenViking get the same two
+    facts as a "date · author" line (text_of), and memo stores front matter natively (its documents.front_matter)."""
+    return f"---\nauthor: {name(source['author'])}\ndate: {source['at'][:10]}\n---\n{source['body']}\n"
+
+
 def write(out: Path, sources: list[dict[str, Any]], seed: int) -> dict[str, int]:
     """Both layouts under `out`, and ids.json beside them. Returns the count of sources per kind."""
     ids = Ids(sources, seed)
@@ -302,7 +308,7 @@ def write(out: Path, sources: list[dict[str, Any]], seed: int) -> dict[str, int]
         elif kind == "note":
             for root in (memo / source["folder"], files / source["folder"]):
                 (root / ids.path[source["id"]]).parent.mkdir(parents=True, exist_ok=True)
-                (root / ids.path[source["id"]]).write_text(source["body"] + "\n")
+                (root / ids.path[source["id"]]).write_text(note_file(source))
                 touch(root / ids.path[source["id"]], source["at"])
         elif kind == "doc":
             path = ids.path[source["id"]]

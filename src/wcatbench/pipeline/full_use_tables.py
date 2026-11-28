@@ -121,6 +121,11 @@ def collect(
                     )
                     if task
                     else None,
+                    "tokens_per_task_median": statistics.median(
+                        full_use_report.input_tokens(r | {"provider": _provider(r, run)}) for r in task
+                    )
+                    if task
+                    else None,
                     "uncached_per_task": statistics.mean(r["usage"]["input_tokens"] for r in task) if task else None,
                     "output_per_task": statistics.mean(r["usage"]["output_tokens"] for r in task) if task else None,
                     "seconds_per_task_median": statistics.median(r["seconds"] for r in task) if task else None,
@@ -202,14 +207,15 @@ def markdown(rows: list[dict[str, Any]], size: str, run: str) -> str:
         "",
         f"#### Cost and retrieval, {size}, run {run}",
         "",
-        "| Contestant | Input tokens per task, cached included | Output tokens per task | "
+        "| Contestant | Input tokens per task, cached included, mean | Median | Output tokens per task, mean | "
         "Median wall time per task, s, by provider | "
         "Median search, s | Tool calls per session | Needed sources seen, % | MRR | Precision, % |",
-        "|---|---|---|---|---|---|---|---|---|",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for r in chosen:
         out.append(
             f"| {LABEL.get(r['contestant'], r['contestant'])} | {_n(r['tokens_per_task'])} | "
+            f"{_n(r['tokens_per_task_median'])} | "
             f"{_n(r['output_per_task'])} | "
             + ", ".join(f"{p} {_n(v, 1)}" for p, v in r["seconds_by_provider"].items())
             + " | "
