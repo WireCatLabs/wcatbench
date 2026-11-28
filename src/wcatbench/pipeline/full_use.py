@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 import re
 import shutil
 import subprocess  # nosec B404
@@ -35,7 +36,8 @@ from wcatbench.scoring import staged
 ROOT = Path("/home/leemour/.cache/wcat-dapi-full")
 MEMO_CLI = ROOT / "memo-cli"
 BIN = MEMO_CLI / "node_modules" / ".bin"
-STORES = ROOT / "stores"
+# A rerun on fixed code builds its own stores; the earlier ones stay as they ran.
+STORES = Path(os.environ.get("WCATBENCH_FULL_USE_STORES", str(ROOT / "stores")))
 TOOLS = ROOT / "agent-tools"
 PROMPT_VERSION = "1"
 APPLICATIONS = 2
@@ -355,6 +357,12 @@ def curate_memory_bank(dataset: Path, store: Path, agent: Any) -> dict[str, Any]
         CURATE, workspace, trial, Tools(read_only=(TOOLS,), env={"PATH": f"{TOOLS}/timed:/usr/bin:/bin"})
     )
     (trial / "stdout.txt").write_text(reply.stdout)
+    (trial / "stderr.txt").write_text(reply.stderr)
+    if reply.outcome is not Outcome.COMPLETED and (
+        QUOTA.search(reply.stdout + reply.stderr) or "HTTP 429" in (reply.stdout + reply.stderr)
+    ):
+        shutil.move(str(trial), str(trial.with_name(f"curation.quota-{int(time.time())}")))
+        raise QuotaHandoff("curation refused for quota")
     curated = store / "curated"
     if curated.exists():
         shutil.rmtree(curated)
@@ -365,6 +373,7 @@ def curate_memory_bank(dataset: Path, store: Path, agent: Any) -> dict[str, Any]
             shutil.copy2(workspace / name, curated / name)
     result = {
         "outcome": reply.outcome.value,
+        "provider": getattr(agent, "provider", "unknown"),
         "seconds": round(reply.seconds, 1),
         "usage": reply.usage.model_dump(),
         "files": sum(1 for _ in (curated / "memory-bank").rglob("*.md")),
@@ -376,6 +385,12 @@ def curate_memory_bank(dataset: Path, store: Path, agent: Any) -> dict[str, Any]
 
 
 QUOTA = re.compile(r"quota exhausted \(429\); retry after (\d+)s")
+# Set by a scheduler with other workers: a refused session goes to them instead of waiting for the reset.
+HANDOFF = os.environ.get("WCATBENCH_QUOTA_HANDOFF") == "1"
+
+
+class QuotaHandoff(Exception):  # noqa: N818
+    """The provider refused for quota and another worker should take the rest of this queue."""
 
 
 def quota_wait(trial: Path) -> int | None:
@@ -636,6 +651,8 @@ class FullUseRound:
                 for index, (qid, application) in enumerate(units, start=1):
                     result = self.session(contestant, qid, application, store)
                     while (wait := quota_wait(self.run / "trials" / contestant / f"{qid}.a{application}")) is not None:
+                        if HANDOFF:
+                            raise QuotaHandoff(f"{contestant} {qid}.a{application} refused for quota")
                         logger.warning("Codex quota exhausted; waiting {}s, then {} again", wait, qid)
                         time.sleep(wait)
                         result = self.session(contestant, qid, application, store)

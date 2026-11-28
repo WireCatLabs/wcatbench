@@ -55,6 +55,7 @@ def activity(events: list[dict[str, Any]]) -> dict[str, Any]:
 
 class ClaudeAgent:
     name = "claude"
+    provider = "claude-subscription"
 
     def __init__(self, model: str = "opus", timeout: int = 900, binary: Path = BINARY) -> None:
         self.model, self.timeout, self.binary = model, timeout, binary

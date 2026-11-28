@@ -437,12 +437,18 @@ def trial_full_use(
     ] = "hermes",
 ) -> None:
     """The full-use round: one contestant at one archive size. A finished session is skipped on the next run."""
+    from wcatbench.pipeline.full_use import QuotaHandoff
+
     try:
         trial_round = _full_use(size, run, model, agent_name=agent)
         if contestant == "memory-bank":
-            curator = registry.load("agents", "hermes")(model=model, timeout=3600)
+            # The curator runs on the same provider as the sessions; Claude is not a Memory Bank contestant.
+            curator = registry.load("agents", agent if agent != "claude" else "hermes")(model=model, timeout=3600)
             curate_memory_bank(trial_round.dataset, trial_round.stores / "memory-bank", curator)
         trial_round.go(contestant, limit or None)
+    except QuotaHandoff as handoff:
+        typer.echo(f"quota handoff: {handoff}", err=True)
+        raise typer.Exit(75) from handoff
     except PermanentError as error:
         raise _fail(error) from error
 
