@@ -545,7 +545,7 @@ def auth_failed(trial: Path) -> bool:
     text = "".join((trial / name).read_text() for name in ("stdout.txt", "stderr.txt") if (trial / name).exists())
     if not AUTH.search(text):
         return False
-    shutil.move(str(trial), str(trial.with_name(f"{trial.name}.auth-{int(time.time())}")))
+    shutil.move(str(trial), str(trial.with_name(f"{trial.name}.aborted-auth-{int(time.time())}")))
     return True
 
 

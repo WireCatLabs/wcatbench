@@ -242,7 +242,7 @@ def describe_round() -> None:
         with pytest.raises(full_use.PermanentError, match="sign-in failed"):
             trial.go("answer-key")
         trials = tmp_path / "run" / "1x" / "trials" / "answer-key"
-        assert [path.name.split(".auth-")[0] for path in trials.iterdir()] == ["t1.a1"]
+        assert [path.name.split(".aborted-auth-")[0] for path in trials.iterdir()] == ["t1.a1"]
 
     def it_counts_a_stale_and_a_lookalike_value(dataset: Path, tmp_path: Path) -> None:
         stale = FullUseRound(dataset, tmp_path / "a" / "1x", "1x", FakeAgent(http=STALE_HTTP)).session("none", "t1", 1)
