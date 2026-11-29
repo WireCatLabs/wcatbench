@@ -126,7 +126,9 @@ def collect(
                     )
                     if task
                     else None,
-                    "uncached_per_task": statistics.mean(r["usage"]["input_tokens"] for r in task) if task else None,
+                    "uncached_per_task": statistics.mean(full_use_report.uncached_tokens(r) for r in task)
+                    if task
+                    else None,
                     "output_per_task": statistics.mean(r["usage"]["output_tokens"] for r in task) if task else None,
                     "seconds_per_task_median": statistics.median(r["seconds"] for r in task) if task else None,
                     # The API answered 2 to 3 times faster than the subscription, so wall time is never mixed.

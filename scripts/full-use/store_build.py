@@ -10,7 +10,7 @@ ROOT = Path(os.environ["WCATBENCH_FULL_USE_ROOT"])
 OUT = ROOT / "tables-r4" / "store-build.json"
 MINI = {"in": 0.25, "out": 2.0}
 EMBED = 0.02
-TERRA = {"in": 2.0, "cached": 0.20, "out": 12.0}
+TERRA = {"in": 2.0, "cached": 0.20, "write": 2.50, "out": 12.0}
 
 MEMO = ROOT / "stores-r4/1x/memo-full"
 memo = json.loads((MEMO / "built.json").read_text())
@@ -28,6 +28,7 @@ mem0_usage = json.loads((ROOT / "stores-r2/1x/mem0-oss/full-use/usage.jsonl").re
 ov_ledger = json.loads((ROOT / "stores-r2/1x/openviking/ledger.jsonl").read_text().splitlines()[0])
 bank = json.loads((ROOT / "stores-r4/1x/memory-bank/curated.json").read_text())
 bu = bank["usage"]
+uncached = bu["input_tokens"] - bu["cache_read_tokens"] - bu.get("cache_write_tokens", 0)
 rows = [
     {
         "contestant": "memo-full",
@@ -75,15 +76,18 @@ rows = [
         "files": bank["files"],
         "model_calls": "one agent session",
         "tokens": {
-            "input_uncached": bu["input_tokens"],
+            # Hermes's usage file counts the cache inside input_tokens.
+            "input_all": bu["input_tokens"],
+            "input_uncached": uncached,
             "cached": bu["cache_read_tokens"],
             "output": bu["output_tokens"],
         },
         "api_usd": 0.0,
         "api_usd_at_api_prices": round(
             (
-                bu["input_tokens"] * TERRA["in"]
+                uncached * TERRA["in"]
                 + bu["cache_read_tokens"] * TERRA["cached"]
+                + bu.get("cache_write_tokens", 0) * TERRA["write"]
                 + bu["output_tokens"] * TERRA["out"]
             )
             / 1e6,

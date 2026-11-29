@@ -751,7 +751,8 @@ def describe_cache_writes() -> None:
         (trial / "result.json").write_text(json.dumps(row))
         (trial / "out" / "usage.json").write_text(json.dumps({**usage, "cache_write_tokens": 30}))
         [result] = full_use_report.results(tmp_path)
-        assert full_use_report.input_tokens(result) == 180
+        assert full_use_report.input_tokens(result) == 100
+        assert full_use_report.uncached_tokens(result) == 20
 
 
 def describe_document_authors() -> None:

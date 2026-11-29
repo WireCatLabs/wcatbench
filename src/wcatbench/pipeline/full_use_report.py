@@ -309,15 +309,19 @@ MASK = "[masked]"
 
 
 def input_tokens(row: dict[str, Any]) -> int:
-    """All input the model read, cached included. Hermes reports input without the cached part (its usage_pricing
-    normalize_usage subtracts it); the Claude agent already adds the cache to input_tokens."""
+    """All input the model read, cached included. Hermes's usage file reports the prompt total, cache reads and
+    writes included (its state.db sessions row holds the uncached part: 140,202 of 952,746 on memo r4 t1.a1), and
+    the Claude agent adds the cache to input_tokens itself."""
+    return int(row["usage"]["input_tokens"])
+
+
+def uncached_tokens(row: dict[str, Any]) -> int:
     usage = row["usage"]
-    if str(row.get("provider", "")).startswith("claude") or row.get("agent") == "claude":
-        return int(usage["input_tokens"])
-    return (
+    return max(
+        0,
         int(usage["input_tokens"])
-        + int(usage.get("cache_read_tokens") or 0)
-        + int(usage.get("cache_write_tokens") or 0)
+        - int(usage.get("cache_read_tokens") or 0)
+        - int(usage.get("cache_write_tokens") or 0),
     )
 
 
