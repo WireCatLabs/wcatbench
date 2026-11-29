@@ -210,6 +210,40 @@ def describe_round() -> None:
         assert sum(row.get("unknown_ok", False) for row in rows) == 18
         assert "memory/context.md" in FakeAgent().prompts or True
 
+    def it_stops_the_worker_at_the_first_session_that_changed_the_store(dataset: Path, tmp_path: Path) -> None:
+        trial = FullUseRound(dataset, tmp_path / "run" / "1x", "1x", FakeAgent())
+        ran: list[str] = []
+
+        def session(contestant: str, qid: str, application: int, store: object = None) -> dict[str, object]:
+            ran.append(qid)
+            return {"outcome": "completed", "seconds": 1, "leaks": [], "finished": "now", "store_changed": True}
+
+        trial.session = session  # type: ignore[method-assign]
+        with pytest.raises(full_use.PermanentError, match="changed the memo store"):
+            trial.go("answer-key")
+        assert len(ran) == 1
+
+    def it_runs_only_the_named_sessions(dataset: Path, tmp_path: Path) -> None:
+        trial = FullUseRound(dataset, tmp_path / "run" / "1x", "1x", FakeAgent())
+        trial.go("answer-key", only=["t2.a1"])
+        assert [r["unit"] for r in full_use_report.results(tmp_path / "run")] == ["t2"]
+
+    def it_sets_a_sign_in_failure_aside_and_stops(dataset: Path, tmp_path: Path) -> None:
+        trial = FullUseRound(dataset, tmp_path / "run" / "1x", "1x", FakeAgent())
+
+        def session(contestant: str, qid: str, application: int, store: object = None) -> dict[str, object]:
+            folder = tmp_path / "run" / "1x" / "trials" / contestant / f"{qid}.a{application}"
+            folder.mkdir(parents=True)
+            (folder / "result.json").write_text(json.dumps({"outcome": "error"}))
+            (folder / "stdout.txt").write_text("Codex token refresh failed with status 401. Run `hermes model`")
+            return {"outcome": "error", "seconds": 1, "leaks": [], "finished": "now"}
+
+        trial.session = session  # type: ignore[method-assign]
+        with pytest.raises(full_use.PermanentError, match="sign-in failed"):
+            trial.go("answer-key")
+        trials = tmp_path / "run" / "1x" / "trials" / "answer-key"
+        assert [path.name.split(".auth-")[0] for path in trials.iterdir()] == ["t1.a1"]
+
     def it_counts_a_stale_and_a_lookalike_value(dataset: Path, tmp_path: Path) -> None:
         stale = FullUseRound(dataset, tmp_path / "a" / "1x", "1x", FakeAgent(http=STALE_HTTP)).session("none", "t1", 1)
         lookalike = FullUseRound(dataset, tmp_path / "b" / "1x", "1x", FakeAgent(http=LOOKALIKE_HTTP)).session(
@@ -584,6 +618,24 @@ def describe_second_review_fixes() -> None:
         reader.close()
         writer.close()
         assert full_use.store_digest(root) == before
+
+    def it_sees_a_write_that_stays_in_the_write_ahead_log(tmp_path: Path) -> None:
+        import sqlite3
+
+        root = tmp_path / "memo-full"
+        (root / "wirecat-state").mkdir(parents=True)
+        database = root / "wirecat-state" / "wirecat.db"
+        writer = sqlite3.connect(database)
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("CREATE TABLE t (x)")
+        writer.commit()
+        MemoBuild(root).settle()
+        before = full_use.store_digest(root)
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        writer.execute("INSERT INTO t VALUES (2)")
+        writer.commit()
+        assert full_use.store_digest(root) != before
+        writer.close()
 
     def it_scans_the_system_prompt_for_host_paths(tmp_path: Path) -> None:
         import sqlite3

@@ -434,6 +434,7 @@ def trial_full_use(
     size: Annotated[str, typer.Option("--size", help="1x, 10x or 100x.")],
     run: RunOption,
     limit: Annotated[int, typer.Option("--limit", help="Only the first N sessions (stages 2 and 5).")] = 0,
+    unit: Annotated[list[str] | None, typer.Option("--unit", help="Only these sessions, as q07.a1 (a pilot).")] = None,
     model: Annotated[str, typer.Option("--model", help="Hermes model through the Codex sign-in.")] = "gpt-5.6-terra",
     agent: Annotated[
         str, typer.Option("--agent", help="hermes (Codex sign-in), hermes-api (OpenAI API key) or claude.")
@@ -448,7 +449,7 @@ def trial_full_use(
             # The curator runs on the same provider as the sessions; Claude is not a Memory Bank contestant.
             curator = registry.load("agents", agent if agent != "claude" else "hermes")(model=model, timeout=3600)
             curate_memory_bank(trial_round.dataset, trial_round.stores / "memory-bank", curator)
-        trial_round.go(contestant, limit or None)
+        trial_round.go(contestant, limit or None, unit or None)
     except QuotaHandoff as handoff:
         typer.echo(f"quota handoff: {handoff}", err=True)
         raise typer.Exit(75) from handoff

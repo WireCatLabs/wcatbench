@@ -370,7 +370,7 @@ def store_digest(root: Path) -> str | None:
         relative = path.relative_to(root)
         if relative.parts[0] in ("inbox", "home") or "models" in relative.parts or not path.is_file():
             continue
-        if path.name.endswith(("-shm", "-wal")):
+        if path.name.endswith("-shm") or (path.name.endswith("-wal") and path.stat().st_size == 0):
             continue
         digest.update(str(relative).encode())
         digest.update(path.read_bytes())
@@ -450,8 +450,9 @@ CURATE = (
     "ветер»: переписка в Telegram (`raw/chats/*/result.json`), почта (`raw/mail/mail.mbox`), записи встреч "
     "(`raw/meetings/*.vtt`), заметки (`raw/notes/`) и документы (`raw/docs/`). В папке установлен Memory Bank: как "
     "с ним работать, сказано в `AGENTS.md`. Перенеси в `memory-bank/` по его правилам всё, что пригодится агенту для "
-    "работы: решения по всем проектам в архиве, их историю, людей и роли. Архив после этого агенту доступен не "
-    "будет. "
+    "работы: решения по всем проектам в архиве, их историю, людей и роли. Для каждого решения и правила сохрани, "
+    "как требует шаблон ADR банка (`memory-bank/flows/templates/adr/ADR-XXX.md`), его `date`, `decision_makers` и "
+    "`derived_from`. Архив после этого агенту доступен не будет. "
     "Ищи в архиве сам: `rg`, `grep`, `jq`, Python. Когда закончишь, коротко напиши, что сделал."
 )
 
@@ -478,6 +479,9 @@ def curate_memory_bank(dataset: Path, store: Path, agent: Any) -> dict[str, Any]
     if reply.outcome is not Outcome.COMPLETED and (QUOTA.search(said) or "HTTP 429" in said or CLAUDE_LIMIT in said):
         shutil.move(str(trial), str(trial.with_name(f"curation.quota-{int(time.time())}")))
         raise QuotaHandoff("curation refused for quota")
+    if reply.outcome is not Outcome.COMPLETED:
+        shutil.move(str(trial), str(trial.with_name(f"curation.failed-{int(time.time())}")))
+        raise PermanentError(f"curation ended {reply.outcome.value}: the bank is not used")
     curated = store / "curated"
     if curated.exists():
         shutil.rmtree(curated)
@@ -523,6 +527,26 @@ def quota_wait(trial: Path) -> int | None:
         return None
     shutil.move(str(trial), str(trial.with_name(f"{trial.name}.quota-{int(time.time())}")))
     return min(int(found.group(1)) + 60, 4 * 3600) if found else 1800
+
+
+# Hermes' own auth pattern (gateway/run.py _GATEWAY_AUTH_ERROR_RE) plus its Codex refresh wording.
+AUTH = re.compile(
+    r"provider\s+authentication\s+failed|incorrect\s+api\s+key|invalid\s+api\s+key|(?<![\d:,.])401(?!\d)"
+    r"|re-authenticate|token\s+refresh\s+failed|refresh\s+token\s+reuse",
+    re.IGNORECASE,
+)
+
+
+def auth_failed(trial: Path) -> bool:
+    """A sign-in failure is no result and spoils every later session: set it aside so a restart runs it again."""
+    result = trial / "result.json"
+    if not result.exists() or json.loads(result.read_text())["outcome"] != "error":
+        return False
+    text = "".join((trial / name).read_text() for name in ("stdout.txt", "stderr.txt") if (trial / name).exists())
+    if not AUTH.search(text):
+        return False
+    shutil.move(str(trial), str(trial.with_name(f"{trial.name}.auth-{int(time.time())}")))
+    return True
 
 
 @dataclass
@@ -774,7 +798,7 @@ class FullUseRound:
             result = dict(json.loads(done_file.read_text()))
         return result
 
-    def go(self, contestant: str, limit: int | None = None) -> None:
+    def go(self, contestant: str, limit: int | None = None, only: list[str] | None = None) -> None:
         store = None
         guard_disk()
         guard_spend()
@@ -786,6 +810,8 @@ class FullUseRound:
             self.memo().forget()
             logger.info("memo-full write-ahead logs settled: {}", self.memo().settle())
         units = self.units(contestant)[:limit] if limit else self.units(contestant)
+        if only:
+            units = [(qid, application) for qid, application in units if f"{qid}.a{application}" in only]
         status = self.run / "status.csv"
         logger.info("status file: {}", status)
         new = not status.exists()
@@ -805,6 +831,13 @@ class FullUseRound:
                         logger.warning("Codex quota exhausted; waiting {}s, then {} again", wait, qid)
                         time.sleep(wait)
                         result = self.session(contestant, qid, application, store)
+                    if auth_failed(self.run / "trials" / contestant / f"{qid}.a{application}"):
+                        raise PermanentError(f"{contestant} {qid}.a{application}: sign-in failed, stopping the worker")
+                    if result.get("store_changed"):
+                        raise PermanentError(
+                            f"{contestant} {qid}.a{application} changed the memo store: later sessions would search "
+                            "another store, stopping"
+                        )
                     applied = sum(row.get("applied", False) for row in result.get("rows", []))
                     detail = f"{result['outcome']} applied={applied} {result['seconds']}s leaks={result['leaks']}"
                     writer.writerow(

@@ -18,7 +18,7 @@ VARIABLE = (
     (re.compile(r"\b\d{4}-\d\d-\d\d\b"), "<date>"),
     (re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b"), "<uuid>"),
     (re.compile(r"\b\d{8}_\d{6}_[0-9a-f]+\b"), "<session>"),
-    (re.compile(r"(/var/tmp/wcat-dapi/hermes-home|/home/\S+?/hermes-home-api-w\d)"), "<hermes-home>"),
+    (re.compile(r"(/var/tmp/wcat-dapi/hermes-home[\w-]*|/home/\S+?/hermes-home-api-w\d)"), "<hermes-home>"),
     (re.compile(r"Provider: \S+"), "Provider: <provider>"),
     (re.compile(r"Conversation started: [^\n(]+"), "Conversation started: <day> "),
 )
