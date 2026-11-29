@@ -20,6 +20,7 @@ VARIABLE = (
     (re.compile(r"\b\d{8}_\d{6}_[0-9a-f]+\b"), "<session>"),
     (re.compile(r"(/var/tmp/wcat-dapi/hermes-home|/home/\S+?/hermes-home-api-w\d)"), "<hermes-home>"),
     (re.compile(r"Provider: \S+"), "Provider: <provider>"),
+    (re.compile(r"Conversation started: [^\n(]+"), "Conversation started: <day> "),
 )
 
 
