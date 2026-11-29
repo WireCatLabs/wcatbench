@@ -17,6 +17,7 @@ from pathlib import Path
 
 from wcatbench.core.errors import PermanentError
 from wcatbench.core.jail import Jail
+from wcatbench.core.secrets import keyring_secret
 from wcatbench.core.types import Outcome, Usage
 
 # Hermes v0.23.4 cloned there with its own venv; the home is the one bin/hermes-codex-signin signed in.
@@ -38,9 +39,17 @@ KEEP = frozenset(
         ".codex_gpt55_autoraise_notice",
     }
 )
+CACHE_SEED = frozenset(
+    {"model_catalog.json", "openrouter_curated_catalog.json", "plugin-catalog.json", "reasoning_caps.json"}
+)
+# coding_context off: Hermes gives its coding profile to a work folder with a project marker, and Memory Bank's
+# AGENTS.md is one (agent/coding_context.py _PROJECT_MARKERS). The other contestants' folders have none, so off gives
+# every contestant the general profile they already had.
 CONFIG = """model:
   default: {model}
   provider: openai-codex
+agent:
+  coding_context: "off"
 memory:
   memory_enabled: false
   user_profile_enabled: false
@@ -75,6 +84,7 @@ def interpreter_root(python: Path) -> Path:
 
 class HermesAgent:
     name = "hermes"
+    provider = "openai-codex"
 
     def __init__(
         self,
@@ -104,11 +114,29 @@ class HermesAgent:
             raise PermanentError(f"{self.home} holds files from an earlier session: {', '.join(stray)}")
         (self.home / "config.yaml").write_text(CONFIG.format(model=self.model))
 
+    def session_cache(self, out: Path) -> Path:
+        """A fresh cache folder per session, seeded with Hermes' own catalogs only. The shared one kept terminal
+        output (corpus text) from earlier sessions of every contestant."""
+        cache = out / "hermes-cache"
+        cache.mkdir(parents=True, exist_ok=True)
+        shared = self.home / "cache"
+        for entry in shared.iterdir() if shared.exists() else ():
+            if entry.is_file() and entry.suffix == ".json" and entry.name in CACHE_SEED:
+                shutil.copy2(entry, cache / entry.name)
+        return cache
+
     def jail(self, workspace: Path, out: Path, tools: Tools | None = None) -> Jail:
         tools = tools or Tools()
+        cache = self.session_cache(out)
         return Jail(
             read_only=(interpreter_root(self.python), self.root, *tools.read_only),
-            writable=((workspace, "/work"), (out, "/out"), (self.home, str(self.home)), *tools.writable),
+            writable=(
+                (workspace, "/work"),
+                (out, "/out"),
+                (self.home, str(self.home)),
+                (cache, str(self.home / "cache")),
+                *tools.writable,
+            ),
             env={
                 "HERMES_HOME": str(self.home),
                 "CODEX_HOME": "/tmp/codex-empty",  # nosec B108
@@ -131,7 +159,7 @@ class HermesAgent:
             "-m",
             self.model,
             "--provider",
-            "openai-codex",
+            self.provider,
             "-t",
             self.toolsets,
             "--yolo",
@@ -139,8 +167,10 @@ class HermesAgent:
         started = time.perf_counter()
         outcome = Outcome.COMPLETED
         try:
+            jail = self.jail(workspace, out, tools)
             done = subprocess.run(  # noqa: S603  # nosec B603
-                self.jail(workspace, out, tools).command(argv),
+                jail.command(argv),
+                env=jail.environ() or None,
                 capture_output=True,
                 text=True,
                 timeout=self.timeout,
@@ -160,6 +190,7 @@ class HermesAgent:
             input_tokens=int(usage_raw.get("input_tokens") or 0),
             output_tokens=int(usage_raw.get("output_tokens") or 0),
             cache_read_tokens=int(usage_raw.get("cache_read_tokens") or 0),
+            cache_write_tokens=int(usage_raw.get("cache_write_tokens") or 0),
             source="agent-files" if usage_raw else "none",
         )
         return SessionResult(
@@ -240,3 +271,60 @@ def tool_activity(after: Path) -> dict[str, object]:
         "by_tool": by_tool,
         "outputs": "\n".join(text for (text,) in outputs),
     }
+
+
+API_HOME = Path(os.environ.get("WCATBENCH_HERMES_API_HOME", "/var/tmp/wcat-dapi/hermes-home-api"))  # nosec B108
+
+# The Codex sessions sent no effort of ours; Hermes' Responses transport then sends "medium"
+# (agent/transports/codex.py `_resolve_reasoning`, gpt-5.6 defaults to medium). Pinned here so the API rows match.
+API_CONFIG = """model:
+  default: {model}
+  provider: openai-api
+agent:
+  reasoning_effort: medium
+  coding_context: "off"
+memory:
+  memory_enabled: false
+  user_profile_enabled: false
+"""
+
+
+class HermesApiAgent(HermesAgent):
+    """The same Hermes harness on an OpenAI API key (keyring service openai, account default) instead of the
+    Codex sign-in. The key is read in-process and goes into the jail's environment only; its home holds no sign-in.
+    """
+
+    provider = "openai-api"
+
+    def __init__(
+        self,
+        model: str,
+        toolsets: str = "file,terminal",
+        timeout: int = 900,
+        root: Path = HERMES_ROOT,
+        home: Path = API_HOME,
+    ) -> None:
+        super().__init__(model=model, toolsets=toolsets, timeout=timeout, root=root, home=home)
+
+    def prepare(self) -> None:
+        self.home.mkdir(mode=0o700, parents=True, exist_ok=True)
+        stray = sorted(entry.name for entry in self.home.iterdir() if entry.name not in KEEP)
+        if stray:
+            raise PermanentError(f"{self.home} holds files from an earlier session: {', '.join(stray)}")
+        auth = self.home / "auth.json"
+        # Hermes writes an auth.json naming the env key in its credential pool; a provider entry would be a sign-in.
+        if auth.exists() and json.loads(auth.read_text()).get("providers"):
+            raise PermanentError(f"{self.home} holds a sign-in; the API home must not")
+        (self.home / "config.yaml").write_text(API_CONFIG.format(model=self.model))
+
+    def secrets(self) -> list[str]:
+        return [keyring_secret("openai", "default")]
+
+    def jail(self, workspace: Path, out: Path, tools: Tools | None = None) -> Jail:
+        base = super().jail(workspace, out, tools)
+        return Jail(
+            read_only=base.read_only,
+            writable=base.writable,
+            env=base.env,
+            secret_env={"OPENAI_API_KEY": keyring_secret("openai", "default")},
+        )

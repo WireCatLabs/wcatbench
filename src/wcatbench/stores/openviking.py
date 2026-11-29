@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import json
 import os
+import posixpath
+import re
 import signal
 import subprocess  # nosec B404
 import time
@@ -33,6 +35,17 @@ PORT = 1933
 VLM = "gpt-5-mini"
 EMBEDDINGS = "text-embedding-3-small"
 TARGET = "viking://resources/rules-trial"
+
+
+def normalized(uri: str) -> str:
+    """viking://a/b/../c as viking://a/c, so a path cannot climb out of the round's resources."""
+    scheme, _, rest = uri.partition("://")
+    if not rest:
+        return uri
+    return f"{scheme}://{posixpath.normpath(rest).lstrip('/')}".rstrip("/")
+
+
+BROWSE = frozenset({"ls", "tree", "stat", "abstract", "overview", "read", "grep", "glob"})
 
 
 class OpenVikingStore:
@@ -57,7 +70,8 @@ class OpenVikingStore:
         return f"openviking 0.4.17.1 (vlm {VLM}, embeddings {EMBEDDINGS}, agent evolution {self.evolution})"
 
     def config(self) -> dict[str, Any]:
-        key = keyring_secret("openai", "default")
+        # OpenViking expands ${VAR} in its config, so the key lives only in the server's environment, never on disk.
+        key = "${OPENAI_API_KEY}"
         return {
             "server": {
                 "host": "127.0.0.1",
@@ -106,6 +120,7 @@ class OpenVikingStore:
             "DBUS_SESSION_BUS_ADDRESS": "disabled:",
             "TZ": "UTC",
             "OPENVIKING_CONFIG_FILE": str(conf),
+            "OPENAI_API_KEY": keyring_secret("openai", "default"),
         }
         with (self.base / "server.log").open("ab") as log:
             self.process = subprocess.Popen(  # noqa: S603  # nosec B603
@@ -179,6 +194,15 @@ class OpenVikingStore:
         stem = next(stem for stem, name in self.names.items() if name == key)
         return f"{TARGET}/{stem}/{stem}.md"
 
+    def forget(self, keys: Sequence[str]) -> int:
+        """Remove each record's resource folder through OpenViking's own `rm`."""
+        for key in keys:
+            stem = next(stem for stem, name in self.names.items() if name == key)
+            self.call("rm", uri=f"{TARGET}/{stem}")
+            del self.names[stem]
+        (self.base / "names.json").write_text(json.dumps(self.names, indent=2))
+        return len(keys)
+
     def contents(self) -> list[str]:
         return [str(self.call("read", uri=self.file_of(key))["text"]) for key in self.names.values()]
 
@@ -210,6 +234,30 @@ class OpenVikingStore:
                 Hit(keys=(key,) if key else (), text=text, score=row.get("score"), kind=row.get("context_type"))
             )
         return hits
+
+    def browse(self, cmd: str, fields: dict[str, str]) -> tuple[Any, list[str]]:
+        """OpenViking's read-only commands, kept inside the round's resources. Returns the reply and the record
+        keys it names, so "needed sources seen" counts what the agent was shown."""
+        if cmd not in BROWSE:
+            raise ValueError(f"unknown command {cmd!r}; use one of: find, {', '.join(sorted(BROWSE))}")
+        uri = normalized(fields.get("uri") or TARGET)
+        if uri != TARGET and not uri.startswith(TARGET + "/"):
+            raise ValueError(f"only {TARGET} is readable")
+        request: dict[str, Any] = {"cmd": cmd, "uri": uri}
+        if cmd in ("grep", "glob"):
+            request["pattern"] = fields.get("pattern", "")
+        try:
+            reply = self.call("browse", **request)["reply"]
+        except PermanentError as error:
+            raise ValueError(f"ov {cmd} failed: {error}") from error
+        # Only what shows a record's text counts as seen: a listing shows names, not content.
+        named: set[str | None] = set()
+        if cmd == "grep":
+            text = json.dumps(reply, ensure_ascii=False, default=str)
+            named = {self.key_of(found) for found in re.findall(r"viking://[^\s\"']+", text)}
+        elif cmd in ("read", "abstract", "overview"):
+            named.add(self.key_of(uri))
+        return reply, sorted(key for key in named if key)
 
     def remember_dialogue(self, session: str, messages: list[dict[str, str]]) -> Any:
         """Experiment 2: OpenViking's own path from a conversation to memories (a session, committed)."""

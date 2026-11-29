@@ -23,6 +23,8 @@ from wcatbench.pipeline.corrections import STORES as GATE_STORES
 from wcatbench.pipeline.corrections import Gate
 from wcatbench.pipeline.dialogue import VARIANTS as DIALOGUE_VARIANTS
 from wcatbench.pipeline.dialogue import DialogueRound
+from wcatbench.pipeline.full_use import KIND as FULL_USE
+from wcatbench.pipeline.full_use import FullUseRound, curate_memory_bank
 from wcatbench.pipeline.rules_trial import VARIANTS
 from wcatbench.pipeline.rules_trial import Round as RulesTrialRound
 from wcatbench.pipeline.search import REWRITES, search_run
@@ -115,7 +117,10 @@ def dataset_build(
         dataset = registry.load("datasets", name)()
         with tempfile.TemporaryDirectory(dir=datasets, prefix=".building-") as scratch:
             manifest = dataset.build(Path(scratch), _params(param or []))
-            target = datasets / f"{name}-{manifest.records}-{manifest.corpus_sha256[:8]}"
+            # Datasets whose import files can differ at one corpus (full-use) carry both digests.
+            files = manifest.extra.get("sources_sha256")
+            suffix = f"-{files[:8]}" if files else ""
+            target = datasets / f"{name}-{manifest.records}-{manifest.corpus_sha256[:8]}{suffix}"
             if not target.exists():
                 shutil.copytree(scratch, target)
     except PermanentError as error:
@@ -413,3 +418,154 @@ def trial_corrections_summary(run: RunOption) -> None:
     table = Gate(builds=home / "builds-e3", run=home / "runs" / run).summary()
     (home / "runs" / run / "e3" / "summary.md").write_text(table)
     typer.echo(table)
+
+
+def _full_use(size: str, run: str, model: str, timeout: int = 900, agent_name: str = "hermes") -> FullUseRound:
+    home = get_settings().home
+    agent = registry.load("agents", agent_name)(model=model, timeout=timeout)
+    return FullUseRound(
+        dataset=_dataset_folder(f"full-use-{size}"), run=home / "runs" / run / size, size=size, agent=agent
+    )
+
+
+@trial_app.command("full-use")
+def trial_full_use(
+    contestant: Annotated[str, typer.Argument(help=f"One of: {', '.join(FULL_USE)}.")],
+    size: Annotated[str, typer.Option("--size", help="1x, 10x or 100x.")],
+    run: RunOption,
+    limit: Annotated[int, typer.Option("--limit", help="Only the first N sessions (stages 2 and 5).")] = 0,
+    unit: Annotated[list[str] | None, typer.Option("--unit", help="Only these sessions, as q07.a1 (a pilot).")] = None,
+    model: Annotated[str, typer.Option("--model", help="Hermes model through the Codex sign-in.")] = "gpt-5.6-terra",
+    agent: Annotated[
+        str, typer.Option("--agent", help="hermes (Codex sign-in), hermes-api (OpenAI API key) or claude.")
+    ] = "hermes",
+) -> None:
+    """The full-use round: one contestant at one archive size. A finished session is skipped on the next run."""
+    from wcatbench.pipeline.full_use import QuotaHandoff
+
+    try:
+        trial_round = _full_use(size, run, model, agent_name=agent)
+        if contestant == "memory-bank":
+            # The curator runs on the same provider as the sessions; Claude is not a Memory Bank contestant.
+            curator = registry.load("agents", agent if agent != "claude" else "hermes")(model=model, timeout=3600)
+            curate_memory_bank(trial_round.dataset, trial_round.stores / "memory-bank", curator)
+        trial_round.go(contestant, limit or None, unit or None)
+    except QuotaHandoff as handoff:
+        typer.echo(f"quota handoff: {handoff}", err=True)
+        raise typer.Exit(75) from handoff
+    except PermanentError as error:
+        raise _fail(error) from error
+
+
+@trial_app.command("full-use-summary")
+def trial_full_use_summary(
+    run: RunOption,
+    also: Annotated[list[str] | None, typer.Option("--also", help="More runs to blind together with this one.")] = None,
+) -> None:
+    """Every contestant and size of a full-use run as JSON rows; writes metrics.json and blind sheets to the run."""
+    from wcatbench.pipeline import full_use_report
+
+    home = get_settings().home
+    folder = home / "runs" / run
+    datasets = {
+        path.name: _dataset_folder(f"full-use-{path.name}")
+        for path in folder.iterdir()
+        if path.is_dir() and (path / "trials").is_dir()
+    }
+    rows = full_use_report.metrics(folder, datasets)
+    (folder / "metrics.json").write_text(json.dumps(rows, ensure_ascii=False, indent=2))
+    full_use_report.blind_sheets([folder, *(home / "runs" / name for name in also or [])], folder / "blind" / "sheets")
+    typer.echo(json.dumps(rows, ensure_ascii=False, indent=1))
+
+
+@trial_app.command("full-use-sheets")
+def trial_full_use_sheets(
+    runs: Annotated[list[str], typer.Argument(help="Run folders under runs/.")],
+    out: Annotated[Path, typer.Option("--out", help="Folder for the sheets; blind-map.json goes beside it.")],
+    size: Annotated[str, typer.Option("--size")] = "1x",
+    contestant: Annotated[list[str] | None, typer.Option("--contestant", help="Only these contestants.")] = None,
+    pick: Annotated[
+        list[str] | None, typer.Option("--pick", help="Only these rows, as run:contestant (one combined batch).")
+    ] = None,
+    map_to: Annotated[
+        Path | None, typer.Option("--map-to", help="Where blind-map.json goes, away from the judge.")
+    ] = None,
+) -> None:
+    """Blind sheets for some runs and contestants, so a judge can score a contestant as soon as it is complete."""
+    from wcatbench.pipeline import full_use_report
+
+    home = get_settings().home
+    pairs = {tuple(item.split(":", 1)) for item in pick} if pick else None
+    mapping = full_use_report.blind_sheets(
+        [home / "runs" / name for name in runs],
+        out,
+        size=size,
+        contestants=set(contestant) if contestant else None,
+        pairs=pairs,  # type: ignore[arg-type]
+        map_to=map_to,
+    )
+    typer.echo(f"{sum(len(m) for m in mapping.values())} answers on {len(mapping)} sheets in {out}")
+
+
+@trial_app.command("full-use-judge")
+def trial_full_use_judge(
+    sheets: Annotated[Path, typer.Argument(help="Folder of blind sheets.")],
+    trial: Annotated[Path, typer.Option("--trial", help="New folder for this judge session and its verdicts.")],
+    agent_name: Annotated[str, typer.Option("--agent", help="claude, hermes (Codex) or hermes-api.")] = "claude",
+    model: Annotated[str, typer.Option("--model")] = "opus",
+    mapping: Annotated[Path | None, typer.Option("--map", help="blind-map.json, to unblind the verdicts.")] = None,
+) -> None:
+    """One blind judge over the sheets (configs/judges/full-use.md). Run it once per judge family."""
+    from wcatbench.pipeline import full_use_report
+
+    if trial.exists():
+        raise typer.BadParameter(f"{trial} exists: a judge session is never reused")
+    trial.mkdir(parents=True)
+    agent = registry.load("agents", agent_name)(model=model, timeout=3600)
+    verdicts = full_use_report.judge(agent, sheets, trial)
+    if mapping is not None:
+        rows = full_use_report.unblind(verdicts, mapping)
+        (trial / "verdicts-unblinded.json").write_text(json.dumps(rows, ensure_ascii=False, indent=1))
+    typer.echo(f"{len(list(verdicts.glob('*.json')))} verdict files in {verdicts}")
+
+
+@trial_app.command("full-use-agreement")
+def trial_full_use_agreement(
+    first: Annotated[Path, typer.Argument(help="Unblinded verdicts of the first judge.")],
+    second: Annotated[Path, typer.Argument(help="Unblinded verdicts of the second judge.")],
+) -> None:
+    """Agreement between two judges on the same sheets: verdict, source, Cohen's kappa, and every difference."""
+    from wcatbench.pipeline import full_use_report
+
+    report = full_use_report.agreement(json.loads(first.read_text()), json.loads(second.read_text()))
+    typer.echo(json.dumps(report, ensure_ascii=False, indent=1))
+
+
+@trial_app.command("full-use-tables")
+def trial_full_use_tables(
+    runs: Annotated[list[str], typer.Argument(help="Run folders under runs/, e.g. r1 r1-claude2.")],
+    verdicts: Annotated[Path, typer.Option("--verdicts", help="Unblinded verdicts JSON (a list of rows).")],
+    out: Annotated[Path, typer.Option("--out", help="Folder for tables.md and rows.json.")],
+) -> None:
+    """Recount every full-use table and the 1x hypotheses from result.json rows and the blind verdicts."""
+    from wcatbench.pipeline import full_use_tables
+    from wcatbench.pipeline.full_use import STORES
+
+    home = get_settings().home
+    folders = {name: home / "runs" / name for name in runs}
+    sizes = {p.name for folder in folders.values() for p in folder.iterdir() if (p / "trials").is_dir()}
+    datasets = {size: _dataset_folder(f"full-use-{size}") for size in sizes}
+    memo_dbs = {
+        name: {
+            size: STORES
+            / (size if "claude" not in name else f"{size}-claude")
+            / "memo-full"
+            / "wirecat-state"
+            / "wirecat.db"
+            for size in sizes
+        }
+        for name in runs
+    }
+    rows = full_use_tables.collect(folders, datasets, memo_dbs, json.loads(verdicts.read_text()))
+    full_use_tables.write(out, rows)
+    typer.echo((out / "tables.md").read_text())

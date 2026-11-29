@@ -37,6 +37,13 @@ class Jail:
     workdir: str = "/work"
     env: dict[str, str] = field(default_factory=dict)
     network: bool = True
+    # A key or token: never on bwrap's command line, which every local user can read in /proc/<pid>/cmdline. It goes
+    # in the environment of the bwrap process (`environ`), readable by its owner only, and bwrap passes it on.
+    secret_env: dict[str, str] = field(default_factory=dict)
+
+    def environ(self) -> dict[str, str]:
+        """The environment to start bwrap with: only the secrets. Without them --clearenv empties it anyway."""
+        return dict(self.secret_env)
 
     def command(self, argv: list[str]) -> list[str]:
         tool = shutil.which("bwrap")
@@ -56,7 +63,9 @@ class Jail:
             args += ["--ro-bind", str(folder), str(folder)]
         for outside, inside in self.writable:
             args += ["--bind", str(outside), inside]
-        args += ["--clearenv"]
+        # With secrets, bwrap must be started with env=environ(): that environment holds only them.
+        if not self.secret_env:
+            args += ["--clearenv"]
         env = {
             "PATH": "/usr/local/bin:/usr/bin:/bin",
             "LANG": "C.UTF-8",

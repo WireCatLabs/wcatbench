@@ -33,6 +33,7 @@ class Mem0OssStore:
 
     def __init__(self, python: Path = VENV_PYTHON) -> None:
         self.python = python
+        self.rerank = False
         self.root: Path | None = None
         self.space = ""
 
@@ -46,7 +47,15 @@ class Mem0OssStore:
         return f"mem0ai 2.2.1 (llm {LLM}, embedder {EMBEDDER})"
 
     def call(self, op: str, **fields: Any) -> Any:
-        request = {"op": op, "root": str(self.base), "llm": LLM, "embedder": EMBEDDER, "user_id": self.space, **fields}
+        request = {
+            "op": op,
+            "root": str(self.base),
+            "llm": LLM,
+            "embedder": EMBEDDER,
+            "user_id": self.space,
+            "rerank": self.rerank,
+            **fields,
+        }
         env = {
             "PATH": "/usr/bin:/bin",
             "HOME": str(self.base / "home"),
@@ -101,8 +110,13 @@ class Mem0OssStore:
         hits = []
         for row in self.call("search", query=query, k=k)[:k]:
             key = (row.get("metadata") or {}).get("key")
-            hits.append(Hit(keys=(key,) if key else (), text=str(row["memory"]), score=row.get("score")))
+            score = row.get("rerank_score", row.get("score"))
+            hits.append(Hit(keys=(key,) if key else (), text=str(row["memory"]), score=score))
         return hits
+
+    def forget(self, keys: Sequence[str]) -> int:
+        """Delete every memory Mem0 made from these records, through its own `delete`."""
+        return int(self.call("forget", keys=list(keys))["deleted"])
 
     def describe(self) -> dict[str, object]:
         return {"memories": len(self.call("all")), "llm": LLM, "embedder": EMBEDDER}
