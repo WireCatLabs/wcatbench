@@ -175,10 +175,24 @@ class CompanyRoundDataset:
                 "lookalike_checks": sum(bool(row.get("lookalike")) for row in rows),
                 "stale_checks": sum(bool(row.get("stale")) for row in rows),
                 "checks_sha256": sha256_file(out / "checks.json"),
+                "sources_sha256": sources_sha(out / "sources"),
             },
         )
         dataset_files.write_json(out / dataset_files.MANIFEST, manifest.model_dump(mode="json"))
         return manifest
+
+
+def sources_sha(folder: Path) -> str:
+    """The files each contestant imports, names, bytes and dates (a file's date is its modification time): the
+    corpus digest covers only what Mem0 and OpenViking ingest."""
+    import hashlib
+
+    digest = hashlib.sha256()
+    for path in sorted(item for item in folder.rglob("*") if item.is_file()):
+        digest.update(str(path.relative_to(folder)).encode())
+        digest.update(path.read_bytes())
+        digest.update(str(int(path.stat().st_mtime)).encode())
+    return digest.hexdigest()
 
 
 class CompanyRound10x(CompanyRoundDataset):

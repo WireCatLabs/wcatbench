@@ -274,9 +274,12 @@ class FakeCli:
     """memo, tg and mail as a build sees them: a JSON reply per call."""
 
     def __init__(self, root: Path) -> None:
-        self.root, self.calls = root, list[list[str]]()
+        self.root, self.calls, self.jails = root, list[list[str]](), list[list[str]]()
 
     def __call__(self, argv: list[str], **_: Any) -> Any:
+        if "--" in argv:
+            self.jails.append(argv[: argv.index("--")])
+            argv = argv[argv.index("--") + 1 :]
         self.calls.append(argv)
         program, args = Path(argv[0]).name, argv[1:]
         if program == "mail" and args[1:3] == ["config", "set"]:
@@ -285,7 +288,7 @@ class FakeCli:
             path.write_text(json.dumps({"defaults": {}, "profiles": {}}))
         reply: dict[str, Any] = {"item": {"ref": "project:1", "fingerprint": "f", "notes": {"left": False}}}
         if args[:2] == ["folders", "list"]:
-            reply = {"items": [{"id": "2", "path": str(self.root / "inbox" / "hr")}]}
+            reply = {"items": [{"id": "2", "path": "/data/inbox/hr"}]}
         if args[:2] == ["search", "all"]:
             reply = {"items": []}
         return type("Done", (), {"stdout": json.dumps(reply), "stderr": "", "returncode": 0})()
@@ -319,6 +322,21 @@ def describe_memo_build() -> None:
             for c in [" ".join([Path(call[0]).name, *call[1:]]) for call in fake.calls]
         )
         assert build.check_forgotten() == {"deleted": 0, "deleted--exact": 0, "revoked": 0, "revoked--exact": 0}
+
+    def it_builds_in_the_jail_at_the_paths_sessions_see(
+        dataset: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        root = tmp_path / "runs" / "r9" / "memo-full"
+        fake = FakeCli(root)
+        monkeypatch.setattr(full_use.subprocess, "run", fake)
+        MemoBuild(root).build(dataset)
+        assert fake.jails
+        assert len(fake.jails) == len(fake.calls)
+        jail = fake.jails[0]
+        assert ["--bind", str(root), "/data"] == jail[jail.index(str(root)) - 1 : jail.index(str(root)) + 2]
+        inside = " ".join(" ".join(call[1:]) for call in fake.calls)
+        assert str(tmp_path) not in inside
+        assert "/data/inbox/chats.json" in inside
 
 
 def describe_opaque_ids() -> None:
@@ -530,18 +548,57 @@ def describe_second_review_fixes() -> None:
         trial.mkdir()
         tools = round_.tools("memo-full", trial)
         assert tools is not None
-        assert tools.env["HOME"] == str(trial / "memo-session" / "home")
-        assert tools.env["MEMO_STATE_DIR"] == str(trial / "memo-session" / "memo-state")
+        assert tools.env["HOME"] == "/home/agent"
+        assert tools.env["MEMO_STATE_DIR"] == "/data/memo-state"
         assert not (trial / "memo-session" / "memo-state" / "runs").exists()
         assert (trial / "memo-session" / "memo-state" / "folders").exists()
-        inside = {inside for _, inside in tools.writable}
-        assert str(root / "home") not in inside
-        assert str(root / "memo-state") not in inside
+        mounts = dict(tools.writable)
+        assert mounts[trial / "memo-session" / "home"] == "/home/agent"
+        assert mounts[trial / "memo-session" / "memo-state"] == "/data/memo-state"
+        assert mounts[root / "wirecat-state"] == "/data/wirecat-state"
+        assert all(not inside.startswith(str(tmp_path)) for inside in mounts.values())
+        assert [key for key, value in tools.env.items() if str(tmp_path) in value and key != "PATH"] == []
         before = full_use.store_digest(root)
         (trial / "memo-session" / "home" / "left-behind").write_text("x")
         assert full_use.store_digest(root) == before
         (root / "wirecat-state" / "wirecat.db").write_text("changed")
         assert full_use.store_digest(root) != before
+
+    def it_folds_the_write_ahead_log_so_the_first_session_does_not_flip_the_hash(tmp_path: Path) -> None:
+        import sqlite3
+
+        root = tmp_path / "memo-full"
+        (root / "wirecat-state").mkdir(parents=True)
+        database = root / "wirecat-state" / "wirecat.db"
+        writer = sqlite3.connect(database)
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        writer.execute("CREATE TABLE t (x)")
+        writer.execute("INSERT INTO t VALUES (1)")
+        writer.commit()
+        assert (root / "wirecat-state" / "wirecat.db-wal").stat().st_size > 0
+        assert MemoBuild(root).settle() == ["wirecat-state/wirecat.db"]
+        before = full_use.store_digest(root)
+        reader = sqlite3.connect(database)
+        assert reader.execute("SELECT x FROM t").fetchall() == [(1,)]
+        reader.close()
+        writer.close()
+        assert full_use.store_digest(root) == before
+
+    def it_scans_the_system_prompt_for_host_paths(tmp_path: Path) -> None:
+        import sqlite3
+
+        after = tmp_path / "hermes-home-after"
+        after.mkdir()
+        connection = sqlite3.connect(after / "state.db")
+        connection.execute("CREATE TABLE system_prompts (hash TEXT PRIMARY KEY, prompt TEXT NOT NULL)")
+        connection.execute("INSERT INTO system_prompts VALUES ('h', 'HOME is /x/runs/r3/1x/trials/memo-full/q03.a1')")
+        connection.commit()
+        connection.close()
+        assert full_use.system_prompts(after) == ["HOME is /x/runs/r3/1x/trials/memo-full/q03.a1"]
+        round_ = FullUseRound.__new__(FullUseRound)
+        round_.run = tmp_path / "runs" / "r3" / "1x"
+        assert "/trials/" in round_.host_markers()
 
     def it_redacts_a_secret_from_every_saved_file(tmp_path: Path) -> None:
         from wcatbench.core.secrets import redact_tree
@@ -643,3 +700,23 @@ def describe_cache_writes() -> None:
         (trial / "out" / "usage.json").write_text(json.dumps({**usage, "cache_write_tokens": 30}))
         [result] = full_use_report.results(tmp_path)
         assert full_use_report.input_tokens(result) == 180
+
+
+def describe_document_authors() -> None:
+    def it_gives_every_document_its_author_and_date_in_its_own_format(dataset: Path) -> None:
+        from wcatbench.datasets.company_round import content, export
+
+        ids = json.loads((dataset / "ids.json").read_text())["files"]
+        path_of = {source: path for path, source in ids.items()}
+        for source in (s for s in content.SOURCES if s["kind"] == "doc"):
+            author, date = export.name(source["author"]), source["at"][:10]
+            path = path_of.get(source["id"]) or source["path"]
+            memo = dataset / "sources" / "memo" / "docs" / path
+            if path.endswith(".docx"):
+                core = zipfile.ZipFile(memo).read("docProps/core.xml").decode()
+                assert f"<dc:creator>{author}</dc:creator>" in core
+                assert f">{date}T" in core
+                text = (dataset / "sources" / "files" / "docs" / path.replace(".docx", ".txt")).read_text()
+                assert text.startswith(f"{date} · {author}\n")
+            else:
+                assert memo.read_text().startswith(f"---\nauthor: {author}\ndate: {date}\n---\n")

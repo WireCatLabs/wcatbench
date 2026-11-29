@@ -42,9 +42,14 @@ KEEP = frozenset(
 CACHE_SEED = frozenset(
     {"model_catalog.json", "openrouter_curated_catalog.json", "plugin-catalog.json", "reasoning_caps.json"}
 )
+# coding_context off: Hermes gives its coding profile to a work folder with a project marker, and Memory Bank's
+# AGENTS.md is one (agent/coding_context.py _PROJECT_MARKERS). The other contestants' folders have none, so off gives
+# every contestant the general profile they already had.
 CONFIG = """model:
   default: {model}
   provider: openai-codex
+agent:
+  coding_context: "off"
 memory:
   memory_enabled: false
   user_profile_enabled: false
@@ -277,6 +282,7 @@ API_CONFIG = """model:
   provider: openai-api
 agent:
   reasoning_effort: medium
+  coding_context: "off"
 memory:
   memory_enabled: false
   user_profile_enabled: false

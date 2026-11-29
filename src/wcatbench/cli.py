@@ -117,7 +117,10 @@ def dataset_build(
         dataset = registry.load("datasets", name)()
         with tempfile.TemporaryDirectory(dir=datasets, prefix=".building-") as scratch:
             manifest = dataset.build(Path(scratch), _params(param or []))
-            target = datasets / f"{name}-{manifest.records}-{manifest.corpus_sha256[:8]}"
+            # Datasets whose import files can differ at one corpus (full-use) carry both digests.
+            files = manifest.extra.get("sources_sha256")
+            suffix = f"-{files[:8]}" if files else ""
+            target = datasets / f"{name}-{manifest.records}-{manifest.corpus_sha256[:8]}{suffix}"
             if not target.exists():
                 shutil.copytree(scratch, target)
     except PermanentError as error:

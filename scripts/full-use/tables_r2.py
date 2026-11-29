@@ -14,7 +14,15 @@ from wcatbench.pipeline import full_use_tables
 # The operator's run folder: stores, stores-r2, blind-r2, tables-r2 and wcatbench-home live under it.
 ROOT = Path(os.environ["WCATBENCH_FULL_USE_ROOT"])
 OUT = ROOT / "tables-r2"
-BATCHES = ["r1-all-v2", "r2-mem0-oss", "r2-openviking", "r2-claude-memo-full", "r3-memo-full", "r3-files-rg"]
+BATCHES = [
+    "r1-all-v2",
+    "r2-mem0-oss",
+    "r2-openviking",
+    "r2-claude-redo",
+    "r3-memo-full",
+    "r3-files-rg",
+    "r3-memory-bank",
+]
 RUN_STORES = {
     "r1": ROOT / "stores",
     "r1-claude2": ROOT / "stores",
@@ -29,7 +37,7 @@ CHOICE = {
     "memo-full": "r3",
     "mem0-oss": "r2",
     "openviking": "r2",
-    "memory-bank": "r1",
+    "memory-bank": "r3",
     "files-rg": "r3",
     "memo-limited": "r1",
 }

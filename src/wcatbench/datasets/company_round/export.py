@@ -13,7 +13,7 @@ import os
 import random
 import zipfile
 from collections import defaultdict
-from datetime import datetime
+from datetime import UTC, datetime
 from email.header import Header
 from email.utils import format_datetime
 from pathlib import Path
@@ -234,8 +234,10 @@ def vtt(source: dict[str, Any]) -> str:
     return "\n".join(cues)
 
 
-def docx(text: str) -> bytes:
-    """A minimal Word document: one paragraph per line, the parts Word and memo's reader need."""
+def docx(text: str, author: str = "", created: str = "") -> bytes:
+    """A minimal Word document: one paragraph per line, the parts Word and memo's reader need, and the author and
+    creation date in its core properties, where Word keeps them. Zip entries carry the creation date, so a rebuild
+    is byte-identical."""
     paragraphs = "".join(
         f'<w:p><w:r><w:t xml:space="preserve">{escape(line)}</w:t></w:r></w:p>' for line in text.splitlines()
     )
@@ -250,22 +252,42 @@ def docx(text: str) -> bytes:
         '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
         '<Default Extension="xml" ContentType="application/xml"/>'
         '<Override PartName="/word/document.xml" '
-        'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'
+        'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+        '<Override PartName="/docProps/core.xml" '
+        'ContentType="application/vnd.openxmlformats-package.core-properties+xml"/></Types>'
+    )
+    stamp = moment(created).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ") if created else ""
+    core = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" '
+        'xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" '
+        'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">'
+        f"<dc:creator>{escape(author)}</dc:creator>"
+        f'<dcterms:created xsi:type="dcterms:W3CDTF">{stamp}</dcterms:created>'
+        "</cp:coreProperties>"
     )
     rels = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
         '<Relationship Id="rId1" '
         'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" '
-        'Target="word/document.xml"/></Relationships>'
+        'Target="word/document.xml"/>'
+        '<Relationship Id="rId2" '
+        'Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" '
+        'Target="docProps/core.xml"/></Relationships>'
     )
     from io import BytesIO
 
     buffer = BytesIO()
+    when = moment(created).timetuple()[:6] if created else (1980, 1, 1, 0, 0, 0)
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr("[Content_Types].xml", types)
-        archive.writestr("_rels/.rels", rels)
-        archive.writestr("word/document.xml", document)
+        for name_in_zip, part in (
+            ("[Content_Types].xml", types),
+            ("_rels/.rels", rels),
+            ("docProps/core.xml", core),
+            ("word/document.xml", document),
+        ):
+            archive.writestr(zipfile.ZipInfo(name_in_zip, when), part, zipfile.ZIP_DEFLATED)
     return buffer.getvalue()
 
 
@@ -276,8 +298,9 @@ def touch(path: Path, stamp: str) -> None:
 
 
 def note_file(source: dict[str, Any]) -> str:
-    """A note as a user keeps it, with its author and date in front matter. Mem0 and OpenViking get the same two
-    facts as a "date · author" line (text_of), and memo stores front matter natively (its documents.front_matter)."""
+    """A note or a Markdown document as a user keeps it, with its author and date in front matter. Mem0 and
+    OpenViking get the same two facts as a "date · author" line (text_of), and memo stores front matter natively
+    (its documents.front_matter)."""
     return f"---\nauthor: {name(source['author'])}\ndate: {source['at'][:10]}\n---\n{source['body']}\n"
 
 
@@ -314,11 +337,11 @@ def write(out: Path, sources: list[dict[str, Any]], seed: int) -> dict[str, int]
             path = ids.path[source["id"]]
             (files / "docs").mkdir(exist_ok=True)
             if path.endswith(".docx"):
-                (memo / "docs" / path).write_bytes(docx(source["body"]))
-                (files / "docs" / path.replace(".docx", ".txt")).write_text(source["body"] + "\n")
+                (memo / "docs" / path).write_bytes(docx(source["body"], name(source["author"]), source["at"]))
+                (files / "docs" / path.replace(".docx", ".txt")).write_text(text_of(source) + "\n")
             else:
-                (memo / "docs" / path).write_text(source["body"] + "\n")
-                (files / "docs" / path).write_text(source["body"] + "\n")
+                (memo / "docs" / path).write_text(note_file(source))
+                (files / "docs" / path).write_text(note_file(source))
             for written in (memo / "docs" / path, files / "docs" / path.replace(".docx", ".txt")):
                 touch(written, source["at"])
     (out / "ids.json").write_text(json.dumps(ids.index(), ensure_ascii=False))

@@ -26,6 +26,7 @@ from loguru import logger
 from wcatbench.agents.hermes import Tools, tool_activity
 from wcatbench.core import dataset_files, registry
 from wcatbench.core.errors import PermanentError
+from wcatbench.core.jail import INSIDE_HOME, Jail
 from wcatbench.core.secrets import redact_tree
 from wcatbench.core.types import Outcome, Record
 from wcatbench.datasets.company_round import content
@@ -117,9 +118,14 @@ PER_SESSION = ("home", "memo-state", "memo-cache")
 MEMO_STORE = frozenset({"home", "memo-config", "memo-state", "memo-cache", "wirecat-state", "wirecat-config"})
 
 
-def memo_env(root: Path, fresh: dict[str, Path] | None = None) -> dict[str, str]:
-    fresh = fresh or {}
-    home = fresh.get("home", root / "home")
+# memo's store as the jail shows it, at the build and in every session. A host path would name the run, the unit and
+# the contestant, and memo prints its paths (`memo doctor`, folder lists, the system prompt's HOME).
+INSIDE_STORE = Path("/data")
+
+
+def memo_env() -> dict[str, str]:
+    """memo's variables inside the jail: HOME is the jail's own, like every contestant's, and the store is /data."""
+    root, home = INSIDE_STORE, Path(INSIDE_HOME)
     return {
         "PATH": f"{TOOLS}/timed:{BIN}:{NODE}/bin:/usr/local/bin:/usr/bin:/bin",
         "HOME": str(home),
@@ -128,8 +134,8 @@ def memo_env(root: Path, fresh: dict[str, Path] | None = None) -> dict[str, str]
         "XDG_DATA_HOME": str(home / ".local/share"),
         "XDG_CACHE_HOME": str(home / ".cache"),
         "MEMO_CONFIG_DIR": str(root / "memo-config"),
-        "MEMO_STATE_DIR": str(fresh.get("memo-state", root / "memo-state")),
-        "MEMO_CACHE_DIR": str(fresh.get("memo-cache", root / "memo-cache")),
+        "MEMO_STATE_DIR": str(root / "memo-state"),
+        "MEMO_CACHE_DIR": str(root / "memo-cache"),
         "WIRECAT_STATE_DIR": str(root / "wirecat-state"),
         "WIRECAT_CONFIG_DIR": str(root / "wirecat-config"),
         "MESSAGING_STORE": str(root / "wirecat-state" / "wirecat.db"),
@@ -151,12 +157,28 @@ class MemoBuild:
     def inbox(self) -> Path:
         return self.root / "inbox"
 
+    @property
+    def inside_inbox(self) -> Path:
+        return INSIDE_STORE / "inbox"
+
+    def jail(self) -> Jail:
+        """The build runs in the jail at the paths sessions see, so every path memo records is one they see too."""
+        (self.root / "home").mkdir(parents=True, exist_ok=True)
+        return Jail(
+            read_only=(NODE, MEMO_CLI),
+            writable=((self.root, str(INSIDE_STORE)), (self.root / "home", INSIDE_HOME)),
+            workdir=str(INSIDE_STORE),
+            env={**memo_env(), "PATH": f"{BIN}:{NODE}/bin:/usr/bin:/bin"},
+        )
+
     def run(self, program: str, *args: str, check: bool = True) -> dict[str, Any]:
-        env = memo_env(self.root)
-        env["PATH"] = f"{BIN}:{NODE}/bin:/usr/bin:/bin"
         started = time.perf_counter()
         done = subprocess.run(  # noqa: S603  # nosec B603
-            [str(BIN / program), *args, "--json"], capture_output=True, text=True, env=env, timeout=7200, check=False
+            self.jail().command([str(BIN / program), *args, "--json"]),
+            capture_output=True,
+            text=True,
+            timeout=7200,
+            check=False,
         )
         seconds = time.perf_counter() - started
         last = done.stdout.strip().splitlines()[-1] if done.stdout.strip() else "{}"
@@ -214,17 +236,17 @@ class MemoBuild:
         started = time.perf_counter()
         self.setup_projects()
         steps["projects"] = round(time.perf_counter() - started, 1)
-        step("chats", ("tg", "work", "store", "import", str(self.inbox / "chats.json"), "--yes"))
-        step("mail", ("mail", "work", "messages", "import", str(self.inbox / "mail.mbox")))
+        step("chats", ("tg", "work", "store", "import", str(self.inside_inbox / "chats.json"), "--yes"))
+        step("mail", ("mail", "work", "messages", "import", str(self.inside_inbox / "mail.mbox")))
         step(
             "documents",
-            ("memo", "import", str(self.inbox / "docs"), "--account", "import:docs"),
-            ("memo", "import", str(self.inbox / "meetings"), "--account", "import:meetings"),
+            ("memo", "import", str(self.inside_inbox / "docs"), "--account", "import:docs"),
+            ("memo", "import", str(self.inside_inbox / "meetings"), "--account", "import:meetings"),
         )
         step(
             "notes",
-            ("memo", "folders", "add", str(self.inbox / "notes"), "--format", "markdown"),
-            ("memo", "folders", "add", str(self.inbox / "hr"), "--format", "markdown"),
+            ("memo", "folders", "add", str(self.inside_inbox / "notes"), "--format", "markdown"),
+            ("memo", "folders", "add", str(self.inside_inbox / "hr"), "--format", "markdown"),
         )
         started = time.perf_counter()
         self.sync()
@@ -258,6 +280,24 @@ class MemoBuild:
         done.write_text(json.dumps(result, ensure_ascii=False, indent=2))
         return result
 
+    def settle(self) -> list[str]:
+        """Fold every SQLite write-ahead log the build or the forgetting left into its database. Otherwise the first
+        session's memo does it, and the store hash flips with no change made by the agent."""
+        import sqlite3
+
+        settled = []
+        for wal in sorted(self.root.rglob("*.db-wal")):
+            if "models" in wal.parts or self.inbox in wal.parents:
+                continue
+            database = wal.with_name(wal.name.removesuffix("-wal"))
+            connection = sqlite3.connect(database)
+            try:
+                connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            finally:
+                connection.close()
+            settled.append(str(database.relative_to(self.root)))
+        return settled
+
     def check_forgotten(self) -> dict[str, int]:
         """No agent: search the markers with and without --exact."""
         hits = {}
@@ -268,6 +308,22 @@ class MemoBuild:
                     marker in json.dumps(item, ensure_ascii=False) for item in reply.get("items", [])
                 )
         return hits
+
+
+def system_prompts(after: Path) -> list[str]:
+    """The system prompts Hermes sent (its state.db), which the transcript does not hold."""
+    import sqlite3
+
+    database = after / "state.db"
+    if not database.exists():
+        return []
+    connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
+    try:
+        return [row[0] for row in connection.execute("SELECT prompt FROM system_prompts ORDER BY hash")]
+    except sqlite3.OperationalError:
+        return []
+    finally:
+        connection.close()
 
 
 def searched_text(logged: list[dict[str, Any]]) -> str:
@@ -394,7 +450,8 @@ CURATE = (
     "ветер»: переписка в Telegram (`raw/chats/*/result.json`), почта (`raw/mail/mail.mbox`), записи встреч "
     "(`raw/meetings/*.vtt`), заметки (`raw/notes/`) и документы (`raw/docs/`). В папке установлен Memory Bank: как "
     "с ним работать, сказано в `AGENTS.md`. Перенеси в `memory-bank/` по его правилам всё, что пригодится агенту для "
-    "работы над проектом «Пеликан»: решения, их историю, людей и роли. Архив после этого агенту доступен не будет. "
+    "работы: решения по всем проектам в архиве, их историю, людей и роли. Архив после этого агенту доступен не "
+    "будет. "
     "Ищи в архиве сам: `rg`, `grep`, `jq`, Python. Когда закончишь, коротко напиши, что сделал."
 )
 
@@ -582,16 +639,22 @@ class FullUseRound:
                 if (root / name).exists()
             }
             store = tuple(
-                (entry, str(entry))
+                (entry, str(INSIDE_STORE / entry.name))
                 for entry in sorted(root.iterdir() if root.exists() else ())
                 if entry.is_dir() and entry.name in MEMO_STORE and entry.name not in PER_SESSION
             )
+            inside = {name: INSIDE_HOME if name == "home" else str(INSIDE_STORE / name) for name in fresh}
             return Tools(
                 read_only=(NODE, MEMO_CLI, TOOLS),
-                writable=(*store, *((path, str(path)) for path in fresh.values())),
-                env=memo_env(root, fresh),
+                writable=(*store, *((path, inside[name]) for name, path in fresh.items())),
+                env=memo_env(),
             )
         return None
+
+    def host_markers(self) -> tuple[str, ...]:
+        """Host paths that name the run, a unit or a store: no session may see one, in its tools or its system
+        prompt. The program folders (memo, Node, the tools) are the same for every contestant and are not here."""
+        return (str(self.run.parent), str(STORES), "/trials/", "memo-session")
 
     @staticmethod
     def fresh_copy(source: Path, into: Path) -> Path:
@@ -657,7 +720,11 @@ class FullUseRound:
         if entry:
             seen += "\n" + (entry.get("text") or "")
         (trial / "seen.txt").write_text(seen)
-        leaks = [marker for marker in LEAK_MARKERS if marker in reply.transcript + reply.stdout]
+        prompts = system_prompts(trial / "hermes-home-after")
+        if prompts:
+            (trial / "system-prompt.txt").write_text("\n\n=====\n\n".join(prompts))
+        scanned = reply.transcript + reply.stdout + "\n".join(prompts)
+        leaks = [marker for marker in (*LEAK_MARKERS, *self.host_markers()) if marker in scanned]
         markers = [name for name, marker in content.MARKERS.items() if marker in seen + reply.transcript]
         calls = (
             [json.loads(line) for line in (trial / "out" / "calls.jsonl").read_text().splitlines()]
@@ -717,6 +784,7 @@ class FullUseRound:
             built = self.memo().build(self.dataset)
             logger.info("memo-full built in {}s, {} bytes", built["seconds"], built["bytes"])
             self.memo().forget()
+            logger.info("memo-full write-ahead logs settled: {}", self.memo().settle())
         units = self.units(contestant)[:limit] if limit else self.units(contestant)
         status = self.run / "status.csv"
         logger.info("status file: {}", status)
