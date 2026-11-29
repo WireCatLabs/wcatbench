@@ -1,4 +1,5 @@
-"""One row per contestant store build at 1x, from the build's own files. Writes tables-r2/store-build.json."""
+"""One row per contestant store build at 1x, from the build's own files. Writes tables-r4/store-build.json.
+memo and Memory Bank from r4, Mem0 and OpenViking from r2 (the same corpus)."""
 
 import json
 import os
@@ -6,26 +7,39 @@ from pathlib import Path
 
 # The operator's run folder: stores, stores-r2, blind-r2, tables-r2 and wcatbench-home live under it.
 ROOT = Path(os.environ["WCATBENCH_FULL_USE_ROOT"])
-OUT = ROOT / "tables-r2" / "store-build.json"
+OUT = ROOT / "tables-r4" / "store-build.json"
 MINI = {"in": 0.25, "out": 2.0}
 EMBED = 0.02
 TERRA = {"in": 2.0, "cached": 0.20, "out": 12.0}
 
-memo = json.loads((ROOT / "stores-r2/1x/memo-full/built.json").read_text())
+MEMO = ROOT / "stores-r4/1x/memo-full"
+memo = json.loads((MEMO / "built.json").read_text())
+
+
+def megabytes(paths: list[Path]) -> float:
+    return round(sum(p.stat().st_size for p in paths if p.is_file() and not p.is_symlink()) / 1e6, 1)
+
+
+memo_files = [p for p in MEMO.rglob("*") if p.relative_to(MEMO).parts[0] != "inbox"]
+memo_models = megabytes([p for p in memo_files if "models" in p.relative_to(MEMO).parts])
+memo_store = round(megabytes(memo_files) - memo_models, 1)
 mem0_ledger = json.loads((ROOT / "stores-r2/1x/mem0-oss/ledger.jsonl").read_text().splitlines()[0])
 mem0_usage = json.loads((ROOT / "stores-r2/1x/mem0-oss/full-use/usage.jsonl").read_text().splitlines()[0])
 ov_ledger = json.loads((ROOT / "stores-r2/1x/openviking/ledger.jsonl").read_text().splitlines()[0])
-bank = json.loads((ROOT / "stores/1x/memory-bank/curated.json").read_text())
+bank = json.loads((ROOT / "stores-r4/1x/memory-bank/curated.json").read_text())
 bu = bank["usage"]
 rows = [
     {
         "contestant": "memo-full",
-        "run": "r2",
+        "run": "r4",
         "seconds": memo["seconds"],
+        "steps": memo["steps"],
+        "store_mb": memo_store,
+        "models_mb": memo_models,
         "model_calls": "0 to a provider (local EmbeddingGemma)",
         "api_usd": 0.0,
         "data_goes_to": "stays on the computer",
-        "source": "stores-r2/1x/memo-full/built.json",
+        "source": "stores-r4/1x/memo-full/built.json, file sizes",
     },
     {
         "contestant": "mem0-oss",
@@ -56,8 +70,9 @@ rows = [
     },
     {
         "contestant": "memory-bank",
-        "run": "r1",
+        "run": "r4",
         "seconds": bank["seconds"],
+        "files": bank["files"],
         "model_calls": "one agent session",
         "tokens": {
             "input_uncached": bu["input_tokens"],
@@ -75,7 +90,7 @@ rows = [
             2,
         ),
         "data_goes_to": "OpenAI (the agent's provider, on the Codex sign-in)",
-        "source": "stores/1x/memory-bank/curated.json",
+        "source": "stores-r4/1x/memory-bank/curated.json",
     },
 ]
 OUT.write_text(json.dumps(rows, indent=1, ensure_ascii=False))

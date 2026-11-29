@@ -120,6 +120,19 @@ amendments:
       notes, a named deviation. The r1 rows were masked again with the fixed mask and judged again. Input
       tokens and spend count Hermes's cache writes, which the harness had not saved (read back from Hermes's usage
       file). The tables give the median tokens per task beside the mean.
+  - date: 2026-11-29
+    when: after two fairness reviews of r3, before any r4 session
+    what: >-
+      Run r4 replaces r3 for memo-full, Memory Bank and files-rg, on the same corpus, key and checks as r2 (dataset
+      full-use-1x-180-a4c03e18-edf99eed, which adds a document author to the .docx core properties and to the raw
+      .txt). memo builds and runs in the jail at neutral paths (store /data, HOME /home/agent), its write-ahead log
+      is folded into the database before the store hash, and a worker stops at the first session that changes the
+      store or fails to sign in. Every contestant runs with Hermes coding_context off, so only Memory Bank's own
+      AGENTS.md differs in the system prompt. Memory Bank is curated again from the archive of every project, and
+      the curation prompt asks for each decision's date, decision_makers and derived_from, the fields of the bank's
+      own ADR template. Mem0 and OpenViking keep their r2 rows (same corpus and checks). Every scored answer is
+      judged in one combined blind batch, in a folder that names no contestant, with the map kept outside it.
+      r4 ran as 3 parallel workers on one Codex sign-in, so its wall times are compared only within r4.
 step0:
   date: 2026-11-28
   hybrid: >-
