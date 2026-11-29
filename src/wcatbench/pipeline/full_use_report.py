@@ -345,10 +345,13 @@ def blind_sheets(
     seed: int = 20261128,
     size: str | None = None,
     contestants: set[str] | None = None,
+    pairs: set[tuple[str, str]] | None = None,
+    map_to: Path | None = None,
 ) -> dict[str, Any]:
     """One sheet per question across runs: the key, what the traps say, every answer under a random letter.
 
-    The map from letter to run, size and contestant stays beside the sheets, never in them.
+    `pairs` picks (run, contestant) rows, for one combined batch with no superseded row. The map from letter to
+    run, size and contestant stays beside the sheets, or at `map_to`, never in them.
     """
     rng = random.Random(seed)  # noqa: S311  # nosec B311
     out.mkdir(parents=True, exist_ok=True)
@@ -359,7 +362,10 @@ def blind_sheets(
         r | {"run": run.name}
         for run in ([runs] if isinstance(runs, Path) else runs)
         for r in results(run)
-        if "answer" in r and size in (None, r["size"]) and (contestants is None or r["contestant"] in contestants)
+        if "answer" in r
+        and size in (None, r["size"])
+        and (contestants is None or r["contestant"] in contestants)
+        and (pairs is None or (run.name, r["contestant"]) in pairs)
     ]
     for unit in sorted({r["unit"] for r in answers}):
         rows = [r for r in answers if r["unit"] == unit]
@@ -382,7 +388,9 @@ def blind_sheets(
             ],
         }
         (out / f"{unit}.json").write_text(json.dumps(sheet, ensure_ascii=False, indent=2))
-    (out.parent / "blind-map.json").write_text(json.dumps(mapping, ensure_ascii=False, indent=2))
+    target = map_to or out.parent / "blind-map.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(mapping, ensure_ascii=False, indent=2))
     return mapping
 
 

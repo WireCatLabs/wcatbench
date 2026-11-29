@@ -483,13 +483,25 @@ def trial_full_use_sheets(
     out: Annotated[Path, typer.Option("--out", help="Folder for the sheets; blind-map.json goes beside it.")],
     size: Annotated[str, typer.Option("--size")] = "1x",
     contestant: Annotated[list[str] | None, typer.Option("--contestant", help="Only these contestants.")] = None,
+    pick: Annotated[
+        list[str] | None, typer.Option("--pick", help="Only these rows, as run:contestant (one combined batch).")
+    ] = None,
+    map_to: Annotated[
+        Path | None, typer.Option("--map-to", help="Where blind-map.json goes, away from the judge.")
+    ] = None,
 ) -> None:
     """Blind sheets for some runs and contestants, so a judge can score a contestant as soon as it is complete."""
     from wcatbench.pipeline import full_use_report
 
     home = get_settings().home
+    pairs = {tuple(item.split(":", 1)) for item in pick} if pick else None
     mapping = full_use_report.blind_sheets(
-        [home / "runs" / name for name in runs], out, size=size, contestants=set(contestant) if contestant else None
+        [home / "runs" / name for name in runs],
+        out,
+        size=size,
+        contestants=set(contestant) if contestant else None,
+        pairs=pairs,  # type: ignore[arg-type]
+        map_to=map_to,
     )
     typer.echo(f"{sum(len(m) for m in mapping.values())} answers on {len(mapping)} sheets in {out}")
 

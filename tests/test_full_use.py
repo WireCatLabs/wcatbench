@@ -720,3 +720,24 @@ def describe_document_authors() -> None:
                 assert text.startswith(f"{date} · {author}\n")
             else:
                 assert memo.read_text().startswith(f"---\nauthor: {author}\ndate: {date}\n---\n")
+
+
+def describe_combined_sheets() -> None:
+    def it_takes_only_the_picked_rows_and_keeps_the_map_away(tmp_path: Path) -> None:
+        from wcatbench.pipeline import full_use_report
+
+        for run, contestant in (("r1", "memo-full"), ("r2", "memo-full"), ("r2", "mem0-oss")):
+            trial = tmp_path / run / "1x" / "trials" / contestant / "q01.a1"
+            trial.mkdir(parents=True)
+            row = {"run": run, "size": "1x", "contestant": contestant, "unit": "q01", "application": 1}
+            row |= {"outcome": "completed", "valid": True, "answer": f"ответ {run} {contestant}", "usage": {}}
+            (trial / "result.json").write_text(json.dumps(row, ensure_ascii=False))
+        mapping = full_use_report.blind_sheets(
+            [tmp_path / "r1", tmp_path / "r2"],
+            tmp_path / "blind" / "sheets",
+            pairs={("r2", "memo-full"), ("r2", "mem0-oss")},
+            map_to=tmp_path / "kept" / "blind-map.json",
+        )
+        assert sorted(mapping["q01"].values()) == ["r2/1x/mem0-oss", "r2/1x/memo-full"]
+        assert not (tmp_path / "blind" / "blind-map.json").exists()
+        assert (tmp_path / "kept" / "blind-map.json").exists()
