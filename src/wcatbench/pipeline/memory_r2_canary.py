@@ -268,6 +268,9 @@ def replay(round_: R2Round, row: Row, trial: Path, steps: list[dict[str, Any]]) 
             config.unlink(missing_ok=True)
         else:
             config.write_text(before)
+        # Hermes makes its startup folders in its home, as a session does; a session's own check refuses them.
+        if hasattr(agent, "collect"):
+            agent.collect(trial / "hermes-home-after")
     (trial / "replay-stderr.txt").write_text(done.stderr[-20000:])
     if done.returncode != 0 or not (out / "replay.json").exists():
         raise RuntimeError(f"canary replay failed ({done.returncode}): {done.stderr[-600:]}")
