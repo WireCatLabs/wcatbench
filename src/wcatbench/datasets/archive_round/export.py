@@ -200,9 +200,25 @@ def render(
     if kind == "message":
         chat = world_.chats[spec["where"]]
         clock = times(spec["start"], len(records), [r.get("time", "") for r in records], rng)
-        for record, at in zip(records, clock, strict=True):
-            author = str(record.get("author") if record.get("author") in world_.people else spec["people"][0])
-            text = f"{day} · {APP[chat['app']]}, чат «{chat['title']}»\n{world_.name(author)} ({at}): {record['text']}"
+        names = []
+        for index, (record, at) in enumerate(zip(records, clock, strict=True)):
+            if record.get("author") == "bot":
+                name = f"Бот «{chat['title']}»"
+            else:
+                name = world_.name(
+                    str(record.get("author") if record.get("author") in world_.people else spec["people"][0])
+                )
+            names.append(name)
+            target = record.get("reply_to", -1)
+            quote = ""
+            if isinstance(target, int) and 0 <= target < index:
+                quoted = records[target]
+                # A quote copies the earlier text, so a planted value would show up outside its evidence record.
+                snippet = (
+                    "" if quoted.get("plant") else f": «{quoted['text'][:60]}{'…' if len(quoted['text']) > 60 else ''}»"
+                )
+                quote = f"↪ в ответ {names[target]}{snippet}\n"
+            text = f"{day} · {APP[chat['app']]}, чат «{chat['title']}»\n{name} ({at}): {quote}{record['text']}"
             rows.append(
                 {
                     "kind": "message",
@@ -210,7 +226,7 @@ def render(
                     "text": text,
                     "source": chat["title"],
                     "thread": f"{chat['key']}",
-                    "author": world_.name(author),
+                    "author": name,
                     "plant": record.get("plant", ""),
                     "metadata": {"app": chat["app"], "chat_type": chat["type"], "chat": chat["title"]},
                 }

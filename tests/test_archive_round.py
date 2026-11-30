@@ -151,6 +151,7 @@ def stub_reply(batch: dict[str, Any]) -> dict[str, Any]:
             records.append(
                 {
                     "author": spec["people"][0],
+                    "reply_to": n - 1,
                     "time": "",
                     "text": text,
                     "subject": "тема",
