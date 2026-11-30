@@ -195,13 +195,14 @@ class Data:
     def load(cls, folder: Path) -> Data:
         corpus = [json.loads(line) for line in (folder / "corpus.jsonl").read_text().splitlines()]
         world_dir = folder.parent / "world"
+        world_file = world_dir / "world-a1.json" if (world_dir / "world-a1.json").exists() else world_dir / "world.json"
         return cls(
             folder=folder,
             size=folder.name,
             corpus=corpus,
             roles=json.loads((folder / "roles.json").read_text()),
             keys=json.loads((folder / "keys.json").read_text()),
-            world=json.loads((world_dir / "world.json").read_text()),
+            world=json.loads(world_file.read_text()),
         )
 
     def lemmas_of(self, record: dict[str, Any]) -> set[str]:

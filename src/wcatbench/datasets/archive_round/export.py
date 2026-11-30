@@ -17,8 +17,8 @@ from pathlib import Path
 from typing import Any
 
 from wcatbench.core import dataset_files
-from wcatbench.core.types import AnswerKey, DatasetManifest, Privacy, Record
-from wcatbench.datasets.archive_round import COUNTS, MAIL_HUMAN_SHARE, MESSENGER, specs, world
+from wcatbench.core.types import Record
+from wcatbench.datasets.archive_round import COUNTS, MAIL_HUMAN_SHARE, MESSENGER, specs
 
 TZ = "+03:00"
 # One fixed fictional block for every phone number (pii check allows only this prefix).
@@ -180,38 +180,6 @@ def clean(text: str, world_: World) -> str:
     return re.sub(r"(?<![\d-])\d(?:[ -]?\d){9,18}(?![\d-])", break_checksum, text)
 
 
-NUMBER = re.compile(r"(?<![\d,.:(+])(?:\d{1,3}(?:[ \u00a0]\d{3})+|\d{3,})(?![\d:])")
-
-
-def key_numbers(keys: list[dict[str, Any]]) -> set[int]:
-    forms = [
-        f for k in keys for f in [*k.get("value_forms", []), *k.get("stale_forms", []), *k.get("absent_forms", [])]
-    ]
-    return {int(re.sub(r"\D", "", m.group(0))) for f in forms for m in NUMBER.finditer(str(f))}
-
-
-def shift_key_numbers(text: str, taken: set[int]) -> str:
-    """The writer reuses a planted number in other specs of the same batch. Scripts own amounts, so a key number in a
-    noise record moves to a near value of the same shape."""
-
-    def shift(match: re.Match[str]) -> str:
-        raw = match.group(0)
-        value = int(re.sub(r"\D", "", raw))
-        year = 1990 <= value <= 2030 and re.match(r"\s*(год|г\.)", match.string[match.end() :])
-        if value not in taken or year:
-            return raw
-        step = 100 if value % 100 == 0 else 10 if value % 10 == 0 else 7
-        new = value + step
-        while new in taken:
-            new += step
-        digits = str(new)
-        if " " in raw or "\u00a0" in raw:
-            digits = f"{new:,}".replace(",", raw[-4])
-        return digits
-
-    return NUMBER.sub(shift, text)
-
-
 def money(amount: float) -> str:
     whole, cents = divmod(round(amount * 100), 100)
     return f"{whole:,}".replace(",", " ") + f",{cents:02d} ₽"
@@ -223,11 +191,30 @@ def noise_amount(rng: random.Random) -> int:
     return max(150, round(value / step) * step)
 
 
+def message_row(
+    world_: World, spec: dict[str, Any], chat: dict[str, Any], name: str, at: str, text: str, events: list[str]
+) -> dict[str, Any]:
+    day = spec["date"]
+    return {
+        "kind": "message",
+        "timestamp": stamp(day, at),
+        "text": f"{day} · {APP[chat['app']]}, чат «{chat['title']}»\n{name} ({at}): {text}",
+        "raw": text,
+        "source": chat["title"],
+        "thread": f"{chat['key']}",
+        "author": name,
+        "events": events,
+        "metadata": {"app": chat["app"], "chat_type": chat["type"], "chat": chat["title"]},
+    }
+
+
 def render(
     world_: World, spec: dict[str, Any], records: list[dict[str, Any]], rng: random.Random
 ) -> list[dict[str, Any]]:
-    """One output row per written record: harness fields plus the plant tag, which stays out of the text."""
+    """One output row per written record: harness fields plus the event tags, which stay out of the text."""
     kind, day = spec["kind"], spec["date"]
+    known = {e["id"] for e in spec.get("events", [])}
+    tags = [[t for t in r.get("events") or [] if t in known] for r in records]
     rows = []
     if kind == "message":
         chat = world_.chats[spec["where"]]
@@ -235,7 +222,7 @@ def render(
         said_by: list[str] = []
         for index, (record, at) in enumerate(zip(records, clock, strict=True)):
             if record.get("author") == "bot":
-                name = f"Бот «{chat['title']}»"
+                name = chat.get("bot") or f"Бот «{chat['title']}»"
             else:
                 name = world_.name(
                     str(record.get("author") if record.get("author") in world_.people else spec["people"][0])
@@ -243,31 +230,19 @@ def render(
             said_by.append(name)
             target = record.get("reply_to", -1)
             quote = ""
+            events = list(tags[index])
             if isinstance(target, int) and 0 <= target < index:
                 quoted = records[target]
-                # A quote copies the earlier text, so a planted value would show up outside its evidence record.
-                snippet = (
-                    "" if quoted.get("plant") else f": «{quoted['text'][:60]}{'…' if len(quoted['text']) > 60 else ''}»"
-                )
-                quote = f"↪ в ответ {said_by[target]}{snippet}\n"
-            text = f"{day} · {APP[chat['app']]}, чат «{chat['title']}»\n{name} ({at}): {quote}{record['text']}"
-            rows.append(
-                {
-                    "kind": "message",
-                    "timestamp": stamp(day, at),
-                    "text": text,
-                    "source": chat["title"],
-                    "thread": f"{chat['key']}",
-                    "author": name,
-                    "plant": record.get("plant", ""),
-                    "metadata": {"app": chat["app"], "chat_type": chat["type"], "chat": chat["title"]},
-                }
-            )
+                snippet = f"{quoted['text'][:60]}{'…' if len(quoted['text']) > 60 else ''}"
+                quote = f"↪ в ответ {said_by[target]}: «{snippet}»\n"
+                # A quote copies the earlier text, and with it whatever event that text carries.
+                events += [t for t in tags[target] if t not in events]
+            rows.append(message_row(world_, spec, chat, name, at, quote + record["text"], events))
         return rows
     if kind == "mail":
         clock = times(spec["start"], len(records), [r.get("time", "") for r in records], rng)
         subject_root = ""
-        for record, at in zip(records, clock, strict=True):
+        for record, at, events in zip(records, clock, tags, strict=True):
             sender = record.get("author") or spec.get("sender") or "owner"
             receivers = [r for r in record.get("to") or [] if r in world_.address] or ["owner"]
             subject = record.get("subject") or subject_root or "(без темы)"
@@ -284,15 +259,17 @@ def render(
                     "source": "почта",
                     "thread": spec["id"],
                     "author": world_.name(sender),
-                    "plant": record.get("plant", ""),
+                    "events": events,
                     "metadata": {"mail": spec["sub"], "subject": subject},
                 }
             )
         return rows
     record = records[0]
+    events = tags[0]
     others = [p for p in spec["people"] if p != "owner"] or ["owner"]
     at = spec["start"]
     names = ", ".join(world_.name(p) for p in spec["people"])
+    metadata: dict[str, Any] = {}
     if kind == "calendar":
         end = (datetime.strptime(at, "%H:%M") + timedelta(minutes=int(record.get("duration_min") or 60))).strftime(
             "%H:%M"
@@ -323,11 +300,7 @@ def render(
         title = record.get("title") or what
     elif kind in ("document", "note"):
         label = "документ" if kind == "document" else "заметка"
-        author = (
-            spec["plants"][0]["author"]
-            if spec["plants"]
-            else (others[0] if kind == "document" and rng.random() < 0.5 else "owner")
-        )
+        author = others[0] if kind == "document" and rng.random() < 0.5 else "owner"
         text = f"{day} · {label} «{record['title']}» · {world_.name(author)}\n\n{record['text']}"
         title = record["title"]
     elif kind == "task":
@@ -340,13 +313,12 @@ def render(
         text += f"\n\nКомментарии:\n{comments}" if comments else ""
         title = record["title"]
     else:
-        plant_amount = next((p.get("amount") for p in spec["plants"] if p.get("amount")), None)
-        amount = float(plant_amount) if plant_amount else noise_amount(rng)
-        direction = "поступление" if record.get("direction") == "credit" else "списание"
-        text = (
-            f"{day} · выписка, {direction} {money(amount)} · {record['counterparty']}\nНазначение: {record['purpose']}"
-        )
-        title = record["counterparty"]
+        amount = float(spec.get("amount") or noise_amount(rng))
+        direction = "поступление" if spec.get("direction") == "credit" else "списание"
+        counterparty = spec.get("counterparty") or "перевод"
+        text = f"{day} · выписка, {direction} {money(amount)} · {counterparty}\nНазначение: {record['purpose']}"
+        title = counterparty
+        metadata = {"counterparty": counterparty, "amount": f"{amount:.2f}", "direction": direction}
     return [
         {
             "kind": kind,
@@ -355,14 +327,91 @@ def render(
             "source": kind,
             "thread": spec["id"],
             "author": world_.name(others[0] if kind in ("call", "transcript") else "owner"),
-            "plant": record.get("plant", ""),
-            "metadata": {"title": str(title)},
+            "events": events,
+            "metadata": {"title": str(title), **metadata},
         }
     ]
 
 
+# Chat entries a writer does not produce well, added by script in the owner's shares per chat type, the same for
+# every chat-day whatever it holds (design 14): media-only entries (the profile's empty-text share), captions on
+# written messages (media share above empty share), links (half appended, half alone) and forwards.
+STYLE_ROW = {
+    "tg_dialog": "1-1 scope unset",
+    "tg_group": "group scope unset",
+    "whatsapp": "group scope unset",
+    "max": "group scope unset",
+    "tg_large": "large group or channel",
+    "tg_channel": "large group or channel",
+}
+MEDIA = [("фото", 0.45), ("видео", 0.1), ("голосовое", 0.2), ("стикер", 0.15), ("файл", 0.05), ("кружок", 0.05)]
+FILES = ["смета.xlsx", "график.pdf", "договор.docx", "IMG_2291.jpg", "отчёт.xlsx", "скрин.png", "план.pdf", "акт.pdf"]
+SITES = ["docs", "drive", "maps", "shop", "news", "club", "tracker", "video", "forms", "wiki", "market", "tickets"]
+
+
+def media_entry(rng: random.Random) -> str:
+    kind = rng.choices([k for k, _ in MEDIA], weights=[w for _, w in MEDIA])[0]
+    if kind in ("голосовое", "кружок"):
+        return f"[{kind} 0:{rng.randint(3, 59):02d}]"
+    if kind == "файл":
+        return f"[файл: {rng.choice(FILES)}]"
+    return f"[{kind}]"
+
+
+def link(rng: random.Random) -> str:
+    path = rng.choice(["p", "item", "s", "view", "r"])
+    return f"https://{rng.choice(SITES)}.example/{path}/{rng.randrange(1000, 99999)}"
+
+
+def chance(rng: random.Random, value: float) -> int:
+    whole = int(value)
+    return whole + (1 if rng.random() < value - whole else 0)
+
+
+def entries(
+    world_: World,
+    spec: dict[str, Any],
+    rows: list[dict[str, Any]],
+    pool: list[dict[str, Any]],
+    shares: dict[str, float],
+    rng: random.Random,
+) -> list[dict[str, Any]]:
+    """The chat-day with media, link and forward entries added. Forwards copy a message from another chat (or a
+    channel post) said before, with its event tags."""
+    chat = world_.chats[spec["where"]]
+    empty, media, links, forward = (shares.get(k, 0.0) for k in ("empty_text", "media", "link", "forward"))
+    total = len(rows) / max(0.3, 1 - empty - forward - links / 2)
+    caption = max(0.0, media - empty) * total / max(1, len(rows))
+    out = []
+    for row in rows:
+        text = row["raw"]
+        if rng.random() < caption:
+            text = f"[{rng.choice(['фото', 'фото', 'видео'])}] {text}"
+        if rng.random() < links / 2 * total / max(1, len(rows)):
+            text = f"{text} {link(rng)}"
+        if text != row["raw"]:
+            row = message_row(world_, spec, chat, row["author"], row["timestamp"][11:16], text, row["events"])
+        out.append(row)
+    authors = [world_.name(p) for p in (chat["members"][:1] if chat["type"] == "channel" else spec["people"])]
+    earlier = [r for r in pool if r["timestamp"] < out[0]["timestamp"] and r["source"] != chat["title"]]
+    added: list[tuple[str, list[str]]] = []
+    added += [(media_entry(rng), []) for _ in range(chance(rng, empty * total))]
+    added += [(link(rng), []) for _ in range(chance(rng, links / 2 * total))]
+    for _ in range(chance(rng, forward * total)):
+        if not earlier:
+            break
+        source = rng.choice(earlier)
+        added.append((f"[переслано от {source['author']}]\n{source['raw']}", list(source["events"])))
+    for text, events in added:
+        at = rng.randrange(len(out) + 1)
+        clock = out[max(0, at - 1)]["timestamp"][11:16]
+        name = rng.choice(authors)
+        out.insert(at, message_row(world_, spec, chat, name, clock, text, events))
+    return out
+
+
 def bucket(row: dict[str, Any], spec: dict[str, Any]) -> str:
-    return str(spec["sub"]) if row["kind"] in ("message", "mail") else str(row["kind"])
+    return specs.bucket_of(str(spec["sub"])) if row["kind"] in ("message", "mail") else str(row["kind"])
 
 
 def targets(size: str) -> dict[str, int]:
@@ -375,8 +424,8 @@ def targets(size: str) -> dict[str, int]:
 def trim(
     rows: list[dict[str, Any]], spec_of: dict[str, dict[str, Any]], size: str, rng: random.Random
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
-    """Drop noise rows until each bucket meets its target. Planted rows stay; whole noise threads go first, then
-    the tail of a thread, then the head, so a chat-day never loses its middle."""
+    """Drop rows until each bucket meets its target, blind to events: whole threads first, then the tail of a thread,
+    so a chat-day never loses its middle."""
     want = targets(size)
     keep = list(rows)
     short: dict[str, int] = {}
@@ -395,23 +444,12 @@ def trim(
         for spec_id in order:
             if excess <= 0:
                 break
-            noise = [r for r in threads[spec_id] if not r["plant"]]
-            if len(noise) == len(threads[spec_id]) and len(noise) <= excess:
-                drop.update(id(r) for r in noise)
-                excess -= len(noise)
+            if len(threads[spec_id]) <= excess:
+                drop.update(id(r) for r in threads[spec_id])
+                excess -= len(threads[spec_id])
         for spec_id in order:
-            if excess <= 0:
-                break
-            tail = [r for r in reversed(threads[spec_id]) if id(r) not in drop]
-            for row in tail:
-                if excess <= 0 or row["plant"] or len([r for r in threads[spec_id] if id(r) not in drop]) <= 1:
-                    break
-                drop.add(id(row))
-                excess -= 1
-        # Days whose tail is planted can still lose noise from their head.
-        for spec_id in order:
-            for row in threads[spec_id]:
-                if excess <= 0 or row["plant"] or len([r for r in threads[spec_id] if id(r) not in drop]) <= 1:
+            for row in reversed(threads[spec_id]):
+                if excess <= 0 or len([r for r in threads[spec_id] if id(r) not in drop]) <= 1:
                     break
                 if id(row) not in drop:
                     drop.add(id(row))
@@ -420,37 +458,47 @@ def trim(
     return keep, short
 
 
-def build(world_dir: Path, size_dir: Path, size: str, seed: int) -> dict[str, Any]:
-    plan, _story, keys = world.load(world_dir)
+def build(world_dir: Path, size_dir: Path, size: str, seed: int, partial: bool = False) -> dict[str, Any]:
+    """The corpus and tags.json (record id → spec, bucket, events). Keys are picked after this, by keys.py. A partial
+    export (a pilot) keeps every written record and trims nothing."""
+    plan = json.loads((world_dir / "world-a1.json").read_text())
     world_ = World(plan, seed)
     rng = random.Random(seed)  # noqa: S311  # nosec B311
+    profile = specs.load_profile()
     spec_list = [json.loads(line) for line in (size_dir / "specs.jsonl").read_text().splitlines()]
     spec_of = {s["id"]: s for s in spec_list}
-    rows: list[dict[str, Any]] = []
-    missing = []
     written: dict[str, list[dict[str, Any]]] = {}
     for path in sorted((size_dir / "written").glob("b*.json")):
         for thread in json.loads(path.read_text())["threads"]:
             written[thread["spec"]] = thread["records"]
-    taken = key_numbers(keys)
+    missing = []
+    rendered: dict[str, list[dict[str, Any]]] = {}
     for spec in spec_list:
         records = written.get(spec["id"])
         if not records:
             missing.append(spec["id"])
             continue
-        for row in render(world_, spec, records, rng):
-            text = clean(row["text"], world_)
-            rows.append(row | {"spec": spec["id"], "text": text if row["plant"] else shift_key_numbers(text, taken)})
-    rows, short = trim(rows, spec_of, size, rng)
+        rendered[spec["id"]] = [
+            row | {"spec": spec["id"], "text": clean(row["text"], world_)} for row in render(world_, spec, records, rng)
+        ]
+    pool = [r for rows in rendered.values() for r in rows if r["kind"] == "message" and 20 <= len(r["raw"]) <= 600]
+    rows: list[dict[str, Any]] = []
+    for spec_id, spec_rows in rendered.items():
+        spec = spec_of[spec_id]
+        if spec["kind"] == "message":
+            shares = specs.chat_style(profile, STYLE_ROW[spec["sub"]]).get("shares", {})
+            spec_rows = [r | {"spec": spec_id} for r in entries(world_, spec, spec_rows, pool, shares, rng)]
+        rows += spec_rows
+    short: dict[str, int] = {}
+    if not partial:
+        rows, short = trim(rows, spec_of, size, rng)
     rng.shuffle(rows)
     ids = rng.sample(range(16**10), len(rows))
-    corpus, roles = [], {}
-    plant_role = {p["plant"]: p for p in specs.planted(keys)}
     thread_names = sorted({row["thread"] for row in rows})
     opaque = dict(zip(thread_names, (f"{n:08x}" for n in rng.sample(range(16**8), len(thread_names))), strict=True))
+    corpus, tags = [], {}
     for row, n in zip(rows, ids, strict=True):
         rid = f"{n:010x}"
-        row["id"] = rid
         corpus.append(
             Record(
                 id=rid,
@@ -463,92 +511,21 @@ def build(world_dir: Path, size_dir: Path, size: str, seed: int) -> dict[str, An
                 metadata=row["metadata"],
             )
         )
-        plant = plant_role.get(row["plant"]) if row["plant"] else None
-        roles[rid] = {
+        spec = spec_of[row["spec"]]
+        tags[rid] = {
             "spec": row["spec"],
-            "sub": spec_of[row["spec"]]["sub"],
-            "plant": row["plant"],
-            "role": plant["role"] if plant else "noise",
-            "key": plant["key"] if plant else "",
-            "trap": plant.get("trap", "") if plant else "",
-            "topic": spec_of[row["spec"]].get("mention") or spec_of[row["spec"]].get("where") or "",
+            "sub": bucket(row, spec),
+            "chat_sub": spec["sub"],
+            "events": row["events"],
+            "topic": spec.get("project") or spec.get("where") or "",
         }
-    # A planted fact may be split over 2-3 messages: every record that carries its plant id is evidence (or trap).
-    by_plant: dict[str, list[str]] = defaultdict(list)
-    for rid, role in roles.items():
-        if role["plant"]:
-            by_plant[role["plant"]].append(rid)
-    bank = []
-    for key in keys:
-        evidence_plants = [f"{key['id']}-e{n + 1}" for n in range(len(key.get("evidence") or []))]
-        trap_plants = [f"{key['id']}-t{n + 1}" for n in range(len(key.get("traps") or []))]
-        evidence = [rid for plant in evidence_plants for rid in by_plant.get(plant, [])]
-        traps = [rid for plant in trap_plants for rid in by_plant.get(plant, [])]
-        trap_labels = [t.get("trap", "") for t in key.get("traps") or []]
-        trap_kinds = [
-            label for plant, label in zip(trap_plants, trap_labels, strict=True) for _ in by_plant.get(plant, [])
-        ]
-        missing = [plant for plant in evidence_plants if plant not in by_plant]
-        bank.append(
-            {
-                k: key.get(k)
-                for k in (
-                    "id",
-                    "type",
-                    "ask",
-                    "entity",
-                    "answer",
-                    "value_forms",
-                    "stale_forms",
-                    "absent_forms",
-                    "event",
-                )
-            }
-            | {
-                "evidence": evidence,
-                "traps": traps,
-                "trap_kinds": trap_kinds,
-                "missing_evidence": missing,
-                "evidence_specs": key.get("evidence") or [],
-                "trap_specs": key.get("traps") or [],
-            }
-        )
-    answer_keys = [
-        AnswerKey(
-            question_id=k["id"],
-            answers=(str(k["answer"]),),
-            sources=tuple(e for e in k["evidence"] if e),
-            stale_answers=tuple(k.get("stale_forms") or ()),
-        )
-        for k in bank
-    ]
-    corpus_sha, key_sha = dataset_files.write(size_dir, corpus, [], answer_keys)
-    dataset_files.write_json(size_dir / "keys.json", bank)
-    dataset_files.write_json(size_dir / "roles.json", roles)
+    corpus_sha, _ = dataset_files.write(size_dir, corpus, [], [])
+    dataset_files.write_json(size_dir / "tags.json", tags)
     kinds: dict[str, int] = defaultdict(int)
     for record in corpus:
         kinds[record.kind] += 1
-    manifest = DatasetManifest(
-        name=f"memory-r2-{size}",
-        version=1,
-        privacy=Privacy.SYNTHETIC,
-        params={"seed": seed},
-        records=len(corpus),
-        questions=0,
-        corpus_sha256=corpus_sha,
-        key_sha256=key_sha,
-        extra={
-            "language": "ru",
-            "size": size,
-            "kinds": dict(kinds),
-            "short": short,
-            "missing_specs": len(missing),
-            "keys": len(bank),
-            "note": "questions are written after the owner's review of the data",
-        },
-    )
-    dataset_files.write_json(size_dir / dataset_files.MANIFEST, manifest.model_dump(mode="json"))
     summary = {"records": len(corpus), "kinds": dict(kinds), "short": short, "missing_specs": len(missing)}
+    dataset_files.write_json(size_dir / "export-summary.json", summary | {"corpus_sha256": corpus_sha})
     print(json.dumps(summary, ensure_ascii=False))  # noqa: T201
     return summary
 

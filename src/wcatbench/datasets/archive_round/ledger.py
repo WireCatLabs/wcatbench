@@ -1,0 +1,574 @@
+"""The event ledger (design 14, Amendment A1): what happens in the owner's world, laid over the thread specs before the
+write. Keys are picked from it after the write, by scripts/memory-r2/pick_keys.py.
+
+1. `assign` (script, seeded): every spec gets 0-k event slots by its chat type or kind, the same rule for every spec.
+   The slots are joined into events: standalone facts, changes and cancellations of an earlier event, look-alike pairs
+   (the same subject in a look-alike project with another value), one-sided subjects (only the look-alike has it),
+   near-name pairs (two people with near names, the same subject), linked pairs across kinds, sequels (a later step of
+   the same matter), and payments (some in series to one counterparty). Most events carry no number; which carry one,
+   and of what type, is drawn per chat type and kind.
+2. `fill` (Claude, a few calls): the wording of each event, with a placeholder where a number goes.
+3. `values` (script): each placeholder gets a value drawn like ordinary talk, unique in the ledger where it matters.
+
+The ledger holds about 5-10 times more events of each question type than the bank needs
+(`QUOTA` in scripts/memory-r2/pick_keys.py).
+"""
+
+from __future__ import annotations
+
+import json
+import random
+import re
+from collections import defaultdict
+from datetime import date, timedelta
+from pathlib import Path
+from typing import Any
+
+from wcatbench.datasets.archive_round import llm, world
+from wcatbench.datasets.archive_round.specs import people_index
+
+# Event slots per spec: (chance of at least one, events per written record beyond the first).
+DENSITY = {
+    "work_group": (0.95, 0.35),
+    "work_dialog": (0.95, 0.35),
+    "personal_dialog": (0.75, 0.25),
+    "personal_group": (0.75, 0.25),
+    "large_group": (0.7, 0.12),
+    "channel": (0.45, 0.0),
+    "human": (0.95, 0.4),
+    "auto": (0.6, 0.0),
+    "calendar": (1.0, 0.0),
+    "call": (0.35, 0.0),
+    "transcript": (1.0, 0.0),
+    "video": (1.0, 1.0),
+    "document": (1.0, 1.0),
+    "note": (0.85, 0.0),
+    "task": (1.0, 0.0),
+    "payment": (1.0, 0.0),
+}
+EXTRA_CAP = {"video": 1, "document": 1}
+
+# Chance that an event carries a number, by where it is first said (owner's profile: digits in about a quarter of
+# chat messages, money in 2-3 % of 1-1 and small-group messages).
+NUMBER = {
+    "work_group": 0.3,
+    "work_dialog": 0.3,
+    "personal_dialog": 0.15,
+    "personal_group": 0.15,
+    "large_group": 0.3,
+    "channel": 0.45,
+    "human": 0.35,
+    "auto": 0.6,
+    "calendar": 0.1,
+    "call": 0.2,
+    "transcript": 0.3,
+    "video": 0.3,
+    "document": 0.45,
+    "note": 0.3,
+    "task": 0.2,
+    "payment": 0.0,
+}
+# Which number, given one. Money is rarer in chats than in mail and documents.
+NUMBER_TYPES = {
+    "chat": {"SUM": 0.12, "DATE": 0.3, "TIME": 0.25, "COUNT": 0.25, "PCT": 0.08},
+    "other": {"SUM": 0.3, "DATE": 0.25, "TIME": 0.1, "COUNT": 0.25, "PCT": 0.1},
+}
+
+# Events of each relation the assignment aims at, before standalone facts fill the rest.
+WANT = {"update": 32, "cancel": 16, "lookalike": 22, "oneside": 26, "nearname": 16, "link": 26, "sequel": 22}
+SERIES = 8  # payment series to one counterparty (aggregation)
+SECOND_PLACE = 0.2  # a standalone event also said in a second thread later
+
+
+def place(spec: dict[str, Any], chats: dict[str, dict[str, Any]]) -> str:
+    """The density row of a spec: its chat kind for messages, mail type, else its kind."""
+    if spec["kind"] == "message":
+        return str(chats[spec["where"]].get("kind", "work_group"))
+    if spec["kind"] == "mail":
+        return str(spec["sub"])
+    return str(spec["kind"])
+
+
+def family(spec: dict[str, Any]) -> str:
+    return "message" if spec["kind"] == "message" else str(spec["sub"]) if spec["kind"] == "mail" else spec["kind"]
+
+
+class Assign:
+    def __init__(self, plan: dict[str, Any], specs: list[dict[str, Any]], seed: int) -> None:
+        self.plan = plan
+        self.specs = specs
+        self.rng = random.Random(seed + 14)  # noqa: S311  # nosec B311
+        self.people = people_index(plan)
+        self.chats = {c["key"]: c for c in plan["chats"]}
+        self.projects = {p["key"]: p for p in plan["projects"]}
+        self.events: list[dict[str, Any]] = []
+        self.free: dict[str, int] = {}
+
+    def slots(self) -> None:
+        for item in self.specs:
+            row = place(item, self.chats)
+            first, extra = DENSITY[row]
+            count = 0
+            if self.rng.random() < first:
+                count = 1 + sum(self.rng.random() < extra for _ in range(max(0, item["n"] - 1)))
+                count = min(count, 1 + EXTRA_CAP.get(row, 99))
+            self.free[item["id"]] = count
+
+    def open(self, **want: Any) -> list[dict[str, Any]]:
+        out = []
+        for item in self.specs:
+            if self.free[item["id"]] <= 0:
+                continue
+            if "project" in want and item.get("project") != want["project"]:
+                continue
+            if "kind" in want and item["kind"] != want["kind"]:
+                continue
+            if "person" in want and want["person"] not in item["people"]:
+                continue
+            if "not_family" in want and family(item) == want["not_family"]:
+                continue
+            if "after" in want and item["date"] <= want["after"]:
+                continue
+            if "before" in want and item["date"] >= want["before"]:
+                continue
+            if want.get("no_auto") and item["kind"] == "mail" and item["sub"] == "auto":
+                continue
+            out.append(item)
+        return out
+
+    def author(self, item: dict[str, Any], person: str | None = None) -> str:
+        if person:
+            return person
+        if item["kind"] == "message":
+            chat = self.chats[item["where"]]
+            if chat["type"] == "channel":
+                return str(chat["members"][0])
+        if item["kind"] == "mail" and item["sub"] == "auto":
+            return str(item["sender"])
+        return str(self.rng.choice(item["people"]))
+
+    def number(self, item: dict[str, Any]) -> str | None:
+        row = place(item, self.chats)
+        if self.rng.random() >= NUMBER[row]:
+            return None
+        table = NUMBER_TYPES["chat" if item["kind"] == "message" else "other"]
+        return self.rng.choices(list(table), weights=list(table.values()))[0]
+
+    def add(self, item: dict[str, Any], rel: str, **rest: Any) -> dict[str, Any]:
+        self.free[item["id"]] -= 1
+        person = rest.pop("person", None)
+        event = {
+            "id": f"e{len(self.events) + 1:04d}",
+            "rel": rel,
+            "project": item.get("project"),
+            "date": item["date"],
+            "spec": item["id"],
+            "places": [item["id"]],
+            "family": family(item),
+            "where": place(item, self.chats),
+            "author": self.author(item, person),
+            "people": item["people"],
+            "number": rest.pop("number") if "number" in rest else self.number(item),
+            **rest,
+        }
+        self.events.append(event)
+        return event
+
+    def pick(self, pool: list[dict[str, Any]]) -> dict[str, Any] | None:
+        return self.rng.choice(pool) if pool else None
+
+    def pairs(self) -> None:
+        lookalike = {k: p["lookalike_of"] for k, p in self.projects.items() if p.get("lookalike_of")}
+        near = {p["key"]: p["near_name_of"] for p in self.plan["people"] if p.get("near_name_of")}
+        projects = list(self.projects)
+        tries = 0
+        made: dict[str, int] = defaultdict(int)
+        want = {
+            r: n
+            for r, n in WANT.items()
+            if (r not in ("lookalike", "oneside") or lookalike) and (r != "nearname" or near)
+        }
+        while any(made[r] < n for r, n in want.items()) and tries < 20000:
+            tries += 1
+            rel = self.rng.choice([r for r, n in want.items() if made[r] < n])
+            if rel in ("update", "cancel", "sequel", "link"):
+                project = self.rng.choice(projects)
+                first = self.pick(self.open(project=project, no_auto=True))
+                if not first:
+                    continue
+                rule: dict[str, Any] = {"project": project, "no_auto": True}
+                if rel in ("update", "cancel", "link"):
+                    rule["not_family"] = family(first)
+                if rel != "link":
+                    rule["after"] = (date.fromisoformat(first["date"]) + timedelta(days=6)).isoformat()
+                second = self.pick([s for s in self.open(**rule) if s["id"] != first["id"]])
+                if not second:
+                    continue
+                a = self.add(first, rel, side="a")
+                # A change keeps the type of value it changes; a cancellation has none of its own.
+                same = {"update": {"number": a["number"]}, "cancel": {"number": None}}.get(rel, {})
+                b = self.add(second, rel, side="b", pair=a["id"], **same)
+                a["pair"] = b["id"]
+            elif rel in ("lookalike", "oneside"):
+                project = self.rng.choice(list(lookalike))
+                first = self.pick(self.open(project=project, no_auto=True))
+                if not first:
+                    continue
+                if rel == "oneside":
+                    self.add(first, rel, side="a", absent=lookalike[project])
+                else:
+                    second = self.pick(self.open(project=lookalike[project], no_auto=True))
+                    if not second:
+                        continue
+                    a = self.add(first, rel, side="a")
+                    b = self.add(second, rel, side="b", pair=a["id"], number=a["number"])
+                    a["pair"] = b["id"]
+            elif rel == "nearname":
+                person = self.rng.choice(list(near))
+                first = self.pick(self.open(person=person, no_auto=True))
+                second = self.pick(self.open(person=near[person], no_auto=True))
+                if not first or not second or first["id"] == second["id"]:
+                    continue
+                a = self.add(first, rel, side="a", person=person, entity=person)
+                b = self.add(
+                    second, rel, side="b", person=near[person], entity=near[person], pair=a["id"], number=a["number"]
+                )
+                a["pair"] = b["id"]
+            made[rel] += 1
+
+    def payments(self) -> None:
+        """Every payment record is a ledger event; its counterparty, amount and direction are script fields. A series
+        pays one counterparty several times inside one year, and nobody else pays that counterparty."""
+        pays = [s for s in self.specs if s["kind"] == "payment" and self.free[s["id"]] > 0]
+        self.rng.shuffle(pays)
+        persons = [k for k, p in self.people.items() if k != "owner"]
+        self.rng.shuffle(persons)
+        series_people = persons[:SERIES]
+        used = set(series_people)
+        by_year: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for item in pays:
+            by_year[item["date"][:4]].append(item)
+        for n, person in enumerate(series_people):
+            years = [y for y, items in by_year.items() if len(items) >= 3]
+            if not years:
+                break
+            year = self.rng.choice(years)
+            take = by_year[year][: self.rng.choice([3, 3, 4])]
+            by_year[year] = by_year[year][len(take) :]
+            for item in take:
+                self.add(item, "payment", series=f"s{n + 1}", counterparty=person, person="owner", number=None)
+        others = [p for p in persons if p not in used]
+        orgs = sorted({p.get("org") or "" for p in self.people.values()} - {"", "семья", "друзья", "дом"})
+        for items in by_year.values():
+            for item in items:
+                if self.rng.random() < 0.4 and orgs:
+                    who = self.rng.choice(orgs)
+                elif others:
+                    who = others.pop()
+                else:
+                    who = self.rng.choice(orgs)
+                self.add(item, "payment", counterparty=who, person="owner", number=None)
+
+    def rest(self) -> None:
+        for item in self.specs:
+            while self.free[item["id"]] > 0:
+                event = self.add(item, "single")
+                if self.rng.random() < SECOND_PLACE and item["kind"] != "payment":
+                    later = (date.fromisoformat(item["date"]) + timedelta(days=1)).isoformat()
+                    soon = (date.fromisoformat(item["date"]) + timedelta(days=30)).isoformat()
+                    rule: dict[str, Any] = {"after": later, "before": soon, "no_auto": True}
+                    if item.get("project"):
+                        rule["project"] = item["project"]
+                    other = self.pick(
+                        [
+                            s
+                            for s in self.open(**rule)
+                            if s["id"] != item["id"] and (item.get("project") or event["author"] in s["people"])
+                        ]
+                    )
+                    if other:
+                        self.free[other["id"]] -= 1
+                        event["places"].append(other["id"])
+
+    def run(self) -> list[dict[str, Any]]:
+        self.slots()
+        self.payments()
+        self.pairs()
+        self.rest()
+        for event in self.events:
+            event.setdefault("entity", event["project"] or (event["author"] if event["author"] != "owner" else None))
+        return self.events
+
+
+def assign(plan: dict[str, Any], specs: list[dict[str, Any]], seed: int) -> list[dict[str, Any]]:
+    return Assign(plan, specs, seed).run()
+
+
+FILL_SYSTEM = (
+    "You write the event ledger of a fully fictional Russian person's archive, as test data for a memory benchmark. "
+    "Everything is invented. Reply with one JSON object only, no prose, no Markdown fence."
+)
+
+FILL = """Here is the world (people, projects, chats):
+{world}
+
+Background storylines of these projects (for flavour; do not copy their numbers):
+{story}
+
+Below are event slots. Each slot is something that happens in the owner's life and is later said in a chat, a mail,
+a call, a meeting, a document, a note, a task or a payment. For every slot write what happens. JSON object
+{{"events": [{{"id", "subject", "text", "value"}}]}}, one item per slot, same ids.
+
+- "subject": 2–6 Russian words naming what the event is about, as people would say it («окно доставки в Мытищах»,
+  «кто ведёт приёмку тары», «корт на четверг»).
+- "text": one or two Russian sentences: what happened or was decided, who did it, concrete and ordinary. Name people
+  by name. Most events are not news: a hand-over, a meeting moved, a choice made, a problem found, who does what,
+  a reminder, a small fact about a person. It must fit the place, the date and the people of the slot.
+- If the slot has "number": T, the text holds exactly one placeholder {{T}} ({{SUM}} rubles, {{DATE}} a day and
+  month, {{TIME}} a clock time, {{COUNT}} a count, {{PCT}} a percent) and no other digits. The script puts the value
+  in. Without "number", the text holds no digits at all.
+- "value": the exact part of the text a question about this event would ask for: the placeholder when there is one,
+  else a short phrase copied from the text (a person's name, an organisation, a place, an option, a weekday, a
+  product: 1–4 words), specific enough that it is not said elsewhere about the same subject.
+- Relations, when a slot has them:
+  - "update": side b changes the value of side a (same subject, a later date, another value: the text of b says what
+    changed);
+  - "cancel": side b cancels side a (same subject; b has no value of its own: its value is the word that says it is
+    cancelled, «отменили», «не будет», «отказались»);
+  - "lookalike": a and b are the same kind of subject in two look-alike projects, with different values;
+  - "oneside": a subject that this project has and its look-alike project ("absent") does not; nothing in the text
+    may say the look-alike has it too;
+  - "nearname": a and b are said by or about two different people with near names, the same kind of subject, different
+    values;
+  - "link": b is a later or parallel step that refers to a (a payment after a meeting, a mail after a call): b's text
+    names what a decided, so a question needs both;
+  - "sequel": b is a later step of the same matter as a (a launch after a decision, a delivery after an order).
+  - "payment": a bank payment to or from "counterparty"; "text" says what it is for in a few words (no amount: the
+    script adds it), "value" is the purpose as a short phrase; in a series, each payment of the series is for a
+    similar thing in a different month.
+- Values differ between all slots: no two slots share a value phrase.
+
+Slots:
+{slots}
+"""
+
+
+def slot_line(event: dict[str, Any], plan: dict[str, Any], by_id: dict[str, dict[str, Any]]) -> str:
+    people = people_index(plan)
+    chats = {c["key"]: c for c in plan["chats"]}
+
+    def who(key: str) -> str:
+        return str(people[key]["name"]) if key in people else key
+
+    item: dict[str, Any] = {"id": event["id"], "date": event["date"], "rel": event["rel"]}
+    if event.get("project"):
+        item["project"] = event["project"]
+    item["author"] = who(event["author"])
+    item["place"] = event["where"]
+    if event["family"] == "message":
+        item["chat"] = chats[by_id[event["spec"]]["where"]]["title"]
+    item["people"] = [who(k) for k in event["people"][:6]]
+    if event.get("number"):
+        item["number"] = event["number"]
+    for name in ("side", "pair", "absent", "series"):
+        if event.get(name):
+            item[name] = event[name]
+    if event.get("counterparty"):
+        item["counterparty"] = who(event["counterparty"])
+    return json.dumps(item, ensure_ascii=False)
+
+
+def clusters(events: list[dict[str, Any]], plan: dict[str, Any]) -> list[list[dict[str, Any]]]:
+    """Calls of at most 60 slots; a pair stays in one call so its two sides are written together."""
+    domain = {p["key"]: p["domain"] for p in plan["projects"]}
+    groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    by_id = {e["id"]: e for e in events}
+    for event in events:
+        root = event if not event.get("pair") or event.get("side") == "a" else by_id[event["pair"]]
+        name = "nearname" if root["rel"] == "nearname" else domain.get(root.get("project") or "", "side")
+        groups[name].append(event)
+    out = []
+    for items in groups.values():
+        items.sort(key=lambda e: e["id"] if e.get("side") != "b" else e["pair"] + "b")
+        chunk: list[dict[str, Any]] = []
+        for event in items:
+            if len(chunk) >= 60 and event.get("side") != "b":
+                out.append(chunk)
+                chunk = []
+            chunk.append(event)
+        if chunk:
+            out.append(chunk)
+    return out
+
+
+def fill(
+    world_dir: Path,
+    size_dir: Path,
+    events: list[dict[str, Any]],
+    specs: list[dict[str, Any]],
+    model: str,
+    ledger: llm.Ledger,
+) -> None:
+    """Claude writes subject, text and value of every slot, one call per cluster, each reply kept on disk."""
+    plan = json.loads((world_dir / "world-a1.json").read_text())
+    story = json.loads((world_dir / "story.json").read_text())["events"]
+    by_spec = {s["id"]: s for s in specs}
+    raw_dir = size_dir / "ledger-raw"
+    raw_dir.mkdir(exist_ok=True)
+    slim = {
+        "owner": plan["owner"],
+        "company": plan["company"],
+        "projects": [
+            {k: p[k] for k in ("key", "name", "domain", "aliases", "summary", "lookalike_of")} for p in plan["projects"]
+        ],
+        "people": [{k: p.get(k) for k in ("key", "name", "short", "role", "org", "projects")} for p in plan["people"]],
+    }
+    for n, chunk in enumerate(clusters(events, plan)):
+        path = raw_dir / f"fill-{n + 1:02d}.json"
+        if path.exists():
+            continue
+        projects = {e.get("project") for e in chunk}
+        lines = "\n".join(slot_line(e, plan, by_spec) for e in chunk)
+        prompt = FILL.format(
+            world=json.dumps(slim, ensure_ascii=False),
+            story=json.dumps([s for s in story if s["project"] in projects][:40], ensure_ascii=False),
+            slots=lines,
+        )
+        text = llm.claude(prompt, FILL_SYSTEM, model, ledger, f"a1-ledger-fill-{n + 1:02d}", timeout=2400)
+        reply = world.parse(text)
+        path.write_text(json.dumps(reply, ensure_ascii=False, indent=1))
+        print(f"fill {n + 1}: {len(reply.get('events', []))} of {len(chunk)} slots", flush=True)  # noqa: T201
+
+
+MONTHS = [
+    "января",
+    "февраля",
+    "марта",
+    "апреля",
+    "мая",
+    "июня",
+    "июля",
+    "августа",
+    "сентября",
+    "октября",
+    "ноября",
+    "декабря",
+]
+PLACEHOLDER = re.compile(r"\{(SUM|DATE|TIME|COUNT|PCT)\}")
+
+
+def chat_sum(rng: random.Random) -> int:
+    value = rng.lognormvariate(8.6, 1.3)
+    step = 10 if value < 3000 else 100 if value < 100000 else 1000
+    return max(200, round(value / step) * step)
+
+
+def draw_value(kind: str, event: dict[str, Any], rng: random.Random) -> tuple[str, list[str]]:
+    """A value and its forms. Values are drawn like ordinary talk: many round, some not."""
+    if kind == "SUM":
+        value = chat_sum(rng)
+        text = f"{value:,}".replace(",", " ")
+        return f"{text} ₽", [text, str(value)]
+    if kind == "DATE":
+        when = date.fromisoformat(event["date"]) + timedelta(days=rng.randint(2, 45))
+        return f"{when.day} {MONTHS[when.month - 1]}", [
+            f"{when.day} {MONTHS[when.month - 1]}",
+            f"{when.day:02d}.{when.month:02d}",
+        ]
+    if kind == "TIME":
+        hour = rng.choice([8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21])
+        minute = rng.choice([0, 0, 15, 30, 30, 45, 10, 20, 40, 50])
+        return f"{hour}:{minute:02d}", [f"{hour}:{minute:02d}", f"{hour}.{minute:02d}"]
+    if kind == "COUNT":
+        value = max(3, round(rng.lognormvariate(3.6, 1.1)))
+        return str(value), [str(value)]
+    value = rng.randint(3, 45)
+    return f"{value}%", [f"{value}%", f"{value} %", f"{value} процент"]
+
+
+def values(size_dir: Path, events: list[dict[str, Any]], seed: int) -> tuple[list[dict[str, Any]], list[str]]:
+    """Merge Claude's wording into the slots and put a value into each placeholder. Returns the ledger and the
+    problems: a slot without wording, digits outside the placeholder, a value not in its text."""
+    rng = random.Random(seed + 15)  # noqa: S311  # nosec B311
+    written: dict[str, dict[str, Any]] = {}
+    for path in sorted((size_dir / "ledger-raw").glob("fill-*.json")):
+        for item in json.loads(path.read_text()).get("events", []):
+            written[item["id"]] = item
+    problems = []
+    taken: set[str] = set()
+    by_id = {e["id"]: e for e in events}
+    out = []
+    for event in events:
+        item = written.get(event["id"])
+        if not item:
+            problems.append(f"{event['id']}: not written")
+            continue
+        text, value = str(item.get("text", "")), str(item.get("value", ""))
+        kinds = PLACEHOLDER.findall(text)
+        want = event.get("number")
+        if want and kinds != [want]:
+            problems.append(f"{event['id']}: wants one {{{want}}}, text has {kinds}")
+        if re.search(r"\d", PLACEHOLDER.sub("", text)):
+            problems.append(f"{event['id']}: digits outside the placeholder")
+        forms: list[str] = []
+        if kinds:
+            pair = by_id.get(event.get("pair") or "")
+            while True:
+                shown, forms = draw_value(kinds[0], event, rng)
+                clash = shown in taken or (pair and pair.get("shown") == shown)
+                if not clash or (kinds[0] in ("TIME", "DATE") and not (pair and pair.get("shown") == shown)):
+                    break
+            if kinds[0] in ("SUM", "COUNT", "PCT"):
+                taken.add(shown)
+            event["shown"] = shown
+            text = PLACEHOLDER.sub(shown, text, count=1)
+            value = shown
+        elif value and value not in text:
+            problems.append(f"{event['id']}: value {value!r} not in its text")
+        if event["rel"] == "payment":
+            event["amount"] = chat_sum(rng) if not event.get("series") else round(rng.uniform(1500, 9000) / 10) * 10
+            while f"{event['amount']:,}".replace(",", " ") in taken:
+                event["amount"] += 10
+            taken.add(f"{event['amount']:,}".replace(",", " "))
+            event["direction"] = "debit" if rng.random() < 0.8 else "credit"
+        out.append(
+            event
+            | {
+                "subject": item.get("subject", ""),
+                "text": text,
+                "value": value,
+                "forms": forms or ([value] if value else []),
+            }
+        )
+    return out, problems
+
+
+def build(world_dir: Path, size_dir: Path, seed: int, model: str, usage: llm.Ledger) -> list[str]:
+    """assign → fill → values; writes ledger.json and puts each event into the specs that say it. Returns problems."""
+    plan = json.loads((world_dir / "world-a1.json").read_text())
+    specs = [json.loads(line) for line in (size_dir / "specs.jsonl").read_text().splitlines()]
+    for item in specs:
+        item["events"] = []
+    slots_path = size_dir / "ledger-slots.json"
+    if slots_path.exists():
+        events = json.loads(slots_path.read_text())
+    else:
+        events = assign(plan, specs, seed)
+        slots_path.write_text(json.dumps(events, ensure_ascii=False, indent=1))
+    fill(world_dir, size_dir, events, specs, model, usage)
+    final, problems = values(size_dir, events, seed)
+    by_spec = {s["id"]: s for s in specs}
+    people = people_index(plan)
+    for event in final:
+        for spec_id in event["places"]:
+            by_spec[spec_id]["events"].append({"id": event["id"], "author": event["author"], "text": event["text"]})
+        if event["rel"] == "payment":
+            item = by_spec[event["spec"]]
+            who = event["counterparty"]
+            item["counterparty"] = people[who]["name"] if who in people else who
+            item["amount"] = event["amount"]
+            item["direction"] = event["direction"]
+    (size_dir / "ledger.json").write_text(json.dumps(final, ensure_ascii=False, indent=1))
+    (size_dir / "specs.jsonl").write_text("".join(json.dumps(s, ensure_ascii=False) + "\n" for s in specs))
+    (size_dir / "ledger-problems.json").write_text(json.dumps(problems, ensure_ascii=False, indent=1))
+    return problems

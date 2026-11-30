@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import json
+import random
+import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from wcatbench.core import dataset_files
-from wcatbench.datasets.archive_round import COUNTS, export, llm, specs, world, write
+from wcatbench.datasets.archive_round import COUNTS, export, ledger, llm, questions, specs, world, write
 
 
 def person(key: str, name: str, group: str, near: str | None = None) -> dict[str, Any]:
@@ -29,6 +31,7 @@ def small_plan() -> dict[str, Any]:
     people = [
         person(f"p{i}", f"Имя{i} Фамилия{i}", "core" if i < 5 else "work" if i < 10 else "side") for i in range(14)
     ]
+    people[1]["near_name_of"], people[2]["near_name_of"] = "p2", "p1"
     return {
         "company": {"name": "Север", "city": "Тверь", "business": "делает сайты", "domain": "sever"},
         "owner": {"key": "owner", "name": "Пётр Иванов", "short": "Петя", "role": "директор"},
@@ -37,14 +40,27 @@ def small_plan() -> dict[str, Any]:
             {
                 "key": "alpha",
                 "name": "Альфа",
+                "domain": "grocery",
                 "aliases": ["альфа"],
                 "summary": "сайт",
                 "client": None,
                 "people": ["p1", "p2"],
                 "start": "2024-01-10",
                 "end": None,
-                "lookalike_of": None,
-            }
+                "lookalike_of": "beta",
+            },
+            {
+                "key": "beta",
+                "name": "Бета",
+                "domain": "grocery",
+                "aliases": ["бета"],
+                "summary": "сайт",
+                "client": None,
+                "people": ["p2", "p3"],
+                "start": "2024-01-10",
+                "end": None,
+                "lookalike_of": "alpha",
+            },
         ],
         "chats": [
             {
@@ -55,6 +71,16 @@ def small_plan() -> dict[str, Any]:
                 "members": ["owner", "p1", "p2"],
                 "project": "alpha",
                 "topics": ["релиз", "баги"],
+            },
+            {
+                "key": "beta_dev",
+                "title": "Бета dev",
+                "app": "telegram",
+                "type": "group",
+                "kind": "work_group",
+                "members": ["owner", "p2", "p3"],
+                "project": "beta",
+                "topics": ["релиз"],
             },
             {
                 "key": "news",
@@ -141,14 +167,34 @@ def small_keys() -> list[dict[str, Any]]:
     ]
 
 
+def stub_fill(events: list[dict[str, Any]]) -> dict[str, Any]:
+    out = []
+    for event in events:
+        number = event.get("number")
+        name = "Вектор" + "".join("абвгдежзик"[int(c)] for c in event["id"][1:])
+        text = f"решили про подрядчика {name}"
+        out.append(
+            {
+                "id": event["id"],
+                "subject": "подрядчик",
+                "text": f"{text}, срок {{{number}}}" if number else text,
+                "value": f"{{{number}}}" if number else name,
+            }
+        )
+    return {"events": out}
+
+
 def stub_reply(batch: dict[str, Any]) -> dict[str, Any]:
     threads = []
     for spec in batch["specs"]:
         records = []
-        first = spec["n"] - len(spec["plants"])
+        events = spec.get("events", [])
         for n in range(spec["n"]):
-            plant = spec["plants"][n - first] if n >= first else None
-            text = plant["states"] if plant else f"запись {spec['id']} номер {n} про {spec['topic']}"
+            event = events[n] if n < len(events) else None
+            text = event["text"] if event else f"запись {spec['id']} номер {n} про {spec['topic']}"
+            if n == spec["n"] - 1 and len(events) > spec["n"]:
+                text += " " + " ".join(e["text"] for e in events[n + 1 :])
+            tags = [e["id"] for e in events[n:]] if n == spec["n"] - 1 else ([event["id"]] if event else [])
             records.append(
                 {
                     "author": spec["people"][0],
@@ -168,13 +214,22 @@ def stub_reply(batch: dict[str, Any]) -> dict[str, Any]:
                     "status": "done",
                     "assignee": "p1",
                     "comments": [],
-                    "counterparty": "ИП Имя9",
                     "purpose": text,
-                    "plant": plant["plant"] if plant else "",
+                    "events": tags,
                 }
             )
         threads.append({"spec": spec["id"], "records": records})
     return {"threads": threads}
+
+
+def fake_claude(prompt: str, system: str, model: str, usage: llm.Ledger, step: str, **_: Any) -> str:
+    """The ledger fill and the question writer, answered from the ids in the prompt."""
+    items = [json.loads(line) for line in prompt.splitlines() if line.startswith('{"id"')]
+    if "Slots:" in prompt:
+        return json.dumps(stub_fill(items), ensure_ascii=False)
+    return json.dumps(
+        {"questions": [{"id": i["id"], "question": f"что там с {i['about']}", "second": "а ещё"} for i in items]}
+    )
 
 
 @pytest.fixture
@@ -197,18 +252,24 @@ def built(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     )
     monkeypatch.setattr(specs, "MESSENGER", {"tg_group": 40, "tg_channel": 8, "tg_dialog": 6, "whatsapp": 4, "max": 2})
     monkeypatch.setattr(export, "MESSENGER", specs.MESSENGER)
+    monkeypatch.setattr(specs, "PROFILE", tmp_path / "no-profile.json")
+    monkeypatch.setattr(ledger, "SERIES", 1)
+
+    monkeypatch.setattr(llm, "claude", fake_claude)
     plan_dir, size_dir = tmp_path / "world", tmp_path / "tiny"
     plan_dir.mkdir()
     (plan_dir / "world.json").write_text(json.dumps(small_plan(), ensure_ascii=False))
     (plan_dir / "story.json").write_text(json.dumps({"events": []}))
     (plan_dir / "keys-a.json").write_text(json.dumps({"keys": small_keys()[:1]}, ensure_ascii=False))
     (plan_dir / "keys-b.json").write_text(json.dumps({"keys": small_keys()[1:]}, ensure_ascii=False))
-    spec_list = specs.build(plan_dir, size_dir, "tiny", 3)
+    specs.build(plan_dir, size_dir, "tiny", 3)
+    assert ledger.build(plan_dir, size_dir, 3, "m", llm.Ledger(tmp_path / "u.csv")) == []
+    spec_list = [json.loads(line) for line in (size_dir / "specs.jsonl").read_text().splitlines()]
     (size_dir / "written").mkdir()
     for batch in write.stable_batches(size_dir, spec_list):
         reply = stub_reply(batch)
         assert write.check_reply(batch, reply) == ""
-        assert "spec:" in write.prompt(batch, small_plan())
+        assert "spec:" in write.prompt(batch, json.loads((plan_dir / "world-a1.json").read_text()))
         (size_dir / "written" / f"{batch['id']}.json").write_text(json.dumps(reply, ensure_ascii=False))
     (size_dir / "batches.json").write_text(
         json.dumps(
@@ -219,6 +280,13 @@ def built(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         )
     )
     export.build(plan_dir, size_dir, "tiny", 3)
+    sys.path.insert(0, str(Path(__file__).parents[1] / "scripts" / "memory-r2"))
+    import pick_keys
+
+    picker = pick_keys.Picker(size_dir, 3)
+    picked, report = picker.pick(1.0)
+    pick_keys.write(picker, picked, report)
+    questions.write(size_dir, "m", llm.Ledger(tmp_path / "u.csv"), 3)
     return size_dir
 
 
@@ -230,53 +298,63 @@ def describe_archive_round() -> None:
         assert {r.kind for r in records} == set(COUNTS["tiny"])
         assert sum(r.kind == "message" for r in records) == 60
 
-    def it_maps_every_planted_record_to_its_key(built: Path) -> None:
-        bank = {k["id"]: k for k in json.loads((built / "keys.json").read_text())}
-        assert all(bank["a01"]["evidence"])
-        assert all(bank["b01"]["evidence"])
+    def it_lays_the_ledger_over_the_specs_and_tags_records(built: Path) -> None:
+        events = json.loads((built / "ledger.json").read_text())
+        assert {e["rel"] for e in events} >= {"single", "payment"}
+        assert all("{" not in e["text"] for e in events)
+        tags = json.loads((built / "tags.json").read_text())
+        assert sum(bool(t["events"]) for t in tags.values()) > len(tags) / 4
+
+    def it_picks_keys_after_the_write_with_their_roles(built: Path) -> None:
+        bank = json.loads((built / "keys.json").read_text())
+        assert bank
         roles = json.loads((built / "roles.json").read_text())
-        assert roles[bank["a01"]["traps"][0]]["trap"] == "stale"
+        for key in bank:
+            assert all(roles[r]["role"] == "evidence" and roles[r]["key"] == key["id"] for r in key["evidence"])
+            assert all(roles[r]["role"] == "trap" for r in key["traps"])
+        report = json.loads((built / "pick-report.json").read_text())
+        assert report["pool"]
+        assert {k["type"] for k in bank} & {"lookalike", "nearname", "update", "unanswerable"}
+        asked = json.loads((built / dataset_files.QUESTIONS).read_text())
+        assert len(asked) == len(bank)
+        assert all(q["text"].startswith("что там") for q in asked)
 
     def it_keeps_generator_ids_out_of_visible_fields(built: Path) -> None:
         text = (built / "corpus.jsonl").read_text()
-        assert '"plant"' not in text
+        assert '"events"' not in text
         assert all(r.thread and not r.thread.startswith("t0") for r in dataset_files.records(built))
 
     def it_writes_phones_from_the_fake_block_and_reserved_mail_domains(built: Path) -> None:
         records = dataset_files.records(built)
         assert all(export.PHONE_BLOCK in r.text for r in records if r.kind == "call")
         assert all(".example>" in r.text for r in records if r.kind == "mail")
+        assert all(r.metadata.get("counterparty") for r in records if r.kind == "payment")
 
     def it_makes_a_blind_sample_without_ids(built: Path) -> None:
         sample = export.blind_sample(built, 3).read_text()
         ids = {r.id for r in dataset_files.records(built)}
         assert not any(i in sample for i in ids)
 
-    def it_redraws_only_the_chosen_kinds_and_keeps_the_other_batches(built: Path) -> None:
-        before = {b["id"]: b for b in json.loads((built / "batches.json").read_text())}
-        untouched = {i for i, b in before.items() if b["family"] not in ("message", "human", "auto")}
-        specs.rebuild(built.parent / "world", built, "tiny", 3, {"message", "mail"})
-        spec_list = [json.loads(line) for line in (built / "specs.jsonl").read_text().splitlines()]
-        after = {b["id"]: b for b in write.stable_batches(built, spec_list)}
-        assert all(after[i]["family"] == before[i]["family"] for i in untouched)
-        assert {p.stem for p in (built / "written").iterdir()} == untouched
-        redrawn = [s for s in spec_list if s["kind"] == "message"]
-        assert redrawn
-        assert all(s["id"].startswith("g1-") for s in redrawn)
-        assert any(s.get("detail") for s in redrawn)
-        assert any(p.get("mode") for s in redrawn for p in s["plants"])
+    def it_rejects_a_reply_that_lost_an_event() -> None:
+        batch = {"specs": [{"id": "t1", "kind": "message", "n": 2, "events": [{"id": "e0001"}]}]}
+        reply = {"threads": [{"spec": "t1", "records": [{"events": []}, {"events": []}]}]}
+        assert "lost event" in write.check_reply(batch, reply)
 
-    def it_rejects_a_planted_reply_without_a_quote() -> None:
-        batch = {"specs": [{"id": "t1", "kind": "message", "n": 2, "plants": [{"plant": "a01-e1", "mode": "reply"}]}]}
-        reply = {
-            "threads": [{"spec": "t1", "records": [{"plant": "", "reply_to": -1}, {"plant": "a01-e1", "reply_to": -1}]}]
-        }
-        assert "not a reply" in write.check_reply(batch, reply)
-
-    def it_rejects_a_reply_that_lost_a_plant() -> None:
-        batch = {"specs": [{"id": "t1", "kind": "message", "n": 2, "plants": [{"plant": "a01-e1"}]}]}
-        reply = {"threads": [{"spec": "t1", "records": [{"plant": ""}, {"plant": ""}]}]}
-        assert "lost plant" in write.check_reply(batch, reply)
+    def it_adds_media_link_and_forward_entries_by_the_profile_shares() -> None:
+        plan = specs.extend(small_plan())
+        world_ = export.World(plan, 3)
+        spec = {"id": "t1", "date": "2026-05-01", "where": "dev", "people": ["owner", "p1"]}
+        chat = world_.chats["dev"]
+        rows = [export.message_row(world_, spec, chat, "Пётр Иванов", "10:00", f"текст {n}", []) for n in range(40)]
+        source = export.message_row(
+            world_, spec | {"date": "2026-04-01"}, world_.chats["dm"], "Имя4", "09:00", "т", ["e1"]
+        )
+        shares = {"empty_text": 0.2, "media": 0.3, "link": 0.1, "forward": 0.1}
+        out = export.entries(world_, spec, rows, [source], shares, random.Random(1))  # noqa: S311
+        assert len(out) > len(rows)
+        assert any(r["raw"].startswith("[переслано") and r["events"] == ["e1"] for r in out)
+        assert any(r["raw"].startswith("[фото] текст") for r in out)
+        assert any("https://" in r["raw"] for r in out)
 
     def it_validates_a_plan_and_names_its_gaps() -> None:
         problems = world.validate(small_plan(), [], small_keys())
@@ -362,14 +440,14 @@ def describe_writers() -> None:
         calls: list[str] = []
 
         def fake(prompt: str, model: str, effort: str, ledger: llm.Ledger, step: str, unit: str, schema: Any) -> str:
-            batch_id = unit.split("#")[0]
+            batch_id = unit.split("#")[0].removeprefix("a1-")
             calls.append(batch_id)
             return json.dumps(replies[batch_id], ensure_ascii=False)
 
         monkeypatch.setattr(llm, "codex", fake)
         ledger = llm.Ledger(built / "usage.csv")
         assert write.run(built, "m", "low", 3, 2, ledger) == 0
-        assert len(calls) == 2
+        assert len(calls) == len(json.loads((built / "pilot.json").read_text())) < len(replies)
         assert write.run(built, "m", "low", 3, 0, ledger) == 0
         assert len(calls) == len(replies)
 
@@ -381,18 +459,10 @@ def describe_writers() -> None:
 
 
 def describe_pilot() -> None:
-    def it_takes_a_pilot_from_every_family_starting_with_chats(
-        built: Path, fake_tools: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def it_draws_a_seeded_pilot_from_every_family(built: Path) -> None:
         spec_list = [json.loads(line) for line in (built / "specs.jsonl").read_text().splitlines()]
-        families = {b["id"]: b["family"] for b in write.batches(spec_list, 1)}
-        replies = {b["id"]: stub_reply(b) for b in write.batches(spec_list, 1)}
-        seen: list[str] = []
-
-        def fake(prompt: str, model: str, effort: str, ledger: llm.Ledger, step: str, unit: str, schema: Any) -> str:
-            seen.append(families[unit.split("#")[0]])
-            return json.dumps(replies[unit.split("#")[0]], ensure_ascii=False)
-
-        monkeypatch.setattr(llm, "codex", fake)
-        assert write.run(built, "m", "low", 1, 3, llm.Ledger(built / "u.csv")) == 0
-        assert set(seen) == {"message", "human", "transcript"}
+        all_batches = write.batches(spec_list, 1)
+        first = write.pilot_batches(all_batches, 18, 5)
+        assert first == write.pilot_batches(all_batches, 18, 5)
+        families = {b["id"]: b["family"] for b in all_batches}
+        assert {"message", "human", "auto"} <= {families[i] for i in first}

@@ -63,7 +63,6 @@ PROFILE: dict[str, dict[str, Any]] = {
 }
 ACTIVITY = {"day_10_19": None, "night_01_07": None, "sat": 0.11, "sun": 0.10}
 OFF = 1.5
-CHANNEL_SKIP = {"reply", "emoji", "single_runs", "authors_long", "authors_short", "forward", "short"}
 
 ENTRY = re.compile(r"\[[^\]]*\]")
 MEDIA = re.compile(r"\[(стикер|фото|видео|голосовое|файл|gif|кружок|контакт|документ)[^\]]*\]", re.I)
@@ -164,8 +163,15 @@ def off(ours: dict[str, Any], target: dict[str, Any], label: str) -> list[str]:
     return found
 
 
+def chat_type(chat: dict[str, Any]) -> str:
+    """The profile's own split: a channel, or a group of 50 or more members, is large."""
+    if chat.get("type") == "group" and len(chat.get("members") or []) >= 50:
+        return "large_group_channel"
+    return TYPES.get(chat.get("type", ""), "small_group")
+
+
 def check(data: Data) -> Result:
-    types = {c["title"]: TYPES.get(c.get("type", ""), "small_group") for c in data.world["chats"]}
+    types = {c["title"]: chat_type(c) for c in data.world["chats"]}
     chats: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for record in data.corpus:
         if record["kind"] == "message":
@@ -185,10 +191,6 @@ def check(data: Data) -> Result:
             [len(message_text(r["text"])) for r in rows if data.planted(r)] or [0]
         )
         target = PROFILE[kind]
-        if kind == "large_group_channel":
-            # Our large type holds only admin channels; the profile row is mostly a 2,000-member group, so its
-            # reply, emoji, run and author shares are no target for one-author posts.
-            target = {k: v for k, v in target.items() if k not in CHANNEL_SKIP}
         numbers[kind] = {"ours": ours, "profile": PROFILE[kind], "compared": sorted(target)}
         problems += off(ours, target, kind)
     numbers["activity"] = {"ours": activity(every), "profile": ACTIVITY}

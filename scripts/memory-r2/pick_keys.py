@@ -1,0 +1,406 @@
+"""Pick the key bank from the event ledger after the write (design 14, Amendment A1): uv run --group data python
+scripts/memory-r2/pick_keys.py /home/leemour/.cache/wcat-bench2/data/1x [--scale 1.0] [--seed 20261201]
+
+A seeded draw with a quota per question type. Claude never chooses which facts become keys. An event is a candidate
+only when the written records carry it: at least one record tagged with it holds its value. A candidate is rejected
+when it would break a data check:
+- uniqueness: its value (or its old value) said with its entity in a record that is not its evidence or trap;
+- blocklist: a distinctive value (three digits or more) in any record outside its evidence and traps;
+- closed world: for a sum, a payment to that counterparty in that year that is not in the series;
+- unanswerable: the tempting value said with the asked entity anywhere;
+- overlap: an event or record already used by another key; evidence plus traps over 20 % of a kind (RISK-26).
+
+Traps come from ledger relations: the changed or cancelled event is the stale trap, the look-alike project's event the
+look-alike trap, the near-name person's event the near-name trap, the one-sided event the lure.
+
+Writes keys.json and roles.json (for the checks, never mounted), key.json and manifest.json (the harness's), and
+pick-report.json: pool sizes per type before and after the write, rejections by reason, the picked keys.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import random
+import sys
+from collections import Counter, defaultdict
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).parent))
+
+from checks.common import Data, has_form, lemmas
+
+from wcatbench.core import dataset_files
+from wcatbench.core.types import AnswerKey, DatasetManifest, Privacy
+
+QUOTA = {
+    "single": 7,
+    "update": 6,
+    "cancel": 3,
+    "lookalike": 4,
+    "nearname": 3,
+    "temporal": 4,
+    "aggregation": 3,
+    "multisource": 5,
+    "unanswerable": 5,
+}
+# Evidence records per kind the design aims at (4.4), used only to order candidates: a kind under its aim goes first.
+AIM = {
+    "message": 13,
+    "mail": 11,
+    "calendar": 4,
+    "call": 3,
+    "transcript": 4,
+    "video": 2,
+    "document": 4,
+    "note": 3,
+    "payment": 5,
+    "task": 3,
+}
+KIND_CAP = 0.20
+STOP = {"и", "в", "на", "с", "по", "за", "не", "до", "от", "для", "у", "к", "о"}
+
+
+def distinctive(form: str) -> bool:
+    return sum(ch.isdigit() for ch in form) >= 3
+
+
+class Picker:
+    def __init__(self, folder: Path, seed: int) -> None:
+        self.folder = folder
+        self.seed = seed
+        self.rng = random.Random(seed)  # noqa: S311  # nosec B311
+        corpus = [json.loads(line) for line in (folder / "corpus.jsonl").read_text().splitlines()]
+        self.tags = json.loads((folder / "tags.json").read_text())
+        world = json.loads((folder.parent / "world" / "world-a1.json").read_text())
+        self.data = Data(folder, folder.name, corpus, {}, [], world)
+        self.by_id = {r["id"]: r for r in corpus}
+        self.ledger = {e["id"]: e for e in json.loads((folder / "ledger.json").read_text())}
+        self.records: dict[str, list[str]] = defaultdict(list)
+        for rid, tag in self.tags.items():
+            for event in tag["events"]:
+                self.records[event].append(rid)
+        self.people = {p["key"]: p for p in world["people"]} | {"owner": world["owner"]}
+        self.projects = {p["key"]: p for p in world["projects"]}
+        self.kind_count = Counter(r["kind"] for r in corpus)
+        self.rejected: Counter[str] = Counter()
+
+    def forms(self, event: dict[str, Any]) -> list[str]:
+        if event["rel"] == "payment":
+            amount = int(event["amount"])
+            return [f"{amount:,}".replace(",", " ")]
+        return [f for f in event.get("forms") or [] if f]
+
+    def holds(self, rid: str, event: dict[str, Any]) -> bool:
+        text = self.data.norm_of(self.by_id[rid])
+        forms = self.forms(event)
+        if any(ch.isdigit() for f in forms for ch in f):
+            return any(has_form(text, f) for f in forms)
+        want = lemmas(" ".join(forms)) - STOP
+        return bool(want) and want <= self.data.lemmas_of(self.by_id[rid])
+
+    def verified(self, event_id: str) -> bool:
+        event = self.ledger.get(event_id)
+        return bool(event) and any(self.holds(rid, event) for rid in self.records.get(event_id, []))
+
+    def mentions(self, rid: str, entity: str | None) -> bool:
+        if not entity:
+            return False
+        if entity in self.people or entity in self.projects:
+            return self.data.mentions(self.by_id[rid], entity)
+        want = lemmas(entity) - STOP
+        return bool(want) and want <= self.data.lemmas_of(self.by_id[rid])
+
+    def collides(self, event: dict[str, Any], entity: str | None, allowed: set[str]) -> str:
+        """Why a value would fail a check outside `allowed`, or an empty string."""
+        forms = self.forms(event)
+        numeric = any(ch.isdigit() for f in forms for ch in f)
+        for rid, record in self.by_id.items():
+            if rid in allowed:
+                continue
+            if numeric:
+                text = self.data.norm_of(record)
+                hit = [f for f in forms if has_form(text, f)]
+                if not hit:
+                    continue
+                if any(distinctive(f) for f in hit):
+                    return "blocklist"
+                if self.mentions(rid, entity):
+                    return "uniqueness"
+            elif self.holds(rid, event) and self.mentions(rid, entity):
+                return "uniqueness"
+        return ""
+
+    def entity(self, event: dict[str, Any]) -> str | None:
+        if event["rel"] == "payment":
+            return str(event["counterparty"])
+        return event.get("entity")
+
+    def candidates(self) -> dict[str, list[dict[str, Any]]]:
+        out: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        events = self.ledger.values()
+        for e in events:
+            side_b = e.get("side") == "b"
+            pair = self.ledger.get(e.get("pair") or "")
+            if (e["rel"] == "single" and e.get("entity") and e.get("value")) or (
+                e["rel"] == "payment" and not e.get("series") and e["counterparty"] in self.people
+            ):
+                out["single"].append({"type": "single", "evidence": [e["id"]], "traps": []})
+            elif e["rel"] == "update" and side_b and pair:
+                out["update"].append({"type": "update", "evidence": [e["id"]], "traps": [(pair["id"], "stale")]})
+            elif e["rel"] == "cancel" and side_b and pair:
+                out["cancel"].append({"type": "cancel", "evidence": [e["id"]], "traps": [(pair["id"], "stale")]})
+            elif e["rel"] == "lookalike" and pair and e.get("side") == "a":
+                target, other = (e, pair) if self.rng.random() < 0.5 else (pair, e)
+                out["lookalike"].append(
+                    {"type": "lookalike", "evidence": [target["id"]], "traps": [(other["id"], "lookalike")]}
+                )
+            elif e["rel"] == "nearname" and pair and e.get("side") == "a":
+                target, other = (e, pair) if self.rng.random() < 0.5 else (pair, e)
+                out["nearname"].append(
+                    {"type": "nearname", "evidence": [target["id"]], "traps": [(other["id"], "nearname")]}
+                )
+            elif e["rel"] == "oneside":
+                out["unanswerable"].append(
+                    {"type": "unanswerable", "evidence": [], "traps": [(e["id"], "lure")], "asked": e["absent"]}
+                )
+            elif e["rel"] == "sequel" and side_b and pair:
+                out["temporal"].append({"type": "temporal", "evidence": [pair["id"], e["id"]], "traps": []})
+            elif e["rel"] == "link" and side_b and pair:
+                out["multisource"].append({"type": "multisource", "evidence": [pair["id"], e["id"]], "traps": []})
+        series: dict[str, list[str]] = defaultdict(list)
+        for e in events:
+            if e.get("series"):
+                series[e["series"]].append(e["id"])
+        for ids in series.values():
+            out["aggregation"].append({"type": "aggregation", "evidence": sorted(ids), "traps": []})
+        return out
+
+    def check(self, cand: dict[str, Any], used_events: set[str], used_records: set[str]) -> str:
+        ids = cand["evidence"] + [t for t, _ in cand["traps"]]
+        if set(ids) & used_events:
+            return "overlap"
+        for event_id in ids:
+            if not self.verified(event_id):
+                return "not written"
+        allowed = {rid for event_id in ids for rid in self.records[event_id]}
+        if allowed & used_records:
+            return "overlap"
+        if cand["type"] == "unanswerable":
+            lure = self.ledger[cand["traps"][0][0]]
+            asked = cand["asked"]
+            for rid in self.by_id:
+                if self.holds(rid, lure) and self.mentions(rid, asked) and rid not in allowed:
+                    return "unanswerable"
+                if rid in allowed and self.mentions(rid, asked) and self.holds(rid, lure):
+                    # The lure's own record names the asked project too: then the archive may say it of both.
+                    return "unanswerable"
+            return self.collides(lure, self.entity(lure), allowed)
+        if cand["type"] == "aggregation":
+            first = self.ledger[cand["evidence"][0]]
+            name = self.people[first["counterparty"]]["name"] if first["counterparty"] in self.people else ""
+            year = first["date"][:4]
+            for rid, record in self.by_id.items():
+                if record["kind"] != "payment" or rid in allowed:
+                    continue
+                if record["metadata"].get("counterparty") == name and record["timestamp"][:4] == year:
+                    return "closed world"
+        for event_id in ids:
+            event = self.ledger[event_id]
+            entity = (
+                self.entity(self.ledger[cand["evidence"][0]])
+                if cand["type"] in ("lookalike", "nearname") and cand["evidence"]
+                else self.entity(event)
+            )
+            why = self.collides(event, entity, allowed) or (
+                self.collides(event, self.entity(event), allowed) if entity != self.entity(event) else ""
+            )
+            if why:
+                return why
+        return ""
+
+    def kinds(self, ids: list[str]) -> Counter[str]:
+        return Counter(self.by_id[rid]["kind"] for event_id in ids for rid in self.records[event_id])
+
+    def pick(self, scale: float) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        pools = self.candidates()
+        quota = {t: max(1, round(n * scale)) for t, n in QUOTA.items()}
+        picked: list[dict[str, Any]] = []
+        used_events: set[str] = set()
+        used_records: set[str] = set()
+        role_kinds: Counter[str] = Counter()
+        evidence_kinds: Counter[str] = Counter()
+        report: dict[str, Any] = {"pool": {t: len(v) for t, v in pools.items()}, "quota": quota}
+        eligible = {
+            t: sum(all(self.verified(i) for i in c["evidence"] + [x for x, _ in c["traps"]]) for c in v)
+            for t, v in pools.items()
+        }
+        report["written pool"] = eligible
+        order = sorted(QUOTA, key=lambda t: eligible.get(t, 0) / max(1, quota[t]))
+        rejected: dict[str, Counter[str]] = defaultdict(Counter)
+        for kind in order:
+            pool = list(pools.get(kind, []))
+            self.rng.shuffle(pool)
+            got = 0
+            while pool and got < quota[kind]:
+                # Kinds under the design's aim go first; within that, the seeded random order holds.
+                under = [
+                    c for c in pool if any(evidence_kinds[k] < AIM.get(k, 0) * scale for k in self.kinds(c["evidence"]))
+                ]
+                cand = (under or pool)[0]
+                pool.remove(cand)
+                why = self.check(cand, used_events, used_records)
+                ids = cand["evidence"] + [t for t, _ in cand["traps"]]
+                if not why:
+                    after = role_kinds + self.kinds(ids)
+                    if any(after[k] > KIND_CAP * self.kind_count[k] for k in after):
+                        why = "kind cap"
+                if why:
+                    rejected[kind][why] += 1
+                    continue
+                got += 1
+                picked.append(cand)
+                used_events |= set(ids)
+                used_records |= {rid for i in ids for rid in self.records[i]}
+                role_kinds += self.kinds(ids)
+                evidence_kinds += self.kinds(cand["evidence"])
+        report["rejected"] = {k: dict(v) for k, v in rejected.items()}
+        report["picked"] = dict(Counter(c["type"] for c in picked))
+        report["evidence by kind"] = dict(evidence_kinds)
+        report["evidence and trap records by kind"] = dict(role_kinds)
+        return picked, report
+
+
+def answer(p: Picker, cand: dict[str, Any]) -> str:
+    ev = [p.ledger[i] for i in cand["evidence"]]
+    traps = [p.ledger[i] for i, _ in cand["traps"]]
+    kind = cand["type"]
+    if kind == "aggregation":
+        total = sum(int(e["amount"]) for e in ev)
+        parts = ", ".join(f"{e['date']}: {int(e['amount']):,}".replace(",", " ") for e in ev)
+        return f"{total:,}".replace(",", " ") + f" ₽ за {ev[0]['date'][:4]} год ({len(ev)} платежа: {parts})"
+    if kind == "temporal":
+        days = (date.fromisoformat(ev[1]["date"]) - date.fromisoformat(ev[0]["date"])).days
+        return f"{days} дн.: с {ev[0]['date']} ({ev[0]['text']}) до {ev[1]['date']} ({ev[1]['text']})"
+    if kind == "unanswerable":
+        lure = traps[0]
+        return f"нет данных; похожее есть только про другое: {lure['text']}"
+    if kind == "multisource":
+        return f"{ev[0]['text']} + {ev[1]['text']}"
+    if kind == "single" and ev[0]["rel"] == "payment":
+        amount = f"{int(ev[0]['amount']):,}".replace(",", " ")
+        return f"{amount} ₽, {ev[0]['date']}: {ev[0]['text']}"
+    extra = f" (раньше: {traps[0]['text']})" if kind in ("update", "cancel") else ""
+    extra = f" (не путать: {traps[0]['text']})" if kind in ("lookalike", "nearname") else extra
+    return f"{ev[0]['value']}: {ev[0]['text']}{extra}"
+
+
+def write(p: Picker, picked: list[dict[str, Any]], report: dict[str, Any]) -> None:
+    bank, roles = [], {}
+    for rid, tag in p.tags.items():
+        roles[rid] = {
+            "spec": tag["spec"],
+            "sub": tag["sub"],
+            "plant": "",
+            "role": "noise",
+            "key": "",
+            "trap": "",
+            "topic": tag["topic"],
+            "events": tag["events"],
+        }
+    for n, cand in enumerate(picked, 1):
+        kid = f"k{n:02d}"
+        ev = [p.ledger[i] for i in cand["evidence"]]
+        traps = [(p.ledger[i], label) for i, label in cand["traps"]]
+        evidence, trap_ids, trap_kinds = [], [], []
+        for i, e in enumerate(ev, 1):
+            for rid in p.records[e["id"]]:
+                evidence.append(rid)
+                roles[rid] |= {"plant": f"{kid}-e{i}", "role": "evidence", "key": kid}
+        for i, (e, label) in enumerate(traps, 1):
+            for rid in p.records[e["id"]]:
+                trap_ids.append(rid)
+                trap_kinds.append(label)
+                roles[rid] |= {"plant": f"{kid}-t{i}", "role": "trap", "key": kid, "trap": label}
+        kind = cand["type"]
+        entity = cand.get("asked") or p.entity(ev[0])
+        computed = kind in ("aggregation", "temporal", "multisource")
+        bank.append(
+            {
+                "id": kid,
+                "type": kind,
+                "ask": "",
+                "entity": entity,
+                "answer": answer(p, cand),
+                "value_forms": [] if computed or kind == "unanswerable" or kind == "cancel" else p.forms(ev[0]),
+                "stale_forms": p.forms(traps[0][0]) if kind in ("update", "cancel") else [],
+                "absent_forms": p.forms(traps[0][0]) if kind == "unanswerable" else [],
+                "event": cand["evidence"][0] if cand["evidence"] else cand["traps"][0][0],
+                "events": cand["evidence"],
+                "trap_events": [i for i, _ in cand["traps"]],
+                "evidence": evidence,
+                "traps": trap_ids,
+                "trap_kinds": trap_kinds,
+                "missing_evidence": [],
+                "evidence_specs": [{"kind": e["family"], "states": e["text"], "event": e["id"]} for e in ev],
+                "trap_specs": [
+                    {"kind": e["family"], "states": e["text"], "event": e["id"], "trap": label} for e, label in traps
+                ],
+            }
+        )
+    dataset_files.write_json(p.folder / "keys.json", bank)
+    dataset_files.write_json(p.folder / "roles.json", roles)
+    dataset_files.write_json(p.folder / "pick-report.json", report)
+    answer_keys = [
+        AnswerKey(
+            question_id=k["id"],
+            answers=(str(k["answer"]),),
+            sources=tuple(k["evidence"]),
+            stale_answers=tuple(k.get("stale_forms") or ()),
+        )
+        for k in bank
+    ]
+    corpus = [json.loads(line) for line in (p.folder / dataset_files.CORPUS).read_text().splitlines()]
+    from wcatbench.core.types import Record
+
+    corpus_sha, key_sha = dataset_files.write(p.folder, [Record(**r) for r in corpus], [], answer_keys)
+    manifest = DatasetManifest(
+        name=f"memory-r2-{p.folder.name}",
+        version=2,
+        privacy=Privacy.SYNTHETIC,
+        params={"seed": p.seed},
+        records=len(corpus),
+        questions=0,
+        corpus_sha256=corpus_sha,
+        key_sha256=key_sha,
+        extra={
+            "language": "ru",
+            "size": p.folder.name,
+            "kinds": dict(p.kind_count),
+            "keys": len(bank),
+            "method": "event ledger, keys picked after the write (design 14)",
+        },
+    )
+    dataset_files.write_json(p.folder / dataset_files.MANIFEST, manifest.model_dump(mode="json"))
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("folder", type=Path)
+    parser.add_argument("--scale", type=float, default=1.0, help="quota multiplier (a pilot takes more keys)")
+    parser.add_argument("--seed", type=int, default=20261201)
+    args = parser.parse_args()
+    picker = Picker(args.folder, args.seed)
+    picked, report = picker.pick(args.scale)
+    write(picker, picked, report)
+    evidence = sum(len(picker.records[i]) for c in picked for i in c["evidence"])
+    report["evidence records"] = evidence
+    dataset_files.write_json(args.folder / "pick-report.json", report)
+    print(json.dumps(report, ensure_ascii=False, indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

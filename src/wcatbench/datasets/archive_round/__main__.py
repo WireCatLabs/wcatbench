@@ -1,4 +1,5 @@
-"""uv run python -m wcatbench.datasets.archive_round <step> …: probe, plan, specs, write, export, sample."""
+"""uv run python -m wcatbench.datasets.archive_round <step> …: probe, plan, specs, ledger, write, export, questions,
+sample. Keys are picked between export and questions by scripts/memory-r2/pick_keys.py (design 14)."""
 
 from __future__ import annotations
 
@@ -15,11 +16,12 @@ DATA = Path("/home/leemour/.cache/wcat-bench2/data")
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="archive_round")
-    parser.add_argument("step", choices=["probe", "plan", "validate", "specs", "rebuild", "write", "export", "sample"])
+    parser.add_argument(
+        "step", choices=["probe", "plan", "validate", "specs", "ledger", "write", "export", "questions", "sample"]
+    )
     parser.add_argument("--data", type=Path, default=DATA)
     parser.add_argument("--size", default="1x")
-    parser.add_argument("--family", default="", help="write: only this batch family, most planted first")
-    parser.add_argument("--kinds", default="message,mail", help="rebuild: the record kinds to redraw")
+    parser.add_argument("--partial", action="store_true", help="export: a pilot, keep every written record")
     parser.add_argument("--seed", type=int, default=SEED)
     parser.add_argument("--tool", choices=["claude", "codex"], default="codex")
     parser.add_argument("--claude-model", default="sonnet")
@@ -52,17 +54,21 @@ def main(argv: list[str] | None = None) -> int:
         (world_dir / "validate.json").write_text(json.dumps(problems, ensure_ascii=False, indent=1))
         print("\n".join(problems) or "plan valid")  # noqa: T201
         return 1 if problems else 0
-    from wcatbench.datasets.archive_round import export, specs, write
+    from wcatbench.datasets.archive_round import export, questions, specs, write
+    from wcatbench.datasets.archive_round import ledger as events
 
     if args.step == "specs":
         specs.build(world_dir, size_dir, args.size, args.seed)
-    elif args.step == "rebuild":
-        specs.rebuild(world_dir, size_dir, args.size, args.seed, set(args.kinds.split(",")))
+    elif args.step == "ledger":
+        problems = events.build(world_dir, size_dir, args.seed, args.claude_model, ledger)
+        print(f"{len(problems)} ledger problems; {size_dir / 'ledger-problems.json'}")  # noqa: T201
     elif args.step == "write":
         model = args.claude_model if args.writer == "claude" else args.codex_model
-        return write.run(size_dir, model, args.effort, args.workers, args.limit, ledger, args.writer, args.family)
+        return write.run(size_dir, model, args.effort, args.workers, args.limit, ledger, args.writer)
     elif args.step == "export":
-        export.build(world_dir, size_dir, args.size, args.seed)
+        export.build(world_dir, size_dir, args.size, args.seed, args.partial)
+    elif args.step == "questions":
+        questions.write(size_dir, args.claude_model, ledger, args.seed)
     elif args.step == "sample":
         export.blind_sample(size_dir, args.seed)
     return 0

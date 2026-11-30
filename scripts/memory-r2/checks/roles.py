@@ -8,6 +8,7 @@ from collections import Counter, defaultdict
 from datetime import datetime
 
 from checks.common import Data, Result, body
+from checks.style import media_only
 
 MIN_PLANTED = 15  # below this a kind is reported, not tested: KS on a handful of records is noise
 
@@ -33,7 +34,12 @@ def check(data: Data) -> Result:
     problems, numbers = [], {}
     thread_size = Counter(r["thread"] for r in data.corpus)
     groups: dict[str, list[dict]] = defaultdict(list)
+    left_out = 0
     for record in data.corpus:
+        # Media-only and empty-text entries carry no event by nature: compared like the giveaway (design 14), apart.
+        if media_only(record):
+            left_out += 1
+            continue
         groups[f"mail.{data.bucket(record)}" if record["kind"] == "mail" else record["kind"]].append(record)
     for kind, records in sorted(groups.items()):
         planted = [r for r in records if data.planted(r)]
@@ -73,6 +79,7 @@ def check(data: Data) -> Result:
     for record in data.corpus:
         months[record["timestamp"][:7]].append(data.planted(record))
     worst = max(((sum(v) / len(v), m, len(v)) for m, v in months.items()), default=(0, "", 0))
+    numbers["left out (media-only or empty text)"] = left_out
     numbers["worst_month"] = {"month": worst[1], "share": round(worst[0], 3), "records": worst[2]}
     if data.size != "1x" and worst[0] > 0.05:
         problems.append(f"month {worst[1]}: evidence plus traps {worst[0]:.0%}, above 5 %")
