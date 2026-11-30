@@ -642,3 +642,19 @@ def describe_acc_at_ten():
         right = {"verdict": "correct", "source_ok": True}
         assert memory_r2_report.passes(result, right, memory_r2_report.BUDGETS["Acc@10"], False, True)
         assert not memory_r2_report.passes(result, right, 5, False, True)
+
+
+def describe_chat_kinds():
+    @pytest.mark.parametrize(("chat_type", "kind"), [("dialog", "dialog"), ("channel", "channel"), ("x", "group")])
+    def it_passes_a_kind_tg_accepts(chat_type: str, kind: str):
+        row = {
+            "id": "m",
+            "kind": "message",
+            "timestamp": "2026-01-01T10:00:00+03:00",
+            "text": "Аня · 10:00\nпривет",
+            "author": "Аня",
+            "thread": "t",
+            "source": "Аня",
+            "metadata": {"chat_type": chat_type},
+        }
+        assert memory_r2_archive.R2WcatBuild.record(row).metadata["chat_kind"] == kind

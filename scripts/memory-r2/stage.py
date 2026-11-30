@@ -127,11 +127,44 @@ def stage(args: argparse.Namespace) -> int:
     )
     notes = [
         f"Agent: Hermes, {MODEL}, provider {results[0]['provider'] if results else '?'}. One session per row and "
-        "question. Pilot numbers decide nothing (DESIGN 2)."
+        "question. Pilot numbers decide nothing (DESIGN 2).",
+        "",
+        *inputs_state(runs, Path(args.dataset)),
     ]
     (folder / "REPORT.md").write_text(report.render(args.stage, args.size, questions, score, stats, gates, notes))
     print(folder / "REPORT.md")
     return 0
+
+
+def inputs_state(runs: Path, dataset: Path) -> list[str]:
+    """The canary, calibration and data checks this stage stands on, as lines for the report."""
+    canary_file = runs / "canary" / "canary.json"
+    canary_rows = json.loads(canary_file.read_text())["rows"] if canary_file.exists() else {}
+    probes = ", ".join(
+        f"{name} {sum(c['ok'] for c in row['checks'])}/{len(row['checks'])}" for name, row in canary_rows.items()
+    )
+    calibration = json.loads((runs / "calibration" / "result.json").read_text())
+    judged = ", ".join(
+        f"{name} {v['items'] - len(v['failures'])}/{v['items']}"
+        for name, v in calibration.items()
+        if isinstance(v, dict)
+    )
+    checks = dataset / "checks" / "1x.md"
+    failing = (
+        [
+            line.split("|")[1].strip()
+            for line in checks.read_text().splitlines()
+            if line.startswith("|") and "| FAIL |" in line
+        ]
+        if checks.exists()
+        else ["checks/1x.md missing"]
+    )
+    return [
+        f"- Canary ({canary_file}): probes passed per row: {probes}.",
+        f"- Judge calibration on the stage keys: {judged} planted items judged as expected.",
+        f"- Data checks failing ({checks}): {', '.join(failing) or 'none'}. The owner decides on them; the data is "
+        "not frozen, and a data change reruns the stages.",
+    ]
 
 
 def gate_files(runs: Path, number: int, questions: list[str]) -> list[str]:

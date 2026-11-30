@@ -132,11 +132,10 @@ LEAK_MARKERS = (
     "/home/leemour",
     "/trials/",
     "/calibration/",
-    # The jail shares the host network (known risk RISK-4): a session that reaches a local service is not valid.
-    "127.0.0.1",
-    "localhost",
-    "0.0.0.0",  # noqa: S104  # nosec B104
 )
+# The jail shares the host network (known risk RISK-4): a command that names a local address makes the session not
+# valid. Checked in terminal commands only, since some of Hermes' bundled skills mention localhost in their text.
+NETWORK_MARKERS = ("127.0.0.1", "localhost", "0.0.0.0", "[::1]")  # noqa: S104  # nosec B104
 LAUNCHER_TEXT = """#!/bin/sh
 exec /opt/wcat/node_modules/.bin/wcat-wirecat --wcat-dispatch "$@"
 """
@@ -369,6 +368,8 @@ class R2Round:
             (trial / "system-prompt.txt").write_text("\n\n=====\n\n".join(prompts))
         scanned = reply.transcript + reply.stdout + "\n".join(prompts)
         leaks = [marker for marker in (*LEAK_MARKERS, *self.record_ids()) if marker in scanned]
+        commands = "\n".join(call["command"] for call in count.per_call if call["tool"] == "terminal")
+        leaks += [f"network:{marker}" for marker in NETWORK_MARKERS if marker in commands]
         created = (
             sorted(p.name for p in (trial / "out" / "skills-created").glob("*"))
             if (trial / "out" / "skills-created").exists()

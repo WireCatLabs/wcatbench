@@ -18,3 +18,4 @@ Things to remove later, one per line: the path, why, the date. Removals happen i
 - /home/leemour/.cache/wcat-bench2/stores/fixture: wcat store and HOME templates built from the tiny test fixture for the round 2 canary (279 MB, mostly the embedding model). 2026-11-30
 - /home/leemour/.cache/wcat-bench2/runs/fixture: round 2 canary, skill-probe and judge calibration runs on the tiny fixture. 2026-11-30
 - /var/tmp/wcatjudge: empty working folders the round 2 judges run in, one per judge call. 2026-11-30
+- /home/leemour/.cache/wcat-bench2/stores/1x/wcat.failed-dialog-kind: partial 1x wcat build that stopped on the dialog chat kind; replaced by a fresh build. 2026-11-30

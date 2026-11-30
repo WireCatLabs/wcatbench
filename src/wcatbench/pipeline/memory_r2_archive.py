@@ -475,9 +475,9 @@ class R2WcatBuild:
         author = row.get("author")
         thread = row.get("thread")
         if kind == "message":
-            metadata["chat_kind"] = {"dialog": "private", "channel": "channel"}.get(
-                metadata.get("chat_type", ""), "group"
-            )
+            # tg's import takes dialog, group, channel, saved or unknown.
+            chat_type = metadata.get("chat_type", "")
+            metadata["chat_kind"] = chat_type if chat_type in ("dialog", "group", "channel") else "group"
             text, thread = body_after_header(row), row["source"]
         elif kind == "mail":
             match = MAIL.match(text)
