@@ -52,8 +52,9 @@ STYLE = """Ты пишешь архив вымышленного человек�
   автора так, как этот человек сказал бы именно здесь, в своём стиле и в этом разговоре: другими словами, другим
   порядком, можно короче или с контекстом. Не копируй формулировку вставки. Поставь в поле plant её id. Факт и
   значения из вставки должны остаться точными (суммы, даты, числа, имена). В остальных записях plant пустой.
-  Не повторяй значения вставки в других записях и не придумывай для тех же людей и проектов других точных
-  значений того же рода.
+  Не повторяй значения вставки в других записях.
+- В обычных записях тоже есть конкретика, как в жизни: суммы, время, даты, числа, номера заказов, имена, адреса без
+  номера дома. Запись со вставкой не должна отличаться от соседних ни длиной, ни тоном, ни количеством цифр.
 - Длина: держись указанной средней длины записи, разброс естественный.
 - Ровно столько записей в спецификации, сколько указано в n.
 """
@@ -249,7 +250,20 @@ def check_reply(batch: dict[str, Any], reply: dict[str, Any]) -> str:
     return "; ".join(problems)
 
 
-def run(size_dir: Path, model: str, effort: str, workers: int, limit: int, ledger: llm.Ledger) -> int:
+def call(writer: str, text: str, model: str, effort: str, ledger: llm.Ledger, unit: str, schema: dict[str, Any]) -> str:
+    """One batch through the chosen writer. Claude gets the same prompt as its own system prompt part and the same
+    schema through --json-schema; one writer serves a whole size."""
+    if writer == "claude":
+        return llm.claude(text, CLAUDE_SYSTEM, model, ledger, unit, schema=schema)
+    return llm.codex(text, model, effort, ledger, "write", unit, schema)
+
+
+CLAUDE_SYSTEM = "Ты пишешь синтетические тестовые данные по заданию. Отвечай только JSON по схеме."
+
+
+def run(
+    size_dir: Path, model: str, effort: str, workers: int, limit: int, ledger: llm.Ledger, writer: str = "codex"
+) -> int:
     plan, _story, _keys = world.load(size_dir.parent / "world")
     specs = [json.loads(line) for line in (size_dir / "specs.jsonl").read_text().splitlines()]
     all_batches = batches(specs, 1)
@@ -300,9 +314,7 @@ def run(size_dir: Path, model: str, effort: str, workers: int, limit: int, ledge
         problem = ""
         for attempt in (1, 2):
             try:
-                text = llm.codex(
-                    prompt(batch, plan), model, effort, ledger, "write", f"{batch['id']}#{attempt}", schema
-                )
+                text = call(writer, prompt(batch, plan), model, effort, ledger, f"{batch['id']}#{attempt}", schema)
             except RuntimeError as error:
                 problem = str(error)
                 continue
@@ -319,7 +331,8 @@ def run(size_dir: Path, model: str, effort: str, workers: int, limit: int, ledge
         mark(batch["id"], "failed", problem)
 
     print(f"{len(todo)} batches to write, {len(finished)} already done", flush=True)  # noqa: T201
-    with ThreadPoolExecutor(max_workers=min(workers, 3)) as pool:
+    # Owner's limits: at most 3 Codex calls at once, and 1 Claude call.
+    with ThreadPoolExecutor(max_workers=1 if writer == "claude" else min(workers, 3)) as pool:
         futures = [pool.submit(one, batch) for batch in todo]
         finished_futures, _ = wait(futures, return_when=FIRST_EXCEPTION)
         for future in finished_futures:

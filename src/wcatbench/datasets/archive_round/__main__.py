@@ -21,9 +21,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=SEED)
     parser.add_argument("--tool", choices=["claude", "codex"], default="codex")
     parser.add_argument("--claude-model", default="sonnet")
-    parser.add_argument("--codex-model", default="gpt-5.4-mini")
+    parser.add_argument("--codex-model", default="gpt-5.6-terra")
     parser.add_argument("--effort", default="low")
     parser.add_argument("--workers", type=int, default=3)
+    parser.add_argument("--writer", choices=["codex", "claude"], default="codex", help="one writer for a whole size")
     parser.add_argument("--limit", type=int, default=0, help="write at most this many batches (a pilot)")
     args = parser.parse_args(argv)
     ledger = llm.Ledger(args.data / "usage.csv")
@@ -54,7 +55,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.step == "specs":
         specs.build(world_dir, size_dir, args.size, args.seed)
     elif args.step == "write":
-        return write.run(size_dir, args.codex_model, args.effort, args.workers, args.limit, ledger)
+        model = args.claude_model if args.writer == "claude" else args.codex_model
+        return write.run(size_dir, model, args.effort, args.workers, args.limit, ledger, args.writer)
     elif args.step == "export":
         export.build(world_dir, size_dir, args.size, args.seed)
     elif args.step == "sample":

@@ -158,10 +158,21 @@ def strip_fence(text: str) -> str:
     return re.sub(r"```(?:json)?", "", text).strip()
 
 
-def claude(prompt: str, system: str, model: str, ledger: Ledger, step: str, timeout: int = 1800) -> str:
-    """One isolated `claude -p` call. Returns the reply text."""
+def claude(
+    prompt: str,
+    system: str,
+    model: str,
+    ledger: Ledger,
+    step: str,
+    timeout: int = 1800,
+    schema: dict[str, Any] | None = None,
+) -> str:
+    """One isolated `claude -p` call. Returns the reply text, or the structured output as JSON when a schema is
+    given."""
     cwd = empty_dir("claude")
     argv = ["claude", *CLAUDE_FLAGS, "--model", model, "--system-prompt", system]
+    if schema is not None:
+        argv += ["--json-schema", json.dumps(schema)]
     started = time.monotonic()
     done = subprocess.run(  # noqa: S603  # nosec B603
         argv, input=prompt, capture_output=True, text=True, cwd=cwd, timeout=timeout, check=False
@@ -171,6 +182,8 @@ def claude(prompt: str, system: str, model: str, ledger: Ledger, step: str, time
     try:
         reply = json.loads(done.stdout)
         text = str(reply.get("result", ""))
+        if schema is not None and reply.get("structured_output") is not None:
+            text = json.dumps(reply["structured_output"], ensure_ascii=False)
         raw = reply.get("usage", {})
         usage = Usage(
             input_tokens=int(raw.get("input_tokens", 0)) + int(raw.get("cache_creation_input_tokens", 0)),

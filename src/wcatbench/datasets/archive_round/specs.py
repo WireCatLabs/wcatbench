@@ -53,11 +53,12 @@ SIZE = {
 
 class Draw:
     def __init__(self, seed: int) -> None:
+        self.recent = 0.9
         self.rng = random.Random(seed)  # noqa: S311  # nosec B311  # data generation, not security
 
     def day(self, work: bool = True) -> date:
         while True:
-            if self.rng.random() < 0.9:
+            if self.rng.random() < self.recent:
                 start, end = RECENT, world.END
             else:
                 start, end = world.START, RECENT - timedelta(days=1)
@@ -146,7 +147,7 @@ def build_specs(plan: dict[str, Any], keys: list[dict[str, Any]], size: str, see
                 )
                 out.append(by_place[place])
             target = by_place[place]
-            target["n"] = max(target["n"], len(target["plants"]) + 2 if target["sub"] != "tg_channel" else 1)
+            target["n"] = max(target["n"], len(target["plants"]) + 1 if target["sub"] != "tg_channel" else 1)
             target["plants"].append(plant)
             if row.get("time") and row["time"] < target["start"]:
                 target["start"] = row["time"]
@@ -184,6 +185,12 @@ def build_specs(plan: dict[str, Any], keys: list[dict[str, Any]], size: str, see
             )
 
     counts = COUNTS[size]
+    # Planted threads follow the plan's dates, about 30 % of them old; noise makes up the difference so the whole
+    # archive has 90 % of its records in the last 12 months (design 4.2).
+    planted_total = sum(item["n"] for item in out)
+    planted_recent = sum(item["n"] for item in out if date.fromisoformat(item["date"]) >= RECENT)
+    noise_total = sum(counts.values()) * SPARE - planted_total
+    draw.recent = min(0.99, max(0.5, (0.9 * sum(counts.values()) * SPARE - planted_recent) / noise_total))
     have: dict[str, int] = defaultdict(int)
     for item in out:
         have[item["sub"] if item["kind"] == "message" else item["kind"]] += item["n"]
@@ -204,7 +211,9 @@ def build_specs(plan: dict[str, Any], keys: list[dict[str, Any]], size: str, see
         total = have[sub]
         while total < want * SPARE:
             chat = rng.choice(pool)
-            work = chat["app"] == "telegram" and chat.get("project") is not None
+            work = str(chat.get("kind", "")).startswith("work") or (
+                "kind" not in chat and chat["app"] == "telegram" and chat.get("project") is not None
+            )
             n = draw.size(sub)
             when = draw.day(work)
             out.append(
