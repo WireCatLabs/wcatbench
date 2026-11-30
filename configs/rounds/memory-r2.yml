@@ -92,6 +92,21 @@ stages:
   - {stage: 1, questions: 2, rows: [wcat-a, wcat-b, ceiling, gate-key, gate-none]}
   - {stage: 2, questions: 5, rows: same, nested: S1 in S2}
   - {stage: 3, questions: 15, rows: same, nested: S2 in S3}
+  size: 1x (owner's brief 2026-11-30; DESIGN 7 runs the free pilots at 10x first)
+  data: >-
+    ~/.cache/wcat-bench2/data/1x as of 2026-11-30 11:36 UTC, not frozen: 1,500 records, 31 keys picked by script
+    (DESIGN A1). checks/1x.md: roles FAIL (6 role-shape problems) and style.giveaway primary 0.722 FAIL with matched
+    0.66 pass (A2 makes matched decide); the owner decides on both. D4 (the owner's read of questions) pending.
+    A data change reruns the stages.
+  questions:
+    S1: [k02, k08]  # update with the old value in another kind (message vs document); near-name, no chat named
+    S2: [k02, k08, k01, k05, k19]  # + payment amount (k01, nearest: a sum of 3 payments; no single-payment key),
+                                   #   multi-source (transcript + message), unanswerable
+    S3: [k02, k08, k01, k05, k19, k10, k13, k24, k14, k28, k06, k09, k20, k16, k11]
+    # S3 adds temporal k10, look-alike k13, cancellation k24, call transcript k14 (a look-alike answered from a call
+    # recording; no key has a phone-call record as evidence), mixed language k28, aggregation -> k06 (nearest:
+    # multi-source over 3 records; k01 is the bank's only aggregation and is in S2), near-name k09, second
+    # unanswerable k20, video meeting k16, task k11 (temporal from a task).
   gates: [G1 mechanics, G2 leaks, G3 parity, G4 behaviour, G5 gates and data, G6 setup health, G7 judges, G8 review]
 
 deviations:
