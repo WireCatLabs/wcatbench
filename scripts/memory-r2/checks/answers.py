@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from checks.common import Data, Result, has_form, norm
+from checks.common import Data, Result, has_form, lemmas, norm
 
 TRAP_NEEDED = {
     "update": "stale",
@@ -63,6 +63,16 @@ def distinctive(form: str) -> bool:
     return sum(ch.isdigit() for ch in form) >= 3 or bool(re.search("[a-z]", form, re.IGNORECASE))
 
 
+def holds(data: Data, record: dict[str, Any], forms: list[str]) -> bool:
+    """A value form in the record: digits and dates as normalised text, words by their lemmas (design 4.7), so
+    «Ольгой Смирновой» holds «Ольга Смирнова»."""
+    text = data.norm_of(record)
+    if any(has_form(text, f) for f in forms + iso_forms(forms)):
+        return True
+    words = [lemmas(f) for f in forms if not re.search(r"\d", f)]
+    return any(w and w <= data.lemmas_of(record) for w in words)
+
+
 def answers(data: Data) -> Result:
     problems, lone, shared = [], {}, {}
     by_id = {r["id"]: r for r in data.corpus}
@@ -80,7 +90,7 @@ def answers(data: Data) -> Result:
             key["type"] not in ("aggregation", "temporal", "multisource")
             and evidence
             and forms
-            and not any(any(has_form(data.norm_of(by_id[e]), f) for f in forms + iso_forms(forms)) for e in evidence)
+            and not any(holds(data, by_id[e], forms) for e in evidence)
         ):
             problems.append(f"{key['id']}: no evidence record holds a value form")
         stale_traps = {t for t, kind in zip(key["traps"], key["trap_kinds"], strict=False) if t and kind == "stale"}
