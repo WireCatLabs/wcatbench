@@ -79,6 +79,10 @@ build-backend = "hatchling.build"
 packages = ["src/wcatbench"]
 
 [dependency-groups]
+data = [
+    "pymorphy3>=2.0.6",
+    "scikit-learn>=1.9.1",
+]
 dev = [
     "bandit[toml]>=1.8.0",
     "duckdb>=1.4",
@@ -92,6 +96,10 @@ dev = [
     "pytest-xdist>=3.8",
     "ruff>=0.15.0",
 ]
+
+[tool.uv]
+# The data checks' tests need pymorphy3 and scikit-learn, so a plain `uv sync` (CI, Taskfile) installs them too.
+default-groups = ["dev", "data"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -152,6 +160,8 @@ select = ["E", "F", "W", "I", "B", "UP", "A", "S", "BLE", "SIM", "RUF", "PT", "P
 # Russian task and corpus text: Cyrillic letters are the content, not look-alikes.
 "src/wcatbench/datasets/rules_trial/*" = ["RUF001"]
 "src/wcatbench/datasets/company_round/*" = ["RUF001"]
+"src/wcatbench/datasets/archive_round/*" = ["RUF001", "S108"]
+"scripts/memory-r2/**" = ["T201", "RUF001"]
 "src/wcatbench/pipeline/full_use.py" = ["RUF001"]
 "src/wcatbench/pipeline/full_use_report.py" = ["RUF001"]
 "src/wcatbench/pipeline/rules_trial.py" = ["RUF001", "S108"]

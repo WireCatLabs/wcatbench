@@ -10,6 +10,9 @@
   memories are written as the owner under a pseudo terminal, since wcat files a memory from no terminal as proposed.
   A memory record can supersede an older one or invalidate it. Exported ids are opaque. memo is deprecated, so this
   replaces it for new rounds.
+- **A realistic Russian archive generator for the memory-r2 round.** Claude writes the plan (world, storylines,
+  40 key slots with evidence and traps), Codex writes every record from thread specs, both on subscriptions and
+  isolated from the owner's settings. `scripts/memory-r2/check_data.py` runs the data checks, PII among them.
 - **Danil Pismenny's Memory Bank as a variant.** dapi/memory-bank at the pinned commit e1b428d, installed as its
   README says, in experiment 1 (his design, a whole-files control and the unrestricted row) and experiment 2 (the
   agent keeps the bank across sessions). The install refuses a clone at another commit.
