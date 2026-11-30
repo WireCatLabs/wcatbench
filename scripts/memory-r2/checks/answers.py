@@ -7,6 +7,7 @@ recurs elsewhere for another entity is reported but does not fail (`answers.lone
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from checks.common import Data, Result, has_form, norm
@@ -26,8 +27,44 @@ def weak(form: str) -> bool:
     return text.isdigit() and len(text) < 4
 
 
+MONTHS = [
+    "января",
+    "февраля",
+    "марта",
+    "апреля",
+    "мая",
+    "июня",
+    "июля",
+    "августа",
+    "сентября",
+    "октября",
+    "ноября",
+    "декабря",
+]
+
+
+def iso_forms(forms: list[str]) -> list[str]:
+    """A dated value also as the ISO date every record header carries («14 октября 2024» → 2024-10-14)."""
+    out = []
+    for form in forms:
+        text = norm(form)
+        match = re.search(r"(\d{1,2}) (" + "|".join(MONTHS) + r") (\d{4})", text)
+        if match:
+            out.append(f"{match.group(3)}-{MONTHS.index(match.group(2)) + 1:02d}-{int(match.group(1)):02d}")
+        match = re.search(r"(\d{2})\.(\d{2})\.(\d{4})", text)
+        if match:
+            out.append(f"{match.group(3)}-{match.group(2)}-{match.group(1)}")
+    return out
+
+
+def distinctive(form: str) -> bool:
+    """A value that should not recur by chance: at least three digits. Word forms («письмо», «на сервере») are
+    reported, not failed: the plan sometimes lists ordinary words as value forms."""
+    return sum(ch.isdigit() for ch in form) >= 3 or bool(re.search("[a-z]", form, re.IGNORECASE))
+
+
 def answers(data: Data) -> Result:
-    problems, lone = [], {}
+    problems, lone, shared = [], {}, {}
     by_id = {r["id"]: r for r in data.corpus}
     for key in data.keys:
         if key["type"] == "unanswerable":
@@ -37,12 +74,13 @@ def answers(data: Data) -> Result:
             problems.append(f"{key['id']}: {len(key['evidence']) - len(evidence)} evidence records missing")
         allowed = set(evidence) | {t for t in key["traps"] if t}
         forms = [f for f in key.get("value_forms") or [] if f and not weak(f)]
-        stale = [f for f in key.get("stale_forms") or [] if f and not weak(f)]
+        stale = [f for f in key.get("stale_forms") or [] if f and distinctive(f)]
+        outside = [f for f in forms if distinctive(f)]
         if (
             key["type"] not in ("aggregation", "temporal")
             and evidence
             and forms
-            and not any(any(has_form(data.norm_of(by_id[e]), f) for f in forms) for e in evidence)
+            and not any(any(has_form(data.norm_of(by_id[e]), f) for f in forms + iso_forms(forms)) for e in evidence)
         ):
             problems.append(f"{key['id']}: no evidence record holds a value form")
         stale_traps = {t for t, kind in zip(key["traps"], key["trap_kinds"], strict=False) if t and kind == "stale"}
@@ -51,16 +89,21 @@ def answers(data: Data) -> Result:
             if record["id"] in allowed:
                 continue
             text = data.norm_of(record)
-            hit = [f for f in forms if has_form(text, f)]
+            hit = [f for f in outside if has_form(text, f)]
+            planned = norm(data.planned_text(record))
             if hit:
                 count += 1
                 if data.mentions(record, key["entity"]):
-                    problems.append(f"{key['id']}: value in context outside evidence, record {record['id']}")
+                    if planned and any(has_form(planned, f) for f in hit):
+                        shared[key["id"]] = shared.get(key["id"], 0) + 1
+                    else:
+                        problems.append(f"{key['id']}: value in context outside evidence, record {record['id']}")
             if (
                 stale
                 and record["id"] not in stale_traps
                 and any(has_form(text, f) for f in stale)
                 and data.mentions(record, key["entity"])
+                and not (planned and any(has_form(planned, f) for f in stale))
             ):
                 problems.append(f"{key['id']}: old value in context outside its stale traps, {record['id']}")
         lone[key["id"]] = count
@@ -69,7 +112,10 @@ def answers(data: Data) -> Result:
         not problems,
         f"{len(problems)} key-answer problems",
         problems[:40],
-        {"answers.lone (value alone outside evidence, reported)": lone},
+        {
+            "answers.lone (value alone outside evidence, reported)": lone,
+            "shared (another key's planted record states the same value by plan, reported)": shared,
+        },
     )
 
 
@@ -110,6 +156,9 @@ def closed_world(data: Data) -> Result:
             continue
         listed = {e for e in key["evidence"] if e} | {t for t in key["traps"] if t}
         kinds = {s["kind"] for s in key["evidence_specs"]}
+        if kinds != {"payment"}:
+            numbers[key["id"]] = {"kinds": sorted(kinds), "note": "not payments: no structured field to close the set"}
+            continue
         extra = [
             r["id"]
             for r in data.corpus
@@ -134,7 +183,7 @@ def blocklist(data: Data) -> Result:
         text = data.norm_of(record)
         for key_id, form in forms:
             if has_form(text, form):
-                if weak(form):
+                if not distinctive(form):
                     weak_hits += 1
                 else:
                     problems.append(f"noise record {record['id']} holds a value of {key_id}")
@@ -143,5 +192,5 @@ def blocklist(data: Data) -> Result:
         not problems,
         f"{len(problems)} noise records hold a key value",
         problems[:40],
-        {"weak forms in noise (bare small numbers, reported)": weak_hits},
+        {"non-distinctive forms in noise (fewer than 3 digits, reported)": weak_hits},
     )

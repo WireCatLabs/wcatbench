@@ -34,12 +34,20 @@ def check(data: Data) -> Result:
     thread_size = Counter(r["thread"] for r in data.corpus)
     groups: dict[str, list[dict]] = defaultdict(list)
     for record in data.corpus:
-        groups[record["kind"]].append(record)
+        groups[f"mail.{data.bucket(record)}" if record["kind"] == "mail" else record["kind"]].append(record)
     for kind, records in sorted(groups.items()):
         planted = [r for r in records if data.planted(r)]
-        noise = [r for r in records if not data.planted(r)]
-        share = len(planted) / len(records)
-        row = {"planted": len(planted), "share": round(share, 3)}
+        # Same kind and topic (design 4.7): for chats and mail, noise from the same chats and mail type as the
+        # planted records, not the family chat against a work decision.
+        places = {(data.bucket(r), r.get("source") if kind == "message" else "") for r in planted}
+        noise = [
+            r
+            for r in records
+            if not data.planted(r) and (data.bucket(r), r.get("source") if kind == "message" else "") in places
+        ]
+        same_kind = [r for r in data.corpus if r["kind"] == records[0]["kind"]]
+        share = sum(data.planted(r) for r in same_kind) / len(same_kind)
+        row = {"planted": len(planted), "noise_reference": len(noise), "share": round(share, 3)}
         if share > 0.20:
             problems.append(f"{kind}: evidence plus traps {share:.0%} of the kind, above 20 %")
         if planted and noise:

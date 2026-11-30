@@ -94,6 +94,19 @@ class Data:
             self._norm[record["id"]] = norm(record["text"])
         return self._norm[record["id"]]
 
+    def planned_text(self, record: dict[str, Any]) -> str:
+        """The plan's own wording for a planted record (empty for noise): what the plan meant it to say."""
+        plant = self.roles[record["id"]].get("plant") or ""
+        if not plant:
+            return ""
+        key_id, _, tail = plant.rpartition("-")
+        key = next((k for k in self.keys if k["id"] == key_id), None)
+        if key is None:
+            return ""
+        specs = key["evidence_specs"] if tail.startswith("e") else key["trap_specs"]
+        index = int(tail[1:]) - 1
+        return str(specs[index].get("states", "")) if 0 <= index < len(specs) else ""
+
     def bucket(self, record: dict[str, Any]) -> str:
         return str(self.roles[record["id"]]["sub"])
 
@@ -112,7 +125,13 @@ class Data:
             shorts = [p.get("short", "") for p in people.values()]
             short = person.get("short", "")
             terms += [person["name"], person["name"].split()[-1], short if shorts.count(short) == 1 else ""]
-        return [lemmas(t) for t in terms if t and lemmas(t)]
+        mine = [lemmas(t) for t in terms if t and lemmas(t)]
+        # An alias that is part of another project's name («логист» inside «Логист-Плюс») names neither: drop it, so a
+        # look-alike's record does not count as this project's.
+        others = [
+            lemmas(n) for p in self.world["projects"] if p["key"] != key for n in [p["name"], *p.get("aliases", [])]
+        ]
+        return [t for t in mine if not any(t < o or t == o for o in others)] or mine
 
     def mentions(self, record: dict[str, Any], key: str) -> bool:
         have = self.lemmas_of(record)

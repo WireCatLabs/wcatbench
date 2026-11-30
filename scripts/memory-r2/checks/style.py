@@ -16,10 +16,18 @@ from checks.common import Data, Result, body
 
 def giveaway(data: Data) -> Result:
     texts, labels, groups = [], [], []
+    places = {
+        (r["kind"], data.bucket(r), r.get("source") if r["kind"] == "message" else "")
+        for r in data.corpus
+        if data.planted(r)
+    }
     for record in data.corpus:
+        place = (record["kind"], data.bucket(record), record.get("source") if record["kind"] == "message" else "")
+        if place not in places:
+            continue
         texts.append(body(record["text"]))
         labels.append(1 if data.planted(record) else 0)
-        groups.append(record["kind"])
+        groups.append(f"mail.{data.bucket(record)}" if record["kind"] == "mail" else record["kind"])
     numbers = {}
     problems = []
     for kind in [*sorted(set(groups)), "all"]:

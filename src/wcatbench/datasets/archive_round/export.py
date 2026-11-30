@@ -111,7 +111,7 @@ def times(start: str, count: int, given: list[str], rng: random.Random) -> list[
     """The writer's times when they are valid and in order, else a plausible spread after `start`."""
     ok = all(re.fullmatch(r"\d{2}:\d{2}", t or "") for t in given) and given == sorted(given) and given[:1] >= [start]
     if ok and len(given) == count:
-        return given
+        return unround(given, rng)
     base = datetime.strptime(start if re.fullmatch(r"\d{2}:\d{2}", start) else "10:00", "%H:%M")
     out = []
     for _ in range(count):
@@ -120,6 +120,64 @@ def times(start: str, count: int, given: list[str], rng: random.Random) -> list[
         if base.hour >= 23:
             base = base.replace(hour=23, minute=min(base.minute, 58))
     return out
+
+
+def unround(clock: list[str], rng: random.Random) -> list[str]:
+    """Writers like round minutes (11:00, 12:30), and planned facts carry them most: a minute on a multiple of 5 moves
+    by up to 4, keeping the order, so no record stands out by its clock."""
+    out: list[str] = []
+    for at in clock:
+        hour, minute = int(at[:2]), int(at[3:])
+        if minute % 5 == 0:
+            minute = min(59, max(0, minute + rng.randint(-4, 4)))
+        value = f"{hour:02d}:{minute:02d}"
+        out.append(max(value, out[-1]) if out else value)
+    return out
+
+
+def inn_like(digits: str) -> bool:
+    d = [int(c) for c in digits]
+
+    def control(weights: list[int], part: list[int]) -> int:
+        return sum(w * x for w, x in zip(weights, part, strict=False)) % 11 % 10
+
+    if len(d) == 10:
+        return control([2, 4, 10, 3, 5, 9, 4, 6, 8], d) == d[9]
+    if len(d) == 12:
+        return (
+            control([7, 2, 4, 10, 3, 5, 9, 4, 6, 8], d) == d[10]
+            and control([3, 7, 2, 4, 10, 3, 5, 9, 4, 6, 8], d) == d[11]
+        )
+    return False
+
+
+def luhn_like(digits: str) -> bool:
+    total = 0
+    for i, ch in enumerate(reversed(digits)):
+        n = int(ch) * (2 if i % 2 else 1)
+        total += n - 9 if n > 9 else n
+    return total % 10 == 0
+
+
+def clean(text: str, world_: World) -> str:
+    """What a writer may slip in: a plan key in place of a name, or a tax or card number that passes its checksum and
+    so could be a real one. Keys become names; such a number gets its last digit changed, which breaks the checksum."""
+
+    def key_to_name(match: re.Match[str]) -> str:
+        key = match.group(0)
+        return world_.name(key) if key in world_.people or key in world_.auto else key
+
+    text = re.sub(r"\b[a-z]+(?:_[a-z]+)+\b", key_to_name, text)
+
+    def break_checksum(match: re.Match[str]) -> str:
+        raw = match.group(0)
+        digits = re.sub(r"\D", "", raw)
+        if (len(digits) in (10, 12) and inn_like(digits)) or (13 <= len(digits) <= 19 and luhn_like(digits)):
+            last = raw.rstrip()[-1]
+            return raw[: raw.rstrip().rfind(last)] + str((int(last) + 1) % 10) + raw[len(raw.rstrip()) :]
+        return raw
+
+    return re.sub(r"(?<![\d-])\d(?:[ -]?\d){9,18}(?![\d-])", break_checksum, text)
 
 
 def money(amount: float) -> str:
@@ -324,7 +382,7 @@ def build(world_dir: Path, size_dir: Path, size: str, seed: int) -> dict[str, An
             missing.append(spec["id"])
             continue
         for row in render(world_, spec, records, rng):
-            rows.append(row | {"spec": spec["id"]})
+            rows.append(row | {"spec": spec["id"], "text": clean(row["text"], world_)})
     rows, short = trim(rows, spec_of, size, rng)
     rng.shuffle(rows)
     ids = rng.sample(range(16**10), len(rows))
