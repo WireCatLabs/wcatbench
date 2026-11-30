@@ -162,6 +162,7 @@ def stub_reply(batch: dict[str, Any]) -> dict[str, Any]:
                     "direction": "outgoing",
                     "duration_sec": 40,
                     "turns": [{"speaker": "owner", "text": text}],
+                    "note": text,
                     "status": "done",
                     "assignee": "p1",
                     "comments": [],

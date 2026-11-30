@@ -203,6 +203,7 @@ def render(
             f"{day} {at} · звонок, {direction}: {world_.name(others[0])}, {world_.phone.get(others[0], '')}, "
             f"{seconds // 60} мин {seconds % 60:02d} с"
         )
+        text += f"\nПометка: {record['note']}" if record.get("note") else ""
         title = "звонок"
     elif kind in ("transcript", "video"):
         lines = [
