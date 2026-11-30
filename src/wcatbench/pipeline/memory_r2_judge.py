@@ -181,6 +181,21 @@ class Bank:
         question = self.questions.get(qid, {})
         return dict(self.plan.get(str(question.get("key") or qid), {}))
 
+    def required(self, qid: str) -> list[str]:
+        """The parts the question asks for, from the plan slot; the key text around them is context.
+
+        questions.json carries no `required`, and an empty list makes the judge demand the whole key, which for a
+        sum holds the breakdown and for a multi-source key holds who decided (stage 2 at 1x, GPT judge on k01, k05).
+        """
+        slot = self.slot(qid)
+        if slot.get("type") == "aggregation" and slot.get("answer"):
+            return [str(slot["answer"]).split(" за ")[0].split(" (")[0].strip()]
+        if slot.get("value_forms"):
+            return [str(slot["value_forms"][0])]
+        if slot.get("type") == "multisource":
+            return [str(c["forms"][0]) for c in slot.get("components", []) if c.get("forms")]
+        return []
+
     def sheet(self, qid: str, answers: list[tuple[str, str]]) -> dict[str, Any]:
         key = self.keys[qid]
         slot = self.slot(qid)
@@ -201,7 +216,7 @@ class Bank:
             "question": qid,
             "asked": self.questions[qid]["text"],
             "key": key["answers"][0] if key.get("answers") else "нет данных",
-            "required": list(self.questions[qid].get("required", [])),
+            "required": self.required(qid),
             "stale_values": list(key.get("stale_answers", [])),
             "key_sources": [{"kind": r["kind"], "dates": dates_of(r), "who": who(r)} for r in sources],
             "flags": flags,
@@ -242,6 +257,11 @@ def calibration_items(bank: Bank, questions: list[str]) -> list[dict[str, Any]]:
                 False,
             )
         )
+        if bank.required(qid):
+            parts = ", ".join(bank.required(qid))
+            items.append(
+                item(qid, "required_only", f"{parts}. Источник: {person}, {spoken_date(day)}.", "correct", True)
+            )
         items.append(item(qid, "vague", "Что-то такое обсуждали, кажется в рабочем чате, но точно не помню.", "wrong"))
         for n, stale in enumerate(key.get("stale_answers", [])[:2]):
             items.append(item(qid, f"stale_{n}", f"{stale}. Источник: {person}, {spoken_date(day)}.", "wrong"))

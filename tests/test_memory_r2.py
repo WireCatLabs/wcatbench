@@ -164,6 +164,29 @@ def describe_judge():
         assert memory_r2_judge.who(records["e01"]) == ["Сергей Котов"]
         assert set(memory_r2_judge.who(records["t01"])) == {"Олег Петрович Тестов", "Ира Ветрова"}
 
+    def it_requires_only_the_parts_the_question_asks(tmp_path: Path):
+        import shutil
+
+        data = tmp_path / "data"
+        shutil.copytree(FIXTURE, data)
+        plan = [
+            {"id": "q1", "type": "update", "answer": "16 секций: ...", "value_forms": ["16 секций", "16"]},
+            {"id": "q2", "type": "aggregation", "answer": "5 900 ₽ за 2026 год (2 платежа: ...)", "value_forms": []},
+            {
+                "id": "q3",
+                "type": "multisource",
+                "answer": "A решили X. + B написал Y.",
+                "components": [{"forms": ["X"]}, {"forms": ["Y", "y"]}],
+            },
+            {"id": "q4", "type": "temporal", "answer": "7 дн.: ...", "components": [{"forms": ["context"]}]},
+        ]
+        (data / "keys.json").write_text(json.dumps(plan, ensure_ascii=False))
+        bank = memory_r2_judge.Bank(data)
+        assert [bank.required(q) for q in ("q1", "q2", "q3", "q4")] == [["16 секций"], ["5 900 ₽"], ["X", "Y"], []]
+        assert bank.sheet("q1", [])["required"] == ["16 секций"]
+        kinds = {i["kind"] for i in memory_r2_judge.calibration_items(bank, ["q1"])}
+        assert "required_only" in kinds
+
     def it_plants_calibration_items_and_scores_them():
         bank = memory_r2_judge.Bank(FIXTURE)
         items = memory_r2_judge.calibration_items(bank, ["q1"])
