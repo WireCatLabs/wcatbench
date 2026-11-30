@@ -15,3 +15,6 @@ Things to remove later, one per line: the path, why, the date. Removals happen i
 - /var/tmp/wcat-dapi/wcatbench-home/runs/e1-prefix: symlinks to the pre-fix memo and OpenViking evidence, for their summary rows. 2026-11-27
 - /var/tmp/wcat-dapi/superseded-e2-ov-loop: experiment 2 OpenViking chains that failed on the SDK event-loop bug, kept as evidence. 2026-11-27
 - /var/tmp/wcat-dapi/hermes-stray-e2-kill: Hermes home files left by a session I stopped mid-run (contains no sign-in). 2026-11-27
+- /home/leemour/.cache/wcat-bench2/stores/fixture: wcat store and HOME templates built from the tiny test fixture for the round 2 canary (279 MB, mostly the embedding model). 2026-11-30
+- /home/leemour/.cache/wcat-bench2/runs/fixture: round 2 canary, skill-probe and judge calibration runs on the tiny fixture. 2026-11-30
+- /var/tmp/wcatjudge: empty working folders the round 2 judges run in, one per judge call. 2026-11-30
