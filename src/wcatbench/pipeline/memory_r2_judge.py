@@ -175,6 +175,7 @@ EXTRA_REQUIRED: dict[str, list[str]] = {
 
 
 NAME = r"[А-ЯЁ][а-яё]+(?: [А-ЯЁ][а-яё]+)?"
+SIGN_OFF = re.compile(rf"\n({NAME}), [а-яё][^\n]{{0,40}}$")
 WRITER = re.compile(rf"(?:правки вносит|правки вносила?) ({NAME})|({NAME}) (?:записал|записала|внёс|внесла)\b")
 
 
@@ -186,6 +187,9 @@ def writers(text: str) -> list[str]:
         name = match.group(1) or match.group(2)
         full = re.search(rf"\b{re.escape(name)} [А-ЯЁ][а-яё]+", text) if " " not in name else None
         found.append(full.group(0) if full else name)
+    sign_off = SIGN_OFF.search(text.rstrip())
+    if sign_off:
+        found.append(sign_off.group(1))
     return list(dict.fromkeys(found))
 
 

@@ -213,6 +213,7 @@ def describe_judge():
         text = "2026-02-08 · документ «План» · Игорь Рябов\n\nУчастники: Василий Киселёв\nправки вносит Василий"
         assert memory_r2_judge.writers(text) == ["Василий Киселёв"]
         assert memory_r2_judge.writers("Решили. Ольга Титова записала итог.") == ["Ольга Титова"]
+        assert memory_r2_judge.writers("План работ.\n\nАлександр Пчёлкин, электрик") == ["Александр Пчёлкин"]
 
     def it_flags_a_left_out_message_and_applies_the_key_fix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         import shutil
