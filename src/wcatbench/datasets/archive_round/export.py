@@ -208,6 +208,92 @@ def message_row(
     }
 
 
+SENTENCE = re.compile(r"(?<=[.!?…)])\s+(?=\S)|\n+")
+CLAUSE = re.compile(r",\s+|\s+[—–-]\s+|;\s+")
+WORD = re.compile(r"[а-яёa-z0-9]+")
+
+
+def manner(name: str) -> tuple[float, int]:
+    """A person's way of sending a thought, fixed by the name: about a third send it as a burst of short messages, a
+    quarter write long and whole, the rest split now and then. Returns the chance to split a message longer than the
+    person's limit, and that limit. It never looks at what a message is about."""
+    draw = random.Random(f"manner:{name}")  # noqa: S311  # nosec B311
+    u = draw.random()
+    if u < 0.35:
+        return 0.85, draw.randint(35, 70)
+    if u < 0.6:
+        return 0.05, 220
+    return 0.35, draw.randint(70, 140)
+
+
+def pieces(text: str, rng: random.Random) -> list[str]:
+    parts = [p.strip() for p in SENTENCE.split(text) if p.strip()]
+    if len(parts) < 2:
+        parts = [p.strip() for p in CLAUSE.split(text) if p.strip()]
+    if len(parts) < 2:
+        return [text]
+    count = min(len(parts), rng.choice([2, 2, 3, 3, 4, 5, 6]))
+    size = sum(map(len, parts)) / count
+    out: list[str] = []
+    for part in parts:
+        if out and (len(out[-1]) < size * 0.6 or len(out) >= count or len(part) < 8):
+            out[-1] = f"{out[-1]} {part}"
+        else:
+            out.append(part)
+    return [p.rstrip(".") if rng.random() < 0.5 else p for p in out]
+
+
+def stems(text: str) -> set[str]:
+    return {w[:5] for w in WORD.findall(text.lower()) if len(w) > 2}
+
+
+def holder(fragments: list[str], event: dict[str, Any]) -> int:
+    """The fragment that says the event: the one with its value, else the most words of its wording."""
+    forms = [f for f in event.get("forms") or [] if f]
+    for n, text in enumerate(fragments):
+        if forms and holds_number(text, forms):
+            return n
+    want = stems(" ".join([*forms, str(event.get("value") or ""), str(event.get("subject") or "")]))
+    scores = [len(want & stems(text)) for text in fragments]
+    return scores.index(max(scores))
+
+
+def bursts(
+    world_: World,
+    spec: dict[str, Any],
+    rows: list[dict[str, Any]],
+    ledger: dict[str, dict[str, Any]],
+    rng: random.Random,
+) -> list[dict[str, Any]]:
+    """Messages over the author's limit split into a burst of short messages at sentence or clause ends, by the
+    author's manner alone (the owner's chats: 43 % of 1-1 messages sit in runs of two or more). An event stays on
+    the fragment that says it; the other fragments carry none."""
+    chat = world_.chats[spec["where"]]
+    if chat["type"] == "channel":
+        return rows
+    out = []
+    for row in rows:
+        chance, limit = manner(row["author"])
+        raw = row["raw"]
+        quote = ""
+        if raw.startswith("↪ в ответ"):
+            quote, _, raw = raw.partition("\n")
+            quote += "\n"
+        if row["author"].startswith("Бот") or len(raw) <= limit or rng.random() >= chance:
+            out.append(row)
+            continue
+        fragments = pieces(raw, rng)
+        if len(fragments) < 2:
+            out.append(row)
+            continue
+        owner = {e: holder(fragments, ledger.get(e) or {}) for e in row["events"]}
+        at = row["timestamp"][11:16]
+        for n, text in enumerate(fragments):
+            events = [e for e, k in owner.items() if k == n]
+            out.append(message_row(world_, spec, chat, row["author"], at, (quote if n == 0 else "") + text, events))
+    return out
+
+
 def render(
     world_: World, spec: dict[str, Any], records: list[dict[str, Any]], rng: random.Random
 ) -> list[dict[str, Any]]:
@@ -521,6 +607,8 @@ def build(world_dir: Path, size_dir: Path, size: str, seed: int, partial: bool =
     ledger_path = size_dir / "ledger.json"
     ledger = {e["id"]: e for e in json.loads(ledger_path.read_text())} if ledger_path.exists() else {}
     for spec_id, spec_rows in rendered.items():
+        if spec_of[spec_id]["kind"] == "message":
+            rendered[spec_id] = spec_rows = bursts(world_, spec_of[spec_id], spec_rows, ledger, rng)
         tag_values(spec_rows, spec_of[spec_id], ledger)
     pool = [r for rows in rendered.values() for r in rows if r["kind"] == "message" and 20 <= len(r["raw"]) <= 600]
     rows: list[dict[str, Any]] = []

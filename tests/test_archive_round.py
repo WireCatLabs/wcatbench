@@ -356,6 +356,20 @@ def describe_archive_round() -> None:
         assert any(r["raw"].startswith("[фото] текст") for r in out)
         assert any("https://" in r["raw"] for r in out)
 
+    def it_splits_long_messages_into_bursts_and_keeps_the_event_on_its_fragment() -> None:
+        plan = specs.extend(small_plan())
+        world_ = export.World(plan, 3)
+        spec = {"id": "t1", "date": "2026-05-01", "where": "dev", "people": ["owner", "p1"]}
+        chat = world_.chats["dev"]
+        text = "Привет всем, как дела у команды. Созвон переносим на четверг. Оплата за сервер 4 500 ₽ уже ушла."
+        rows = [export.message_row(world_, spec, chat, f"Автор {n}", "10:00", text, ["e1"]) for n in range(30)]
+        ledger = {"e1": {"forms": ["4 500 ₽"], "value": "4 500 ₽", "subject": "оплата за сервер"}}
+        out = export.bursts(world_, spec, rows, ledger, random.Random(2))  # noqa: S311
+        assert len(out) > len(rows)
+        tagged = [r for r in out if r["events"]]
+        assert len(tagged) == len(rows)
+        assert all("4 500" in r["raw"] for r in tagged)
+
     def it_validates_a_plan_and_names_its_gaps() -> None:
         problems = world.validate(small_plan(), [], small_keys())
         assert any("projects" in p for p in problems)

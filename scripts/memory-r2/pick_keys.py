@@ -99,7 +99,9 @@ class Picker:
         forms = self.forms(event)
         if any(ch.isdigit() for f in forms for ch in f):
             return any(has_form(text, f) for f in forms)
-        want = lemmas(" ".join(forms)) - STOP
+        # Every lemma, stop words too: the answers check reads values the same way, so a key it would fail is
+        # never picked (pilot r2, k34: «на» was missing).
+        want = lemmas(" ".join(forms))
         return bool(want) and want <= self.data.lemmas_of(self.by_id[rid])
 
     def verified(self, event_id: str) -> bool:
