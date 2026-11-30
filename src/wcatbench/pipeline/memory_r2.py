@@ -344,7 +344,11 @@ class R2Round:
         trial = self.trial(row, qid)
         done_file = trial / "result.json"
         if done_file.exists():
-            return dict(json.loads(done_file.read_text()))
+            cached = dict(json.loads(done_file.read_text()))
+            saved = trial / "system-prompt.txt"
+            if cached.get("inputs") and saved.exists():
+                cached["inputs"]["system_prompt_sha256"] = prompts_digest(saved.read_text().split("\n\n=====\n\n"))
+            return cached
         if trial.exists():
             shutil.move(str(trial), str(trial.with_name(f"{trial.name}.aborted-{int(time.time())}")))
         trial.mkdir(parents=True)
@@ -424,18 +428,13 @@ class R2Round:
         def named(path: Path | str) -> str:
             return str(path).replace(str(trial), "<trial>").replace(str(self.stores), "<stores>")
 
-        # The skill index is the one allowed difference; digits go too, since the prompt names the date and time.
-        system = [
-            re.sub(r"\d", "0", re.sub(r"<available_skills>.*?</available_skills>", "<skills>", text, flags=re.S))
-            for text in prompts
-        ]
         return {
             "prompt_without_tool": prompt.replace(TOOL_SENTENCE[row.kind], "<tool>"),
             "env": dict(tools.env),
             "writable": [(named(a), b) for a, b in tools.writable],
             "read_only_at": [(named(a), b) for a, b in tools.read_only_at],
             "overlays": [(named(a), b) for a, b in tools.overlays],
-            "system_prompt_sha256": hashlib.sha256("\n=====\n".join(system).encode()).hexdigest(),
+            "system_prompt_sha256": prompts_digest(prompts),
             "hermes_config_sha256": hashlib.sha256(HERMES_CONFIG.encode()).hexdigest(),
         }
 
@@ -451,6 +450,7 @@ class R2Round:
         status = self.run / "status.csv"
         logger.info("status file: {}", status)
         new = not status.exists()
+        logged = {line.split(",", 1)[0] for line in status.read_text().splitlines()} if status.exists() else set()
         results = []
         units = [(ROWS[r], q) for q in questions for r in rows]
         started = time.monotonic()
@@ -473,7 +473,8 @@ class R2Round:
                     f"{result['outcome']} memory={calls['counted']} orientation={calls['orientation']} "
                     f"{result['seconds']}s leaks={result['leaks']}"
                 )
-                writer.writerow([f"{self.size}/{row.name}/{qid}", "done", detail, result["finished"]])
+                if f"{self.size}/{row.name}/{qid}" not in logged:
+                    writer.writerow([f"{self.size}/{row.name}/{qid}", "done", detail, result["finished"]])
                 handle.flush()
                 logger.info(
                     "{}/{} {}/{} {} ({:.0f}s in)", index, len(units), row.name, qid, detail, time.monotonic() - started
@@ -488,6 +489,16 @@ def quota_refused(trial: Path) -> bool:
         return False
     text = "".join((trial / n).read_text() for n in ("stdout.txt", "stderr.txt") if (trial / n).exists())
     return bool(QUOTA.search(text)) or "HTTP 429" in text or CLAUDE_LIMIT in text
+
+
+def prompts_digest(prompts: list[str]) -> str:
+    """The system prompts without the skill index (the one allowed difference) and digits (date and time). Hermes
+    lists them by hash, which the skill index changes, so they are sorted first."""
+    parts = sorted(
+        re.sub(r"\d", "0", re.sub(r"<available_skills>.*?</available_skills>", "<skills>", text, flags=re.S))
+        for text in prompts
+    )
+    return hashlib.sha256("\n=====\n".join(parts).encode()).hexdigest()
 
 
 def shim_state_ok(out: Path) -> bool:
