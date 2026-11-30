@@ -80,9 +80,10 @@ NUMBER_TYPES = {
 # Events of each relation the assignment aims at, before standalone facts fill the rest.
 # About 8x the bank's quota per type, so the picker's rejection rules still leave a random choice (review RISK-5).
 WANT = {"update": 48, "cancel": 24, "lookalike": 32, "oneside": 40, "nearname": 24, "link": 40, "sequel": 32}
-# Payment series of three debits to one counterparty in one year, plus one in another year (aggregation). 60
-# payments at 1x hold at most 12 series with their outside payment, so aggregation keeps a 4x margin, not 5x.
-SERIES = 12
+# Payment runs per counterparty, the same draw for every payment (DESIGN 14, round 4).
+RUN_SIZES = [4, 4, 4, 3, 2, 1, 1]
+ORG_SHARE = 0.3
+DEBIT_SHARE = 0.85
 # A change, cancellation, sequel or linked step follows its first event within this many days (review BUG-3).
 FOLLOW = (6, 90)
 SECOND_PLACE = 0.2  # a standalone event also said in a second thread later
@@ -254,64 +255,50 @@ class Assign:
             made[rel] += 1
 
     def payments(self) -> None:
-        """Every payment record is a ledger event; its counterparty, amount and direction are script fields. A series
-        pays one counterparty several times inside one year, and nobody else pays that counterparty."""
+        """Every payment record is a ledger event; its counterparty, amount and direction are script fields. Every
+        counterparty gets a run of one to four payments by the same draw, and a run of four or three puts three in one
+        year (a fourth in another). A run whose three in-year payments are debits is an aggregation series. Before
+        this, only series counterparties recurred and only series were all debits, so they stood out (pilot 3)."""
         pays = [s for s in self.specs if s["kind"] == "payment" and self.free[s["id"]] > 0]
         self.rng.shuffle(pays)
         persons = [k for k, p in self.people.items() if k != "owner"]
         self.rng.shuffle(persons)
-        series_people = persons[:SERIES]
-        used = set(series_people)
+        orgs = sorted({p.get("org") or "" for p in self.people.values()} - {"", "семья", "друзья", "дом"})
+        self.rng.shuffle(orgs)
         by_year: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for item in pays:
             by_year[item["date"][:4]].append(item)
-        for n, person in enumerate(series_people):
-            years = [y for y, items in by_year.items() if len(items) >= 3]
-            if not years:
+        run = 0
+        while any(by_year.values()):
+            run += 1
+            size = self.rng.choice(RUN_SIZES)
+            if orgs and (self.rng.random() < ORG_SHARE or not persons):
+                who = orgs.pop()
+            elif persons:
+                who = persons.pop()
+            else:
                 break
-            year = self.rng.choice(years)
-            take = by_year[year][:3]
+            in_year = min(size, 3)
+            years = [y for y, items in by_year.items() if len(items) >= in_year] or [
+                y for y, items in by_year.items() if items
+            ]
+            year = self.rng.choice(sorted(years))
+            take = by_year[year][:in_year]
             by_year[year] = by_year[year][len(take) :]
-            # One more payment to the same person in another year: the near value a careless sum would add.
-            other_years = [y for y, items in by_year.items() if y != year and items]
-            if other_years:
-                extra = by_year[self.rng.choice(other_years)].pop()
-                extra["people"] = ["owner", person]
-                self.add(
-                    extra,
-                    "payment",
-                    series=f"s{n + 1}",
-                    outside=True,
-                    counterparty=person,
-                    person="owner",
-                    number=None,
-                    direction="debit",
-                )
-            for item in take:
-                item["people"] = ["owner", person]
-                self.add(
-                    item,
-                    "payment",
-                    series=f"s{n + 1}",
-                    counterparty=person,
-                    person="owner",
-                    number=None,
-                    direction="debit",
-                )
-        others = [p for p in persons if p not in used]
-        orgs = sorted({p.get("org") or "" for p in self.people.values()} - {"", "семья", "друзья", "дом"})
-        for items in by_year.values():
-            for item in items:
-                if self.rng.random() < 0.4 and orgs:
-                    who = self.rng.choice(orgs)
-                elif others:
-                    who = others.pop()
-                else:
-                    who = self.rng.choice(orgs)
+            others = sorted(y for y, items in by_year.items() if y != year and items)
+            extra = [by_year[self.rng.choice(others)].pop()] if size == 4 and others else []
+            directions = ["debit" if self.rng.random() < DEBIT_SHARE else "credit" for _ in take]
+            series = len(take) == 3 and who in self.people and set(directions) == {"debit"}
+            for item, direction, outside in [
+                *zip(take, directions, [False] * 3, strict=False),
+                *[(x, "debit" if self.rng.random() < DEBIT_SHARE else "credit", True) for x in extra],
+            ]:
                 if who in self.people:
                     item["people"] = ["owner", who]
-                direction = "debit" if self.rng.random() < 0.8 else "credit"
-                self.add(item, "payment", counterparty=who, person="owner", number=None, direction=direction)
+                fields: dict[str, Any] = {"run": f"r{run}", "counterparty": who, "direction": direction}
+                if series:
+                    fields |= {"series": f"r{run}", "outside": outside} if outside else {"series": f"r{run}"}
+                self.add(item, "payment", person="owner", number=None, **fields)
 
     def rest(self) -> None:
         for item in self.specs:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -265,3 +266,32 @@ class Data:
             return True
         have = self.lemmas_of(record)
         return any(term <= have for term in self.entity_terms(key))
+
+
+BURST_GAP = timedelta(minutes=10)
+
+
+def bursts(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Records of one author in one thread, each within 10 minutes of the previous one, joined into one record. A fact
+    said over a burst («перевёл» / «18к за корт» / «за двоих») counts as held by the burst (DESIGN 14, round 4)."""
+    groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for record in sorted(records, key=lambda r: r["timestamp"]):
+        groups.setdefault((record.get("thread", ""), record.get("author", "")), []).append(record)
+    out = []
+    for items in groups.values():
+        run = [items[0]]
+        for record in [*items[1:], None]:
+            gap = (
+                datetime.fromisoformat(record["timestamp"]) - datetime.fromisoformat(run[-1]["timestamp"])
+                if record
+                else BURST_GAP * 2
+            )
+            if record and gap <= BURST_GAP:
+                run.append(record)
+                continue
+            if len(run) > 1:
+                ids = "+".join(r["id"] for r in run)
+                out.append({"id": f"burst:{ids}", "kind": run[0]["kind"], "text": "\n".join(r["text"] for r in run)})
+            if record:
+                run = [record]
+    return out

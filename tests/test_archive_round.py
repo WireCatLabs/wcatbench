@@ -253,7 +253,8 @@ def built(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(specs, "MESSENGER", {"tg_group": 40, "tg_channel": 8, "tg_dialog": 6, "whatsapp": 4, "max": 2})
     monkeypatch.setattr(export, "MESSENGER", specs.MESSENGER)
     monkeypatch.setattr(specs, "PROFILE", tmp_path / "no-profile.json")
-    monkeypatch.setattr(ledger, "SERIES", 1)
+    monkeypatch.setattr(ledger, "RUN_SIZES", [3])
+    monkeypatch.setattr(ledger, "DEBIT_SHARE", 1.0)
 
     monkeypatch.setattr(llm, "claude", fake_claude)
     plan_dir, size_dir = tmp_path / "world", tmp_path / "tiny"

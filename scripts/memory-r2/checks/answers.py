@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from checks.common import Data, Result, has_form, lemmas, norm
+from checks.common import Data, Result, bursts, has_form, lemmas, norm
 
 TRAP_NEEDED = {
     "update": "stale",
@@ -104,13 +104,14 @@ def answers(data: Data) -> Result:
             problems.append(f"{key['id']}: evidence missing for {', '.join(key['missing_evidence'])}")
         allowed = set(evidence) | {t for t in key["traps"] if t}
         forms = [f for f in key.get("value_forms") or [] if f]
-        if forms and evidence and not any(holds(data, by_id[e], forms) for e in evidence):
+        said = [by_id[e] for e in evidence] + bursts([by_id[e] for e in evidence])
+        if forms and evidence and not any(holds(data, r, forms) for r in said):
             problems.append(f"{key['id']}: no evidence record holds a value form")
         stale_traps = {t for t, kind in zip(key["traps"], key["trap_kinds"], strict=False) if t and kind == "stale"}
         stale = [f for f in key.get("stale_forms") or [] if f]
         components = [c["forms"] for c in key.get("components") or [] if c.get("forms")]
         for part in components:
-            if not any(holds(data, by_id[e], part) for e in evidence):
+            if not any(holds(data, r, part) for r in said):
                 problems.append(f"{key['id']}: no evidence record holds the component {part[0]!r}")
         count = 0
         for record in data.corpus:

@@ -30,7 +30,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from checks.common import Data, has_form, lemmas
+from checks.common import Data, bursts, has_form, lemmas
 
 from wcatbench.core import dataset_files
 from wcatbench.core.types import AnswerKey, DatasetManifest, Privacy
@@ -95,18 +95,22 @@ class Picker:
         return [f for f in event.get("forms") or [] if f]
 
     def holds(self, rid: str, event: dict[str, Any]) -> bool:
-        text = self.data.norm_of(self.by_id[rid])
+        return self.holds_record(self.by_id[rid], event)
+
+    def holds_record(self, record: dict[str, Any], event: dict[str, Any]) -> bool:
+        text = self.data.norm_of(record)
         forms = self.forms(event)
         if any(ch.isdigit() for f in forms for ch in f):
             return any(has_form(text, f) for f in forms)
         # Every lemma, stop words too: the answers check reads values the same way, so a key it would fail is
         # never picked (pilot r2, k34: «на» was missing).
         want = lemmas(" ".join(forms))
-        return bool(want) and want <= self.data.lemmas_of(self.by_id[rid])
+        return bool(want) and want <= self.data.lemmas_of(record)
 
     def verified(self, event_id: str) -> bool:
         event = self.ledger.get(event_id)
-        return bool(event) and any(self.holds(rid, event) for rid in self.records.get(event_id, []))
+        said = [self.by_id[rid] for rid in self.records.get(event_id, [])]
+        return bool(event) and any(self.holds_record(r, event) for r in said + bursts(said))
 
     def mentions(self, rid: str, entity: str | None) -> bool:
         if not entity:

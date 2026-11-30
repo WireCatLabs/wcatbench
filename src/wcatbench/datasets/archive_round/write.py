@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import itertools
 import json
 import random
 import threading
@@ -48,8 +49,8 @@ STYLE = """Ты пишешь архив вымышленного человек�
   это развёрнутое объяснение, план, жалоба, разбор ситуации или просьба с подробностями. Коротких реакций («ок», «+»,
   «спс», «ахах») примерно каждое пятое сообщение. Длинные сообщения бывают и без всяких событий: тот, кто пишет
   длинно, пишет длинно о чём угодно (рассуждение, впечатления, жалоба, история, разбор чужого вопроса), а событие
-  часто проскакивает в короткой реплике. Большая часть сообщений без событий — не реакции, а обычные фразы на 60–200
-  знаков: вопрос, мнение, новость, уточнение, шутка с подробностями.
+  часто проскакивает в короткой реплике. Для чатов в спецификации дан список длин сообщений этого дня: пиши
+  сообщения примерно этих длин, в любом порядке, с событиями или без.
 - У каждого участника своя манера, она указана у него в списке участников; держись её. Опечатки бывают, но не в
   каждом сообщении. Тот, кто дробит мысль, шлёт 2–5 коротких сообщений подряд и поправляет себя следующим
   («*завтра»); тот, кто пишет длинно, пишет реже, но законченно. Примерно каждое пятое сообщение — всё строчными.
@@ -82,9 +83,9 @@ STYLE = """Ты пишешь архив вымышленного человек�
 - Значение события (сумма, дата, время, число, имя, название) пиши ровно как в задании хотя бы в одной записи.
 - В поле events каждой записи перечисли id событий, которые в ней звучат или обсуждаются (пусто, если ни одно).
   Не повторяй значение события в записях, где этого события нет.
-- Записи о событиях по длине и виду такие же, как остальные: обычная жизнь, а не объявления. У события в чате указана
-  длина: держись её. Короткое событие — одна реплика без подробностей («перенёс на чт 18:00»); событие можно
-  разбить на два-три коротких сообщения подряд, тогда отметь событие в каждом из них.
+- В чате событие говорят коротко, как живые люди: 50–130 знаков, без пояснений («штраф по ндфл 1200, заплатил»).
+  Кто, зачем и реакция — в соседних сообщениях того же автора или в ответах других. Часто событие идёт в двух-трёх
+  сообщениях подряд («перевёл» / «18к за корт» / «за двоих»): отметь событие в каждом сообщении, где есть его часть.
 
 Ещё:
 - Не пиши телефоны, адреса почты, ссылки, номера карт и паспортов: их подставит скрипт. Не упоминай реальных
@@ -254,21 +255,24 @@ def has_bot(chat: dict[str, Any]) -> bool:
 PROFILE_LENGTHS: dict[str, dict[str, float]] = {}
 
 
-def event_length(spec: dict[str, Any], event_id: str) -> str:
-    """A length for one chat event, drawn from the owner's message lengths for that chat type and seeded by the event:
-    events must be as short or as long as the messages around them (pilot: event messages ran twice as long)."""
+def lengths(spec: dict[str, Any]) -> list[int]:
+    """Target lengths for a chat day, drawn from the owner's quartiles for that chat type and seeded by the spec, the
+    same for every message whether it carries an event or not (pilot 3: chatter ran shorter than the profile)."""
     row = PROFILE_ROW.get(spec["sub"], "")
     if row not in PROFILE_LENGTHS:
         PROFILE_LENGTHS[row] = dict(chat_style(load_profile(), row).get("length") or {})
     cuts = PROFILE_LENGTHS[row]
     if not cuts:
-        return ""
-    u = random.Random(f"{spec['id']}:{event_id}").random()  # noqa: S311  # nosec B311
-    if u < 0.5:
-        return f", коротко: до {max(40, int(cuts['p50']))} знаков"
-    if u < 0.75:
-        return f", обычно: {max(60, int(cuts['p50']))}–{max(130, int(cuts['p75']))} знаков"
-    return f", подробно: больше {max(130, int(cuts['p75']))} знаков"
+        return []
+    points = [(0.0, 3.0), (0.1, cuts["p10"]), (0.25, cuts["p25"]), (0.5, cuts["p50"])]
+    points += [(0.75, cuts["p75"]), (0.9, cuts["p90"]), (1.0, cuts["p90"] * 1.6)]
+    draw = random.Random(f"lengths:{spec['id']}")  # noqa: S311  # nosec B311
+    out = []
+    for _ in range(spec["n"]):
+        u = draw.random()
+        (u0, v0), (u1, v1) = next((a, b) for a, b in itertools.pairwise(points) if u <= b[0])
+        out.append(max(2, round(v0 + (v1 - v0) * (u - u0) / (u1 - u0))))
+    return out
 
 
 def describe(spec: dict[str, Any], plan: dict[str, Any]) -> str:
@@ -282,7 +286,9 @@ def describe(spec: dict[str, Any], plan: dict[str, Any]) -> str:
         f"date: {spec['date']}, start: {spec['start']}",
         f"n: {spec['n']}",
         f"средняя длина записи: около {spec['length']} знаков" if spec["length"] else "",
-        f"длинных сообщений (больше 350 знаков): {spec.get('long', 0)}" if spec["kind"] == "message" else "",
+        "длины сообщений (знаков): " + ", ".join(map(str, lengths(spec)))
+        if spec["kind"] == "message" and spec["sub"] != "tg_channel"
+        else "",
     ]
     members = list(spec["people"])
     if spec["kind"] == "message":
@@ -314,8 +320,7 @@ def describe(spec: dict[str, Any], plan: dict[str, Any]) -> str:
         project = projects[spec["project"]]
         lines.append(f"проект в фоне: {project['name']} (как называют: {', '.join(project['aliases'])})")
     for event in spec.get("events", []):
-        size = event_length(spec, event["id"]) if spec["kind"] == "message" else ""
-        lines.append(f"событие {event['id']} (автор {event['author']}{size}): {event['text']}")
+        lines.append(f"событие {event['id']} (автор {event['author']}): {event['text']}")
     return "\n".join(line for line in lines if line)
 
 
