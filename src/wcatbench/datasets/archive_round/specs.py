@@ -146,11 +146,13 @@ def season(out: list[dict[str, Any]]) -> None:
         if item["kind"] == "message" and item["sub"] != "tg_channel":
             for plant in item["plants"]:
                 plant["mode"] = MODES[pick(plant["plant"], len(MODES))]
-            if not item["plants"] and pick(f"{item['id']}-decoy", 100) < DECOY_SHARE * 100:
+            # A planted day carries ordinary specifics too, or its noise is the only plain chatter and the fact
+            # stands out against it.
+            if item["plants"] or pick(f"{item['id']}-decoy", 100) < DECOY_SHARE * 100:
                 item["detail"] = DETAILS[pick(f"{item['id']}-detail", len(DETAILS))]
                 item["n"] = max(item["n"], 4)
-        elif item["kind"] == "mail" and item["sub"] == "human" and not item["plants"]:
-            if pick(f"{item['id']}-decoy", 100) < DECOY_SHARE * 100:
+        elif item["kind"] == "mail" and item["sub"] == "human":
+            if item["plants"] or pick(f"{item['id']}-decoy", 100) < DECOY_SHARE * 100:
                 item["detail"] = DETAILS[pick(f"{item['id']}-detail", len(DETAILS))]
         if isinstance(item.get("topic"), str):
             item["topic"] = no_numbers(item["topic"]) if not item["plants"] else item["topic"]

@@ -18,6 +18,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("step", choices=["probe", "plan", "validate", "specs", "rebuild", "write", "export", "sample"])
     parser.add_argument("--data", type=Path, default=DATA)
     parser.add_argument("--size", default="1x")
+    parser.add_argument("--family", default="", help="write: only this batch family, most planted first")
     parser.add_argument("--kinds", default="message,mail", help="rebuild: the record kinds to redraw")
     parser.add_argument("--seed", type=int, default=SEED)
     parser.add_argument("--tool", choices=["claude", "codex"], default="codex")
@@ -59,7 +60,7 @@ def main(argv: list[str] | None = None) -> int:
         specs.rebuild(world_dir, size_dir, args.size, args.seed, set(args.kinds.split(",")))
     elif args.step == "write":
         model = args.claude_model if args.writer == "claude" else args.codex_model
-        return write.run(size_dir, model, args.effort, args.workers, args.limit, ledger, args.writer)
+        return write.run(size_dir, model, args.effort, args.workers, args.limit, ledger, args.writer, args.family)
     elif args.step == "export":
         export.build(world_dir, size_dir, args.size, args.seed)
     elif args.step == "sample":

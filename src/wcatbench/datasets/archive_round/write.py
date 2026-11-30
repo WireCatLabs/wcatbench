@@ -345,7 +345,14 @@ CLAUDE_SYSTEM = "Ты пишешь синтетические тестовые �
 
 
 def run(
-    size_dir: Path, model: str, effort: str, workers: int, limit: int, ledger: llm.Ledger, writer: str = "codex"
+    size_dir: Path,
+    model: str,
+    effort: str,
+    workers: int,
+    limit: int,
+    ledger: llm.Ledger,
+    writer: str = "codex",
+    family_only: str = "",
 ) -> int:
     plan, _story, _keys = world.load(size_dir.parent / "world")
     specs = [json.loads(line) for line in (size_dir / "specs.jsonl").read_text().splitlines()]
@@ -362,7 +369,13 @@ def run(
             csv.writer(handle).writerow(STATUS_FIELDS)
     finished = done_batches(status_path)
     todo = [b for b in all_batches if b["id"] not in finished]
-    if limit:
+    if family_only:
+        # A pilot of one family starts with its most planted batches: they are the ones the giveaway check reads.
+        todo = sorted(
+            (b for b in todo if b["family"] == family_only), key=lambda b: -sum(len(s["plants"]) for s in b["specs"])
+        )
+        todo = todo[:limit] if limit else todo
+    elif limit:
         # A pilot takes batches from every family in turn, so chats, mail and transcripts are all read, not only
         # the first family in sort order.
         by_family: dict[str, list[dict[str, Any]]] = {}
