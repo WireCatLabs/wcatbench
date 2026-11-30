@@ -8,9 +8,11 @@ builtin or an absolute path, so the transcript count is the main one and the shi
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import math
 import os
+import posixpath
 import re
 import shlex
 import sqlite3
@@ -38,11 +40,14 @@ SHELLS = frozenset({"bash", "sh", "zsh", "dash"})
 HELP_WORDS = frozenset({"help", "skill", "guide", "commands", "doctor"})
 HERMES_ORIENTATION = frozenset({"skills_list", "skill_view"})
 SEPARATORS = re.compile(r"\|\||&&|;|\n|\||&")
-TOKEN = re.compile(r"[\w./\-~*]+", re.UNICODE)
+TOKEN = re.compile(r"[\w./\-~*?${}\[\]]+", re.UNICODE)
+HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_]\w*)\1")
+INSIDE_HOME = "/home/agent"
+WORKDIR = "/work"
 
 # The shim, one copy per wrapped name. python3 -I so nothing in the agent's folders shadows the standard library.
 SHIM = r'''#!/usr/bin/python3 -I
-import fcntl, json, math, os, re, stat, subprocess, sys, time
+import fcntl, glob, json, math, os, re, stat, subprocess, sys, time
 
 NAME = {name!r}
 REAL = {real!r}
@@ -55,7 +60,8 @@ FREE = {free!r}
 STOP = {stop!r}
 LOG = "/out/calls.jsonl"
 STATE = "/out/shim-state.json"
-TOKEN = re.compile(r"[\w./\-~*]+")
+TOKEN = re.compile(r"[\w./\-~*?${{}}\[\]]+")
+HOME = "/home/agent"
 
 roots = [r for r in os.environ.get("WCATBENCH_MEMORY_ROOTS", "").split(":") if r]
 parent = os.environ.get("WCATBENCH_SHIM_PARENT", "")
@@ -63,18 +69,28 @@ args = sys.argv[1:]
 cwd = os.getcwd()
 
 
+def absolute(path):
+    for name in ("${{HOME}}", "$HOME"):
+        if path.startswith(name):
+            path = HOME + path[len(name):]
+    if path == "~" or path.startswith("~/"):
+        path = HOME + path[1:]
+    return path if path.startswith("/") else os.path.join(cwd, path)
+
+
+def resolved(path):
+    """Every real path a token names: globs expanded, symlinks followed."""
+    path = absolute(path)
+    found = glob.glob(path) if any(c in path for c in "*?[") else [path]
+    return [os.path.realpath(p) for p in found] or [os.path.normpath(path)]
+
+
 def inside(path):
-    path = os.path.normpath(path)
-    return any(path == root or path.startswith(root + "/") for root in roots)
+    return any(p == root or p.startswith(root + "/") for p in resolved(path) for root in roots)
 
 
 def ancestor(path):
-    path = os.path.normpath(path).rstrip("/") or "/"
-    return any(path == "/" or root.startswith(path + "/") for root in roots)
-
-
-def resolve(token):
-    return token if token.startswith("/") else os.path.join(cwd, token)
+    return any(p == "/" or root.startswith(p.rstrip("/") + "/") for p in resolved(path) for root in roots)
 
 
 def touches(text):
@@ -82,12 +98,20 @@ def touches(text):
         if token.startswith("-") and "=" not in token:
             continue
         token = token.split("=", 1)[-1]
-        if any(root in token for root in roots):
-            return True
-        if not token.startswith("/") and ("/" in token or os.path.exists(os.path.join(cwd, token))):
-            if inside(os.path.join(cwd, token)):
+        if token and (token[0] in "/~$" or "/" in token or os.path.exists(os.path.join(cwd, token))):
+            if inside(token):
                 return True
     return False
+
+
+def stdin_text():
+    """A heredoc or a redirected file is a regular file: read it in place, so the program still gets all of it."""
+    try:
+        if stat.S_ISREG(os.fstat(0).st_mode):
+            return os.pread(0, 200000, 0).decode(errors="replace")
+    except OSError:
+        pass
+    return ""
 
 
 def stdin_is_data():
@@ -107,11 +131,13 @@ def classify():
             return "orientation"
         return "memory"
     paths = [a for a in args if not a.startswith("-")]
-    if NAME == "ls" and paths and all(os.path.normpath(os.path.join(cwd, p)) in roots for p in paths):
+    if NAME == "ls" and paths and all(os.path.realpath(absolute(p)) in roots for p in paths):
         return "orientation"
-    if NAME == "ls" and not paths and os.path.normpath(cwd) in roots:
+    if NAME == "ls" and not paths and os.path.realpath(cwd) in roots:
         return "orientation"
     if any(touches(a) for a in args):
+        return "memory"
+    if NAME in SCRIPT_RUNNERS and touches(stdin_text()):
         return "memory"
     if NAME in SCRIPT_RUNNERS:
         for a in paths[:1]:
@@ -126,12 +152,10 @@ def classify():
     )) or "--recursive" in args
     if recursive:
         targets = paths if NAME in ("find", "tree") else paths[1:]
-        if any(ancestor(resolve(t)) or inside(resolve(t)) for t in targets):
+        if any(ancestor(t) or inside(t) for t in targets):
             return "memory"
         if not targets and not (NAME in ("rg", "grep") and stdin_is_data()) and (inside(cwd) or ancestor(cwd)):
             return "memory"
-    if inside(cwd) and paths and not stdin_is_data():
-        return "memory"
     return "free"
 
 
@@ -173,7 +197,13 @@ if stopped:
 env = dict(os.environ)
 # A reader a memory CLI starts (node running wcat, sed in its launcher) passes the CLI on, so the CLI it starts in
 # turn stays a child; a reader the agent starts (python3 looping over wcat) is the parent, so each CLI call counts.
-env["WCATBENCH_SHIM_PARENT"] = parent if (parent in MEMORY_CLIS and NAME not in MEMORY_CLIS) else NAME
+# A run of wcat's own code (`node /opt/wcat/.../wcat-wirecat.js`) is a run of wcat: what it starts is its child.
+if parent in MEMORY_CLIS and NAME not in MEMORY_CLIS:
+    env["WCATBENCH_SHIM_PARENT"] = parent
+elif NAME not in MEMORY_CLIS and any(a.startswith("/opt/wcat/") for a in args):
+    env["WCATBENCH_SHIM_PARENT"] = "wcat"
+else:
+    env["WCATBENCH_SHIM_PARENT"] = NAME
 began = time.perf_counter()
 try:
     done = subprocess.run([REAL, *args], env=env, capture_output=True)
@@ -272,6 +302,7 @@ class Call:
     shim_memory: int = 0
     shim_orientation: int = 0
     stopped: bool = False
+    workdir: str = ""
 
     @property
     def static_memory(self) -> int:
@@ -283,12 +314,17 @@ class Call:
 
     @property
     def memory(self) -> int:
+        # A call the hard stop cut short ran only what the shim let through: its refused reads never happened.
+        if self.stopped:
+            return self.shim_memory
         return max(self.static_memory, self.shim_memory)
 
     @property
     def orientation(self) -> int:
         if self.tool in HERMES_ORIENTATION:
             return 1
+        if self.stopped:
+            return self.shim_orientation if not self.memory else 0
         return max(self.static_orientation, self.shim_orientation) if not self.memory else 0
 
 
@@ -313,6 +349,16 @@ def split_top(command: str) -> list[str]:
         elif char == ")" and depth:
             depth -= 1
             current.append(char)
+        elif depth == 0 and char == "\n" and (delimiters := HEREDOC.findall("".join(current))):
+            # A heredoc body belongs to the command that reads it: keep it in that piece, up to its end line.
+            for _, delimiter in delimiters:
+                end = re.compile(rf"^\s*{re.escape(delimiter)}\s*$", re.M).search(command, i + 1)
+                stop = end.end() if end else len(command)
+                current.append(command[i:stop])
+                i = stop
+            pieces.append("".join(current))
+            current = []
+            continue
         elif depth == 0 and (match := SEPARATORS.match(command, i)):
             pieces.append("".join(current))
             current = []
@@ -332,47 +378,72 @@ def words_of(piece: str) -> list[str]:
         return piece.split()
 
 
-def references(text: str, view: MemoryView) -> bool:
-    for root in view.roots:
-        if root in text:
-            return True
+def absolute(word: str, cwd: str) -> str:
+    for name in ("${HOME}", "$HOME"):
+        if word.startswith(name):
+            word = INSIDE_HOME + word[len(name) :]
+    if word == "~" or word.startswith("~/"):
+        word = INSIDE_HOME + word[1:]
+    return posixpath.normpath(posixpath.join(cwd, word))
+
+
+def within(path: str, root: str) -> bool:
+    """`path` is the root or under it; a glob in `path` matches component by component."""
+    parts, base = path.strip("/").split("/"), root.strip("/").split("/")
+    if len(parts) < len(base):
+        return False
+    return all(fnmatch.fnmatchcase(b, p) for p, b in zip(parts, base, strict=False))
+
+
+def above(path: str, root: str) -> bool:
+    parts, base = [p for p in path.strip("/").split("/") if p], root.strip("/").split("/")
+    return len(parts) < len(base) and all(fnmatch.fnmatchcase(b, p) for p, b in zip(parts, base, strict=False))
+
+
+def references(text: str, view: MemoryView, cwd: str = WORKDIR) -> bool:
+    # A bare name is a file only inside a memory folder, and only when it looks like one (`calls.csv`); a bare
+    # word elsewhere is a search pattern.
+    in_memory = any(within(cwd, root) for root in view.roots)
     for token in TOKEN.findall(text):
-        clean = token.removeprefix("./")
-        for name in view.relative:
-            if clean == name or clean.startswith(f"{name}/"):
-                return True
+        if token.startswith("-") and "=" not in token:
+            continue
+        token = token.split("=", 1)[-1]
+        named = token[:1] in ("/", "~", "$", ".") or "/" in token or token in view.relative
+        if not token or not (named or (in_memory and "." in token.strip("."))):
+            continue
+        path = absolute(token, cwd)
+        if any(within(path, root) for root in view.roots):
+            return True
     return False
 
 
-def ancestor_path(token: str, view: MemoryView) -> bool:
+def ancestor_path(token: str, view: MemoryView, cwd: str = WORKDIR) -> bool:
     """`rg foo .`, `rg foo /work` or `find /`: a recursive read over a folder that holds the memory."""
-    if not view.in_workspace and not view.roots:
-        return False
-    if token in (".", "./", "*", "/work", "/work/") and view.in_workspace:
-        return True
-    normal = token.rstrip("/") or "/"
-    return any(root.startswith(normal + "/") or normal == "/" for root in view.roots if normal.startswith("/"))
+    path = absolute("." if token in ("*", "./*") else token, cwd)
+    return any(above(path, root) or within(path, root) for root in view.roots)
 
 
-def classify_piece(piece: str, view: MemoryView, depth: int = 0) -> str:
-    if re.search(r"\$\(\s*<|(?<![<0-9])<\s*[^<\s(]", piece) and references(piece, view):
+def classify_piece(piece: str, view: MemoryView, depth: int = 0, cwd: str = WORKDIR) -> str:
+    if re.search(r"\$\(\s*<|(?<![<0-9])<\s*[^<\s(]", piece) and references(piece, view, cwd):
         return "memory"
-    words = words_of(piece)
+    if HEREDOC.search(piece) and re.search(r"(^|\s)(cat|tee)\b[^\n]*>", piece.split("\n", 1)[0]):
+        return "free"
+    words = words_of(piece.split("\n", 1)[0]) if HEREDOC.search(piece) else words_of(piece)
     while words and (re.fullmatch(r"\w+=.*", words[0]) or words[0] in ("do", "then", "else", "{", "(", "!", "time")):
         words = words[1:]
     if not words:
         return "free"
     head = Path(words[0]).name
     rest = words[1:]
-    if head in ("source", ".") and references(piece, view):
+    if head in ("source", ".") and references(piece, view, cwd):
         return "memory"
     if head in SHELLS and "-c" in rest and depth < 3:
         inner = rest[rest.index("-c") + 1] if rest.index("-c") + 1 < len(rest) else ""
-        kinds = [classify_piece(part, view, depth + 1) for part in split_top(inner)]
+        kinds = [classify_piece(part, view, depth + 1, cwd) for part in split_top(inner)]
         return "memory" if "memory" in kinds else ("orientation" if "orientation" in kinds else "free")
     if head in WRAPPERS and depth < 3:
         tail = [w for w in rest if not re.fullmatch(r"-\S+|\d+[smh]?|\w+=.*", w)]
-        return classify_piece(shlex.join(tail), view, depth + 1) if tail else "free"
+        return classify_piece(shlex.join(tail), view, depth + 1, cwd) if tail else "free"
     if head in MEMORY_CLIS or head.startswith("wcat-"):
         plain = [w for w in rest if not w.startswith("-")]
         if not rest or "-h" in rest or "--help" in rest or (plain and plain[0] in HELP_WORDS):
@@ -380,23 +451,34 @@ def classify_piece(piece: str, view: MemoryView, depth: int = 0) -> str:
         return "memory"
     if head == "ls":
         paths = [w for w in rest if not w.startswith("-")]
-        if paths and all(p.rstrip("/") in (*view.roots, *view.relative) for p in paths):
+        targets = paths or ["."]
+        if view.roots and all(absolute(p, cwd).rstrip("/") in view.roots for p in targets):
             return "orientation"
     if head in READERS or head in SHELLS:
         paths = [w for w in rest if not w.startswith("-")]
-        if references(piece, view):
+        if references(piece, view, cwd):
             return "memory"
         recursive = head in RECURSIVE or (
             head in ("grep", "egrep", "fgrep") and any(re.fullmatch(r"-\w*[rR]\w*", w) for w in rest)
         )
-        if recursive and any(ancestor_path(p, view) for p in paths[1 if head != "find" else 0 :]):
+        targets = paths[1 if head != "find" else 0 :] if head not in ("tree",) else paths
+        if recursive and any(ancestor_path(p, view, cwd) for p in targets):
             return "memory"
-        if recursive and view.in_workspace and len(paths) <= (1 if head in ("rg", "grep", "egrep", "fgrep") else 0):
+        if recursive and not targets and any(above(cwd, r) or within(cwd, r) for r in view.roots):
             return "memory"
         return "free"
-    if references(piece, view) and head not in ("cd", "pushd", "echo", "printf", "export", "mkdir", "test", "["):
+    if references(piece, view, cwd) and head not in ("cd", "pushd", "echo", "printf", "export", "mkdir", "test", "["):
         return "memory"
     return "free"
+
+
+def next_cwd(piece: str, cwd: str) -> str:
+    """The shell's folder after `cd X` or `pushd X`; Hermes keeps it from one call to the next."""
+    words = words_of(piece)
+    if words and words[0] in ("cd", "pushd"):
+        target = next((w for w in words[1:] if not w.startswith("-")), "~")
+        return absolute(target, cwd)
+    return cwd
 
 
 def transcript_calls(state_db: Path) -> list[Call]:
@@ -427,25 +509,27 @@ def transcript_calls(state_db: Path) -> list[Call]:
                     arguments = {"raw": function.get("arguments")}
                 command = str(arguments.get("command") or arguments.get("name") or arguments.get("raw") or "")
                 call = Call(len(calls), str(function.get("name") or "?"), command, float(stamp), float(stamp), 0)
+                call.workdir = str(arguments.get("workdir") or "")
                 calls.append(call)
                 pending[str(item.get("id") or item.get("call_id") or "")] = call
         elif role == "tool":
             answered = pending.get(str(call_id))
             if answered is not None:
                 answered.finished = float(stamp)
-                answered.chars = len(tool_output(content))
+                answered.chars = output_chars(content)
     return calls
 
 
-def tool_output(content: str) -> str:
-    """Hermes wraps terminal output as JSON {"output": ..., "exit_code": ...}; the agent reads the output part."""
+def output_chars(content: str) -> int:
+    """Characters the command printed. Hermes wraps terminal output as JSON {"output": ..., "exit_code": ...}, and
+    over 50,000 characters keeps head and tail and names the full size in `output_total_chars`."""
     try:
         value = json.loads(content)
     except json.JSONDecodeError:
-        return content
+        return len(content)
     if isinstance(value, dict) and "output" in value:
-        return str(value.get("output") or "")
-    return content
+        return max(len(str(value.get("output") or "")), int(value.get("output_total_chars") or 0))
+    return len(content)
 
 
 def shim_rows(path: Path) -> list[dict[str, Any]]:
@@ -473,8 +557,7 @@ def attribute(calls: list[Call], rows: list[dict[str, Any]]) -> list[dict[str, A
         if not window:
             unmatched.append(row)
             continue
-        named = [c for c in window if str(row.get("tool")) in c.command] or window
-        call = named[-1]
+        call = max(window, key=lambda c: (overlap(row, c), c.started))
         if row.get("stopped"):
             call.stopped = True
             continue
@@ -483,6 +566,12 @@ def attribute(calls: list[Call], rows: list[dict[str, Any]]) -> list[dict[str, A
         elif row["kind"] == "orientation":
             call.shim_orientation += 1
     return unmatched
+
+
+def overlap(row: dict[str, Any], call: Call) -> int:
+    """How much of a shim exec's command line appears in a tool call: parallel calls share a time window."""
+    words = [str(row.get("tool") or ""), *(str(a) for a in row.get("args") or [])]
+    return sum(1 for word in words if len(word) > 1 and word in call.command)
 
 
 @dataclass(frozen=True)
@@ -502,14 +591,25 @@ class Count:
 
 def count_session(state_db: Path, shim_log: Path, view: MemoryView) -> Count:
     calls = transcript_calls(state_db)
+    session_cwd = WORKDIR
     for call in calls:
-        if call.tool == "terminal":
-            call.pieces = [Piece(piece, classify_piece(piece, view)) for piece in split_top(call.command)]
+        if call.tool != "terminal":
+            continue
+        cwd = call.workdir or session_cwd
+        for piece in split_top(call.command):
+            call.pieces.append(Piece(piece, classify_piece(piece, view, cwd=cwd)))
+            cwd = next_cwd(piece, cwd)
+        if not call.workdir:
+            session_cwd = cwd
     unmatched = attribute(calls, shim_rows(shim_log))
     memory = sum(call.memory for call in calls)
     orientation = sum(call.orientation for call in calls)
     extra = max(0, orientation - FREE_ORIENTATION)
     counted = memory + extra
+    # The hard stop sees terminal calls only: a Hermes skill view can lower Pass@k, never put a session over the
+    # stop the shim could not enforce (round config, budget.hard_stop).
+    terminal_orientation = sum(call.orientation for call in calls if call.tool not in HERMES_ORIENTATION)
+    over_stop = memory + max(0, terminal_orientation - FREE_ORIENTATION) > HARD_STOP
     big = extra
     for call in calls:
         pages = math.ceil(call.chars / BIG_OUTPUT) if call.chars > BIG_OUTPUT else 0
@@ -522,7 +622,7 @@ def count_session(state_db: Path, shim_log: Path, view: MemoryView) -> Count:
         orientation=orientation,
         counted=counted,
         counted_big=big,
-        over_stop=counted > HARD_STOP,
+        over_stop=over_stop,
         stopped=sum(call.stopped for call in calls),
         terminal_calls=sum(call.tool == "terminal" for call in calls),
         tool_calls=len(calls),

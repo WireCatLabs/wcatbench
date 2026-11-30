@@ -93,12 +93,17 @@ PATHS = re.compile(
     r"(?:(?<![\w/])(?:archive|memory|telegram|whatsapp|max|mail|calendar|calls|call-recordings|meetings|documents"
     r"|notes|bank|tracker|records|inbox)/[\w.\-\[\]/ ]*"
     r"|(?<![\w/])/(?:work|home|out|tmp|var|data|opt)(?:/[\w.\-\[\]]+)*/?"
-    r"|\b[\w.\-]+\.(?:md|json|jsonl|mbox|vtt|ics|csv|pdf|docx|txt|db|py|yml|yaml)\b)"
+    r"|\.(?:md|json|jsonl|mbox|vtt|ics|csv|pdf|docx|txt|db|py|yml|yaml)\b)"
+)
+# Words that say how the answer was found, not what was found (review RISK-5): an export, a context file, a skill.
+TELLS = re.compile(
+    r"(?i)(?<!\w)(?:выгрузк\w*|архив\w*|экспорт\w*|файл\w*\s+контекст\w*|контекст\w*|context|skills?|скилл\w*"
+    r"|search\s+all|show|export|csv|mbox|vtt|ics|jsonl?|message-id)(?!\w)|<[^<>\s]+@[^<>\s]+>"
 )
 
 
 def masked(text: str) -> str:
-    return TOOL_WORDS.sub(MASK, PATHS.sub(MASK, REFS.sub(MASK, text)))
+    return TELLS.sub(MASK, TOOL_WORDS.sub(MASK, PATHS.sub(MASK, REFS.sub(MASK, text))))
 
 
 # What a sheet says about the key.

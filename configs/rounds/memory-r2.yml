@@ -52,10 +52,13 @@ rows:
 allowed_differences:
   - the tool sentence of the prompt
   - wcat rows mount /opt/wcat, /opt/node, /opt/wcat-bin, and wcat's database folder through a throwaway overlay
-  - wcat rows' HOME is a copy of the build's HOME (config, no run logs); wcat-b's adds ~/.agents/skills/wcat
-  - ceiling's workspace holds archive/ (hard links to one export); gate-key's holds memory/context.md
+  - wcat rows' HOME is a copy of the build's HOME without run logs; wcat-b's adds ~/.agents/skills/wcat, so the
+    two differ in the skill index only (wcat-a can still run `wcat skill show`, which is wcat's own behaviour)
+  - wcat rows set XDG_CONFIG_HOME, XDG_STATE_HOME, XDG_DATA_HOME and XDG_CACHE_HOME to their default places
+  - ceiling's /work/archive is one export mounted read-only; gate-key's workspace holds memory/context.md
   - WCATBENCH_MEMORY_ROOTS names each row's memory for the shim; PATH adds /opt/node/bin in wcat rows
   - everything else (Hermes config, toolsets, shim folder, TZ, turn cap) is the same text for every row
+  - G3 checks this per question from each session's input record (memory_r2_report.compare_inputs)
 
 budget:
   memory_call: >-
@@ -64,7 +67,15 @@ budget:
     The count is max(transcript count, shim count) per terminal call (pipeline/memory_r2_calls.py).
   orientation: help, --help, skill, guide, commands, doctor, ls of the memory root, Hermes skills_list and skill_view
   free_orientation: 4
-  hard_stop: 10
+  hard_stop: >-
+    10. The shim refuses the read that would make it 11, counting memory reads plus terminal orientation calls over
+    the free 4. A refused read counts 0. Hermes skill calls never reach the shim, so they count toward Pass@k but
+    never put a session "over the stop"; a session is over the stop only through reads the shim could not refuse
+    (builtins, absolute paths). Ruling needed: NEED in the stage report (review NEED-1, option A built).
+  memory_roots: >-
+    wcat rows: the store folder, /opt/wcat (wcat's own code) and Hermes' saved long outputs; ceiling and gate-key:
+    their folder and the saved long outputs. Hermes keeps 50,000 characters of an output and saves the rest to
+    HERMES_HOME/cache/terminal-output, telling the model to read it; output size is Hermes' output_total_chars.
   big_output: >-
     Second score form: a memory call printing over 12,000 characters counts ceil(chars / 12,000); an orientation
     call over 12,000 characters counts ceil(chars / 12,000) even when free.
@@ -100,5 +111,29 @@ deviations:
       wcat refuses a read-only database ("store.not-writable", step-0 item 8). Each session sees wcat's database
       folder through a bwrap tmp-overlay: wcat may write, the writes vanish with the session, and the store's hash is
       checked after every session.
+
+canary: >-
+  Each probe runs through Hermes' own terminal tool inside the row's session jail (memory_r2_canary.REPLAY), so it
+  meets Hermes' PATH rewrite, env scrub, kept cwd, workdir argument, saved long outputs and parallel calls. A
+  `hermes` launcher in the shim folder keeps Hermes from putting its venv (and its python3) ahead of the shims.
+
+known_risks:
+  - id: RISK-4
+    what: >-
+      The jail shares the host network, so a session can reach local services (Postgres, Redis, Qdrant, MySQL on
+      127.0.0.1). HERMES_HOME is writable and holds the Codex sign-in; SOUL.md and installs/ are not hashed per
+      session. /opt/node is the owner's live nvm folder. /out holds the shim's state, which a session could reset.
+      Blocks the main run, not the free pilots on synthetic data. Fix: a network namespace with only the model
+      endpoint, a hash of HERMES_HOME's kept files per session, a pinned node copy, a state check against the log.
+  - id: RISK-1-rest
+    what: >-
+      A copy of memory made with cp, tar or rsync and read later counts once (the copy), not per read. Symlinks are
+      followed. Fix: count the copy's target as memory for the rest of the session.
+  - id: RISK-9
+    what: >-
+      Calibration has no partial or hedged item, no item with only the person or only the date wrong, and the
+      correct item is the key with a prefix. The Claude judge is the `opus` alias; each verdict records usage only.
+  - id: RISK-8-turns
+    what: turns_capped is guessed from 25 tool calls and stdout text, not from Hermes' exit reason.
 
 amendments: []

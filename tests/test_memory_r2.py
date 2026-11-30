@@ -318,16 +318,23 @@ def describe_canary_probes():
     def it_has_probes_for_each_row():
         for kind in ("wcat", "archive", "key"):
             assert any(p.memory for p in memory_r2_canary.probes(kind))
-            assert memory_r2_canary.stop_probe(kind) is not None
-        assert memory_r2_canary.stop_probe("none") is None
+            assert len(memory_r2_canary.stop_probes(kind)) == 2
+        assert memory_r2_canary.stop_probes("none") == []
 
     def it_writes_a_state_db_the_counter_reads(tmp_path: Path):
-        memory_r2_canary.write_state(
-            tmp_path / "state.db",
-            [{"command": "wcat search all x", "output": "y" * 10, "exit": 0, "started": 1.0, "finished": 2.0}],
-        )
+        memory_r2_canary.write_state(tmp_path / "state.db", [turn(["wcat search all x", "wcat search all y"])])
         count = count_session(tmp_path / "state.db", tmp_path / "none.jsonl", WCAT)
-        assert count.memory == 1
+        assert count.memory == 2
+        assert count.tool_calls == 2
+
+
+def turn(commands: list[str], started: float = 1.0) -> dict[str, object]:
+    return {
+        "started": started,
+        "finished": started + 1,
+        "calls": [{"command": c} for c in commands],
+        "results": [json.dumps({"output": "x"}) for _ in commands],
+    }
 
 
 class Ran:
@@ -380,10 +387,7 @@ class FakeAgent:
 
         self.prompts.append(prompt)
         assert (workspace / "memory" / "context.md").exists() == ("memory/context.md" in prompt)
-        memory_r2_canary.write_state(
-            trial / "hermes-home-after" / "state.db",
-            [{"command": "cat memory/context.md", "output": "412 000", "exit": 0, "started": 1.0, "finished": 2.0}],
-        )
+        memory_r2_canary.write_state(trial / "hermes-home-after" / "state.db", [turn(["cat memory/context.md"])])
         return SimpleNamespace(
             stdout="412 000 ₽, выписка банка",
             stderr="",
@@ -453,29 +457,37 @@ def describe_install_shims():
         assert (tmp_path / "shim" / "cat").stat().st_mode & 0o111
 
 
-class PlainJail:
-    def command(self, argv: list[str]) -> list[str]:
-        return argv
+def describe_canary_replay():
+    def it_runs_the_steps_in_the_jail_and_puts_the_config_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        from wcatbench.core.jail import Jail
 
-    def environ(self) -> dict[str, str]:
-        return {}
-
-
-def describe_canary_runner():
-    def it_runs_each_probe_and_records_a_transcript(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setattr(memory_r2, "install_tools", list)
         monkeypatch.setattr(memory_r2, "RUNS", tmp_path / "runs")
         monkeypatch.setattr(memory_r2, "STORES", tmp_path / "stores")
-        monkeypatch.setattr(memory_r2_canary.time, "sleep", lambda _s: None)
         agent = FakeAgent()
-        agent.jail = lambda *_a: PlainJail()  # type: ignore[attr-defined]
+        agent.home = tmp_path / "hermes"  # type: ignore[attr-defined]
+        agent.root = tmp_path / "root"  # type: ignore[attr-defined]
+        agent.python = Path("/usr/bin/python3")  # type: ignore[attr-defined]
+        agent.home.mkdir()
+        (agent.home / "config.yaml").write_text("mine")
+        agent.jail = lambda *_a: Jail()  # type: ignore[attr-defined]
+        seen: list[str] = []
+
+        def run(argv: list[str], **_: object) -> Ran:
+            seen.append((agent.home / "config.yaml").read_text())
+            steps = json.loads((tmp_path / "trial" / "out" / "replay-steps.json").read_text())
+            done = [{**s, "started": 1.0, "finished": 2.0, "results": ['{"output": "ok"}']} for s in steps]
+            (tmp_path / "trial" / "out" / "replay.json").write_text(json.dumps(done))
+            return Ran("")
+
+        monkeypatch.setattr(memory_r2_canary.subprocess, "run", run)
         round_ = memory_r2.R2Round(dataset=FIXTURE, size="fixture", agent=agent)
-        rows = memory_r2_canary.run_commands(
-            round_, memory_r2.ROWS["gate-key"], tmp_path / "trial", ["echo hi", "exit 3"], fresh_each=True
-        )
-        assert [r["exit"] for r in rows] == [0, 3]
+        steps = [{"task": "p0", "fresh": True, "calls": [{"command": "echo hi"}]}]
+        turns = memory_r2_canary.replay(round_, memory_r2.ROWS["gate-key"], tmp_path / "trial", steps)
+        assert turns[0]["results"] == ['{"output": "ok"}']
+        assert "skills:" in seen[0]
+        assert (agent.home / "config.yaml").read_text() == "mine"
         assert (tmp_path / "trial" / "workspace" / "memory" / "context.md").exists()
-        assert (tmp_path / "trial" / "hermes-home-after" / "state.db").exists()
 
 
 def describe_behaviour_gate():
@@ -500,3 +512,125 @@ def describe_calibration_bank():
         assert all(memory_r2_judge.dates_of(r) for r in records)
         items = memory_r2_judge.calibration_items(bank, ["q1", "q2"])
         assert {i["question"] for i in items} == {"q1", "q2"}
+
+
+def describe_counting_fixes():
+    def it_keeps_a_heredoc_in_one_piece():
+        command = (
+            "python3 - <<'EOF'\nprint(open('archive/a.csv').read())\nprint(open('archive/b.csv').read())\nEOF\n"
+            "echo done"
+        )
+        pieces = split_top(command)
+        assert len(pieces) == 2
+        assert classify_piece(pieces[0], ARCHIVE) == "memory"
+        assert classify_piece("cat > /tmp/s.py <<'EOF'\nopen('archive/a.csv')\nEOF", ARCHIVE) == "free"
+
+    @pytest.mark.parametrize(
+        ("piece", "cwd", "kind"),
+        [
+            ("/usr/bin/cat arch*/calls/calls.csv", "/work", "memory"),
+            ("/usr/bin/sqlite3 ~/.local/share/WireCat/wirecat.db 'select 1'", "/work", "memory"),
+            ('x="$(< calls/calls.csv)"', "/work/archive", "memory"),
+            ("head -1 /etc/hostname", "/work/archive", "free"),
+            ("cat /tmp/data.txt", "/work", "free"),
+            ("grep смета", "/work/archive", "free"),
+        ],
+    )
+    def it_resolves_paths_against_the_cwd(piece: str, cwd: str, kind: str):
+        view = ARCHIVE if "archive" in cwd or "arch" in piece else WCAT
+        assert classify_piece(piece, view, cwd=cwd) == kind
+
+    def it_carries_cd_and_workdir_between_calls(tmp_path: Path):
+        from wcatbench.pipeline import memory_r2_canary
+
+        turns = [turn(["cd archive"]), turn(['x="$(< calls/calls.csv)"'], 3.0)]
+        memory_r2_canary.write_state(tmp_path / "s.db", turns)
+        assert count_session(tmp_path / "s.db", tmp_path / "no.jsonl", ARCHIVE).memory == 1
+
+    def it_counts_a_held_session_at_the_stop(tmp_path: Path):
+        db = state(
+            tmp_path / "s.db", [("terminal", f"rg -c x archive #{n}", 5, n * 2.0, n * 2.0 + 1) for n in range(12)]
+        )
+        rows = [
+            {"tool": "rg", "args": ["-c", "x", "archive"], "kind": "memory", "started": n * 2.0 + 0.5}
+            for n in range(10)
+        ]
+        rows += [
+            {"tool": "rg", "args": ["-c", "x", "archive"], "kind": "memory", "stopped": True, "started": n * 2.0 + 0.5}
+            for n in (10, 11)
+        ]
+        log = tmp_path / "calls.jsonl"
+        log.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        count = count_session(db, log, ARCHIVE)
+        assert count.counted == 10
+        assert not count.over_stop
+        assert count.stopped == 2
+
+    def it_gives_each_parallel_read_to_its_own_call(tmp_path: Path):
+        from wcatbench.pipeline import memory_r2_canary
+
+        memory_r2_canary.write_state(tmp_path / "s.db", [turn(["wcat search all смета", "wcat search all крепёж"])])
+        rows = [
+            {"tool": "wcat", "args": ["search", "all", word], "kind": "memory", "started": 1.5}
+            for word in ("смета", "крепёж")
+        ]
+        (tmp_path / "calls.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        count = count_session(tmp_path / "s.db", tmp_path / "calls.jsonl", WCAT)
+        assert [c["memory"] for c in count.per_call] == [1, 1]
+
+    def it_does_not_stop_on_skill_views_the_shim_cannot_see(tmp_path: Path):
+        calls = [("skill_view", "wcat", 10, float(n), n + 0.5) for n in range(4)]
+        calls += [("terminal", f"wcat search all q{n}", 10, 10.0 + n, 10.5 + n) for n in range(10)]
+        count = count_session(state(tmp_path / "s.db", calls), tmp_path / "none.jsonl", WCAT)
+        assert count.counted == 10
+        assert not count.over_stop
+        calls.append(("skill_view", "wcat", 10, 30.0, 30.5))
+        count = count_session(state(tmp_path / "t.db", calls), tmp_path / "none.jsonl", WCAT)
+        assert count.counted == 11
+        assert not count.over_stop
+
+    def it_measures_the_full_output_hermes_saved(tmp_path: Path):
+        from wcatbench.pipeline.memory_r2_calls import output_chars
+
+        assert output_chars(json.dumps({"output": "x" * 10, "output_total_chars": 90_000})) == 90_000
+        assert output_chars("plain") == 5
+
+    def it_reads_a_spill_file_as_memory():
+        assert classify_piece(f"head -c 300 {memory_r2.SPILL[0]}/out-1.log", ARCHIVE) == "memory"
+
+
+def describe_shim_state():
+    def it_catches_a_state_file_that_does_not_match_the_log(tmp_path: Path):
+        log = tmp_path / "calls.jsonl"
+        log.write_text('{"kind": "memory"}\n{"kind": "memory", "stopped": true}\n{"kind": "free"}\n')
+        (tmp_path / "shim-state.json").write_text('{"memory": 1, "orientation": 0}')
+        assert memory_r2.shim_state_ok(tmp_path)
+        (tmp_path / "shim-state.json").write_text('{"memory": 0, "orientation": 0}')
+        assert not memory_r2.shim_state_ok(tmp_path)
+
+
+def describe_canary_report():
+    def it_checks_each_probe_against_the_count(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        from wcatbench.pipeline import memory_r2_canary
+
+        def replay(_round: object, _row: object, trial: Path, steps: list[dict[str, object]]) -> list[object]:
+            (trial / "out").mkdir(parents=True, exist_ok=True)
+            (trial / "out" / "calls.jsonl").write_text("")
+            out = []
+            for n, step in enumerate(steps):
+                calls = step["calls"]
+                out.append(
+                    {
+                        "started": n * 2.0,
+                        "finished": n * 2.0 + 1,
+                        "calls": calls,
+                        "results": [json.dumps({"output": "Лимит обращений"}) for _ in calls],
+                    }
+                )  # type: ignore[union-attr]
+            return out
+
+        monkeypatch.setattr(memory_r2_canary, "replay", replay)
+        report = memory_r2_canary.canary(object(), ["gate-none", "gate-key"], tmp_path)  # type: ignore[arg-type]
+        assert report["rows"]["gate-none"]["passed"]
+        assert not report["rows"]["gate-key"]["passed"]
+        assert (tmp_path / "canary.json").exists()

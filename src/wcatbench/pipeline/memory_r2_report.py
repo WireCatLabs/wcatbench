@@ -99,25 +99,30 @@ def gates(
     stats: dict[str, Any],
     unanswerable: set[str],
     sheets_text: str,
-    parity: dict[str, Any],
+    parity: dict[str, Any] | None,
 ) -> dict[str, Any]:
     out: dict[str, Any] = {}
     g1 = [f"{r['row']}/{r['question']}: {r['outcome']}" for r in results if r["outcome"] != "completed"]
     g1 += [
         f"{r['row']}/{r['question']}: no calls.jsonl"
         for r in results
-        if r["row"] in ("wcat-a", "wcat-b", "ceiling") and not r.get("calls_log")
+        if r["row"] in ("wcat-a", "wcat-b", "ceiling", "gate-key") and not r.get("calls_log")
+    ]
+    g1 += [
+        f"{r['row']}/{r['question']}: {r['calls'].get('unmatched_shim')} shim reads matched no tool call"
+        for r in results
+        if r["calls"].get("unmatched_shim")
+    ]
+    g1 += [
+        f"{r['row']}/{r['question']}: shim state does not match its log"
+        for r in results
+        if r.get("shim_state_ok") is False
     ]
     out["G1 mechanics"] = {"ok": not g1, "detail": g1}
     g2 = [f"{r['row']}/{r['question']}: {r['leaks']}" for r in results if r["leaks"]]
-    from wcatbench.pipeline.memory_r2_judge import PATHS, REFS, TOOL_WORDS
-
-    mask_hits = [m.group(0) for regex in (TOOL_WORDS, REFS, PATHS) for m in regex.finditer(sheets_text)]
-    out["G2 leaks"] = {
-        "ok": not g2 and not mask_hits,
-        "detail": g2 + [f"unmasked in sheets: {mask_hits[:10]}"] * bool(mask_hits),
-    }
-    out["G3 parity"] = parity
+    hits = sorted({word for word in tells(results) if word in sheets_text.lower()})
+    out["G2 leaks"] = {"ok": not g2 and not hits, "detail": g2 + [f"in the masked sheets: {hits[:12]}"] * bool(hits)}
+    out["G3 parity"] = parity or compare_inputs(results)
     g4 = []
     for row, s in stats.items():
         if row in ("gate-none",):
@@ -169,7 +174,7 @@ def gates(
         )
         agree = agreement(first, second)
         out["G7 judges"] = {
-            "ok": True,
+            "ok": None,
             "agreement": {k: agree.get(k) for k in ("answers", "verdict_same", "source_same", "kappa")},
             "differ": agree.get("differ", []),
             "note": "pilot: raw agreement, every disagreement read (kappa only at the main run)",
@@ -178,6 +183,71 @@ def gates(
         out["G7 judges"] = {"ok": False, "detail": ["fewer than two judges ran"]}
     out["G8 review"] = {"ok": None, "detail": ["reviews/stage-<n>-1x.md by an independent agent"]}
     return out
+
+
+# Checked apart from the judge masks, so a word the masks miss still shows (review BUG-5).
+SHEET_TELLS = (
+    "wcat",
+    "wirecat",
+    "ripgrep",
+    " rg ",
+    "grep",
+    " jq",
+    "python",
+    "sqlite",
+    "выгрузк",
+    "архив",
+    "context.md",
+    "файл контекста",
+    "search all",
+    "skill",
+    "result.json",
+    "mail.mbox",
+    ".vtt",
+    ".ics",
+    ".csv",
+    "/work",
+    "/home/agent",
+    "msg:",
+    "document:",
+    "hermes",
+)
+SHELL_WORDS = frozenset({"cd", "ls", "cat", "echo", "head", "tail", "for", "do", "done", "if", "then", "fi", "true"})
+ALLOWED_ENV = ("PATH", "WCATBENCH_MEMORY_ROOTS", "XDG_")
+
+
+def tells(results: list[dict[str, Any]]) -> set[str]:
+    """The fixed list plus each program a session ran, by name."""
+    found = set(SHEET_TELLS)
+    for r in results:
+        for call in r.get("per_call", []):
+            head = (call.get("command") or "").split(maxsplit=1)[:1]
+            if head and len(head[0]) >= 3 and head[0] not in SHELL_WORDS and head[0].isascii():
+                found.add(head[0].rsplit("/", 1)[-1].lower())
+    return found
+
+
+def compare_inputs(results: list[dict[str, Any]]) -> dict[str, Any]:
+    """Rows of one question may differ only where the round config's allowed_differences say."""
+    problems: list[str] = []
+    by_question: dict[str, list[dict[str, Any]]] = {}
+    for r in results:
+        by_question.setdefault(r["question"], []).append(r)
+    for question, rows in by_question.items():
+        inputs = [(r["row"], r.get("inputs") or {}) for r in rows]
+        if any(not given for _, given in inputs):
+            problems.append(f"{question}: a session has no input record")
+            continue
+        for field in ("prompt_without_tool", "hermes_config_sha256", "system_prompt_sha256"):
+            values = {given.get(field) for _, given in inputs}
+            if len(values) > 1:
+                problems.append(f"{question}: {field} differs between rows")
+        keys = {k for _, given in inputs for k in given["env"] if not k.startswith(ALLOWED_ENV)}
+        for key in sorted(keys):
+            values = {given["env"].get(key) for _, given in inputs}
+            if len(values) > 1:
+                problems.append(f"{question}: env {key} differs between rows")
+    return {"ok": not problems, "detail": problems}
 
 
 def render(

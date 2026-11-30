@@ -30,7 +30,7 @@ from typing import Any
 
 from loguru import logger
 
-from wcatbench.agents.hermes import Tools
+from wcatbench.agents.hermes import HERMES_HOME, HERMES_ROOT, Tools
 from wcatbench.core.errors import PermanentError
 from wcatbench.core.jail import INSIDE_HOME, Jail
 from wcatbench.core.secrets import redact_tree
@@ -52,6 +52,10 @@ RUNS = ROOT / "runs"
 SHIM_INSIDE = "/opt/shim"
 LAUNCHER_INSIDE = "/opt/wcat-bin"
 DB_INSIDE = f"{INSIDE_HOME}/.local/share/WireCat"
+# Hermes keeps 50,000 characters of a terminal output and saves the whole of it here, telling the model to read the
+# file: a read of it is a memory read. The session cache is mounted at HERMES_HOME/cache and also sits in /out.
+SPILL = (f"{HERMES_HOME}/cache/terminal-output", "/out/hermes-cache/terminal-output")
+ARCHIVE_INSIDE = "/work/archive"
 # wcat's argv logs hold earlier commands, so a session's HOME copy leaves them out (DESIGN 3.2).
 HOME_SKIP: tuple[str, ...] = (".local/share/WireCat", ".local/share/wcat/runs", ".local/share/tg-cli/runs")
 HOME_SKIP += (".local/share/mail-cli/runs", ".local/share/files-cli/runs")
@@ -92,10 +96,11 @@ ROWS = {
     "gate-key": Row("gate-key", "key", ranked=False),
     "gate-none": Row("gate-none", "none", ranked=False),
 }
+# wcat's store is also read by its own code: a direct `node /opt/wcat/...` run is a memory read like `wcat`.
 VIEWS = {
-    "wcat": MemoryView(roots=(DB_INSIDE, "/data")),
-    "archive": MemoryView(roots=("/work/archive",), relative=("archive",), in_workspace=True),
-    "key": MemoryView(roots=("/work/memory",), relative=("memory",), in_workspace=True),
+    "wcat": MemoryView(roots=(DB_INSIDE, "/opt/wcat", *SPILL)),
+    "archive": MemoryView(roots=(ARCHIVE_INSIDE, *SPILL), relative=("archive",), in_workspace=True),
+    "key": MemoryView(roots=("/work/memory", *SPILL), relative=("memory",), in_workspace=True),
     "none": MemoryView(),
 }
 
@@ -126,10 +131,16 @@ LEAK_MARKERS = (
     "wcat-bench2",
     "/home/leemour",
     "/trials/",
-    "calibration",
+    "/calibration/",
 )
 LAUNCHER_TEXT = """#!/bin/sh
 exec /opt/wcat/node_modules/.bin/wcat-wirecat --wcat-dispatch "$@"
+"""
+# Hermes puts the folder that holds `hermes` at the front of its terminal's PATH unless PATH has it already. With
+# none in PATH that is its venv, whose python3 would sit ahead of the shim; this one in the shim folder keeps the
+# shims first (tools/environments/local.py _resolve_hermes_bin_dir).
+HERMES_LAUNCHER = f"""#!/bin/sh
+exec {HERMES_ROOT}/venv/bin/python {HERMES_ROOT}/hermes "$@"
 """
 
 
@@ -147,10 +158,23 @@ def install_tools() -> list[str]:
     """The launcher a user's install writes (`wcat` → `wcat-wirecat --wcat-dispatch`) and the shims."""
     LAUNCHER.mkdir(parents=True, exist_ok=True)
     write_executable(LAUNCHER / "wcat", LAUNCHER_TEXT)
+    relocate_wrappers(WCAT_PREFIX / "node_modules" / ".bin")
     # node is wcat's runtime: the shim must reach the pinned one, which only wcat rows mount.
-    return install_shims(
+    names = install_shims(
         SHIMS, "/opt/wcat/node_modules/.bin", real={"wcat": f"{LAUNCHER_INSIDE}/wcat", "node": "/opt/node/bin/node"}
     )
+    write_executable(SHIMS / "hermes", HERMES_LAUNCHER)
+    return [*names, "hermes"]
+
+
+def relocate_wrappers(folder: Path) -> None:
+    """pnpm's wrappers name the install folder in NODE_PATH: write the folder the jail mounts, so `cat $(which
+    wcat-wirecat)` shows a user's layout and no host path."""
+    for wrapper in folder.iterdir() if folder.exists() else ():
+        if wrapper.is_file() and not wrapper.is_symlink():
+            text = wrapper.read_text(errors="replace")
+            if str(WCAT_PREFIX) in text:
+                write_executable(wrapper, text.replace(str(WCAT_PREFIX), "/opt/wcat"))
 
 
 def wcat_env() -> dict[str, str]:
@@ -274,7 +298,7 @@ class R2Round:
     def workspace(self, row: Row, qid: str, into: Path) -> None:
         into.mkdir(parents=True)
         if row.kind == "archive":
-            copy_linked(self.stores / "ceiling" / "archive", into / "archive")
+            (into / "archive").mkdir()
         elif row.kind == "key":
             (into / "memory").mkdir()
             (into / "memory" / "context.md").write_text(archive.key_context(self.dataset, qid))
@@ -282,7 +306,7 @@ class R2Round:
     def home(self, row: Row, trial: Path) -> Path:
         home = trial / "home"
         if row.kind == "wcat":
-            archive.copy_home(self.stores / "homes" / row.name, home, HOME_SKIP[:1])
+            archive.copy_home(self.stores / "homes" / row.name, home, HOME_SKIP)
         else:
             home.mkdir(parents=True)
         (home / ".agents" / "skills").mkdir(parents=True, exist_ok=True)
@@ -299,6 +323,9 @@ class R2Round:
         }
         read_only_at: tuple[tuple[Path, str], ...] = ((SHIMS, SHIM_INSIDE),)
         overlays: tuple[tuple[Path, str], ...] = ()
+        if row.kind == "archive":
+            # Read-only over the workspace: a session's write would change the one export every later session reads.
+            read_only_at += ((self.stores / "ceiling" / "archive", ARCHIVE_INSIDE),)
         if row.kind == "wcat":
             env |= wcat_env()
             read_only_at += ((WCAT_PREFIX, "/opt/wcat"), (NODE, "/opt/node"), (LAUNCHER, LAUNCHER_INSIDE))
@@ -371,18 +398,41 @@ class R2Round:
             "per_call": count.per_call,
             "memory_seconds": memory_seconds(trial / "out" / "calls.jsonl"),
             "calls_log": (trial / "out" / "calls.jsonl").exists(),
+            "shim_state_ok": shim_state_ok(trial / "out"),
             "turns_capped": turns_capped(reply.stdout, count.tool_calls),
             "leaks": leaks,
             "skills_created": created,
             "skill_in_index": "wcat" in skills_seen,
             "skills_index": skills_seen,
             "store_changed": (before != folder_digest(database)) if before is not None else None,
+            "inputs": self.inputs(row, trial, prompt, tools, prompts),
             "finished": datetime.now(UTC).isoformat(),
         }
         result["valid"] = reply.outcome is Outcome.COMPLETED and not leaks and not created
         done_file.write_text(json.dumps(result, ensure_ascii=False, indent=2))
         redact_tree(trial, getattr(self.agent, "secrets", list)())
         return result
+
+    def inputs(self, row: Row, trial: Path, prompt: str, tools: Tools, prompts: list[str]) -> dict[str, Any]:
+        """What this session was given, with its own paths named, so G3 can compare rows (DESIGN 7)."""
+
+        def named(path: Path | str) -> str:
+            return str(path).replace(str(trial), "<trial>").replace(str(self.stores), "<stores>")
+
+        # The skill index is the one allowed difference; digits go too, since the prompt names the date and time.
+        system = [
+            re.sub(r"\d", "0", re.sub(r"<available_skills>.*?</available_skills>", "<skills>", text, flags=re.S))
+            for text in prompts
+        ]
+        return {
+            "prompt_without_tool": prompt.replace(TOOL_SENTENCE[row.kind], "<tool>"),
+            "env": dict(tools.env),
+            "writable": [(named(a), b) for a, b in tools.writable],
+            "read_only_at": [(named(a), b) for a, b in tools.read_only_at],
+            "overlays": [(named(a), b) for a, b in tools.overlays],
+            "system_prompt_sha256": hashlib.sha256("\n=====\n".join(system).encode()).hexdigest(),
+            "hermes_config_sha256": hashlib.sha256(HERMES_CONFIG.encode()).hexdigest(),
+        }
 
     def record_ids(self) -> tuple[str, ...]:
         """Generator ids: none may reach a session (DESIGN 3.3)."""
@@ -435,9 +485,22 @@ def quota_refused(trial: Path) -> bool:
     return bool(QUOTA.search(text)) or "HTTP 429" in text or CLAUDE_LIMIT in text
 
 
-def copy_linked(source: Path, into: Path) -> None:
-    """The archive per session as hard links: no copy cost, and the jail mounts the workspace, not the source."""
-    shutil.copytree(source, into, copy_function=os.link)
+def shim_state_ok(out: Path) -> bool:
+    """The shim's running count matches its own log: a session that rewrote /out/shim-state.json is caught."""
+    state, log = out / "shim-state.json", out / "calls.jsonl"
+    if not state.exists():
+        return not log.exists() or all(
+            json.loads(line).get("kind") not in ("memory", "orientation")
+            for line in log.read_text().splitlines()
+            if line.strip()
+        )
+    try:
+        held = json.loads(state.read_text())
+    except json.JSONDecodeError:
+        return False
+    rows = [json.loads(line) for line in log.read_text().splitlines() if line.strip()] if log.exists() else []
+    ran = [r for r in rows if not r.get("stopped")]
+    return all(held.get(kind) == sum(r.get("kind") == kind for r in ran) for kind in ("memory", "orientation"))
 
 
 def skill_index(prompts: list[str]) -> list[str]:

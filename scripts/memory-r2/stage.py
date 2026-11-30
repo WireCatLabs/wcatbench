@@ -120,8 +120,7 @@ def stage(args: argparse.Namespace) -> int:
     score = report.scores(results, verdicts, FREE_ROWS)
     unanswerable = {q for q in questions if bank.slot(q).get("type") == "unanswerable"}
     sheets_text = "\n".join(a["text"] for s in sheets for a in s["answers"])
-    parity = {"ok": True, "detail": ["prompt hash and Hermes config are one text per row (round config)"]}
-    gates = report.gates(results, verdicts, stats, unanswerable, sheets_text, parity)
+    gates = report.gates(results, verdicts, stats, unanswerable, sheets_text, None)
     (folder / "results.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in results))
     (folder / "tables.json").write_text(
         json.dumps({"scores": score, "behaviour": stats, "gates": gates}, ensure_ascii=False, indent=1, default=str)
