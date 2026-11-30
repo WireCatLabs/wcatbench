@@ -148,8 +148,8 @@ def build_specs(plan: dict[str, Any], keys: list[dict[str, Any]], size: str, see
                 out.append(by_place[place])
             target = by_place[place]
             # A planted fact may take 2-3 short messages, said inside ordinary chatter.
-            target["n"] = max(target["n"], 3 * len(target["plants"]) + 2 if target["sub"] != "tg_channel" else 1)
             target["plants"].append(plant)
+            target["n"] = max(target["n"], 2 * len(target["plants"]) + 2 if target["sub"] != "tg_channel" else 1)
             if row.get("time") and row["time"] < target["start"]:
                 target["start"] = row["time"]
             continue
