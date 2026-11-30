@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from wcatbench.datasets.archive_round import llm
+from wcatbench.datasets.archive_round.specs import PROFILE_ROW, chat_style, load_profile
 
 # Characters of output a batch aims at, and the most specs in one batch, per kind.
 BUDGET = {
@@ -62,7 +63,8 @@ STYLE = """Ты пишешь архив вымышленного человек�
 - О людях пишут по имени или коротким именем, иногда именем и фамилией, если человек не из чата.
 - В большой группе много авторов, которые друг друга почти не знают, шутки и эмодзи, офтоп, на вопрос отвечают
   несколько человек по-разному. Если в чате есть бот, он изредка пишет служебные сообщения (author: bot).
-- Посты в каналах длинные и оформленные, как настоящие посты.
+- Посты в каналах разной длины: половина короче 130 знаков (анонс, ссылка с одной фразой, короткая новость), четверть
+  длиннее 450 знаков (оформленный пост).
 
 Письма: человеческие письма по делу, с темой как у людей, иногда с цитатой прошлого письма через «>»; длина разная,
 от двух строк до развёрнутого письма. Автоматические рассылки и уведомления длинные и шаблонные, как у настоящих
@@ -75,7 +77,9 @@ STYLE = """Ты пишешь архив вымышленного человек�
 - Значение события (сумма, дата, время, число, имя, название) пиши ровно как в задании хотя бы в одной записи.
 - В поле events каждой записи перечисли id событий, которые в ней звучат или обсуждаются (пусто, если ни одно).
   Не повторяй значение события в записях, где этого события нет.
-- Записи о событиях по длине и виду такие же, как остальные: обычная жизнь, а не объявления.
+- Записи о событиях по длине и виду такие же, как остальные: обычная жизнь, а не объявления. У события в чате указана
+  длина: держись её. Короткое событие — одна реплика без подробностей («перенёс на чт 18:00»); событие можно
+  разбить на два-три коротких сообщения подряд, тогда отметь событие в каждом из них.
 
 Ещё:
 - Не пиши телефоны, адреса почты, ссылки, номера карт и паспортов: их подставит скрипт. Не упоминай реальных
@@ -242,6 +246,26 @@ def has_bot(chat: dict[str, Any]) -> bool:
     return bool(chat.get("bot")) or (str(chat.get("kind", "")).endswith("group") and pick(chat["key"], 3) == 0)
 
 
+PROFILE_LENGTHS: dict[str, dict[str, float]] = {}
+
+
+def event_length(spec: dict[str, Any], event_id: str) -> str:
+    """A length for one chat event, drawn from the owner's message lengths for that chat type and seeded by the event:
+    events must be as short or as long as the messages around them (pilot: event messages ran twice as long)."""
+    row = PROFILE_ROW.get(spec["sub"], "")
+    if row not in PROFILE_LENGTHS:
+        PROFILE_LENGTHS[row] = dict(chat_style(load_profile(), row).get("length") or {})
+    cuts = PROFILE_LENGTHS[row]
+    if not cuts:
+        return ""
+    u = random.Random(f"{spec['id']}:{event_id}").random()  # noqa: S311  # nosec B311
+    if u < 0.5:
+        return f", коротко: до {max(40, int(cuts['p50']))} знаков"
+    if u < 0.75:
+        return f", обычно: {max(60, int(cuts['p50']))}–{max(130, int(cuts['p75']))} знаков"
+    return f", подробно: больше {max(130, int(cuts['p75']))} знаков"
+
+
 def describe(spec: dict[str, Any], plan: dict[str, Any]) -> str:
     """The same lines for every spec; events, when a spec has them, in one list."""
     people = {p["key"]: p for p in plan["people"]} | {"owner": plan["owner"]}
@@ -285,7 +309,8 @@ def describe(spec: dict[str, Any], plan: dict[str, Any]) -> str:
         project = projects[spec["project"]]
         lines.append(f"проект в фоне: {project['name']} (как называют: {', '.join(project['aliases'])})")
     for event in spec.get("events", []):
-        lines.append(f"событие {event['id']} (автор {event['author']}): {event['text']}")
+        size = event_length(spec, event["id"]) if spec["kind"] == "message" else ""
+        lines.append(f"событие {event['id']} (автор {event['author']}{size}): {event['text']}")
     return "\n".join(line for line in lines if line)
 
 
@@ -316,6 +341,9 @@ PILOT_MIX = {
 }
 
 
+PILOT_PAIRS = 3
+
+
 def pilot_batches(
     all_batches: list[dict[str, Any]], limit: int, seed: int, events: list[dict[str, Any]] | None = None
 ) -> set[str]:
@@ -337,8 +365,9 @@ def pilot_batches(
                 series.setdefault(event["series"], []).extend(event["places"])
         groups["aggregation"] = list(series.values())
         for name in sorted(groups):
-            places = rng.choice(groups[name])
-            chosen |= {batch_of[s] for s in places if s in batch_of}
+            # Three per relation: one pair left a type with one candidate, and the picker can reject it (pilot r1).
+            for places in rng.sample(groups[name], min(PILOT_PAIRS, len(groups[name]))):
+                chosen |= {batch_of[s] for s in places if s in batch_of}
     scale = max(0.0, limit - len(chosen)) / sum(PILOT_MIX.values())
     for name, count in PILOT_MIX.items():
         pool = sorted(b["id"] for b in all_batches if b["family"] == name and b["id"] not in chosen)
