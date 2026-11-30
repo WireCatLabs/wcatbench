@@ -121,6 +121,10 @@ def stage(args: argparse.Namespace) -> int:
     unanswerable = {q for q in questions if bank.slot(q).get("type") == "unanswerable"}
     sheets_text = "\n".join(a["text"] for s in sheets for a in s["answers"])
     gates = report.gates(results, verdicts, stats, unanswerable, sheets_text, None)
+    review = ROOT / "reviews" / f"stage-{args.stage}-{args.size}.md"
+    if review.exists():
+        first = review.read_text().splitlines()[0].strip()
+        gates["G8 review"] = {"ok": first == "verdict: go", "detail": [f"{review}: {first}"]}
     (folder / "results.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in results))
     (folder / "tables.json").write_text(
         json.dumps({"scores": score, "behaviour": stats, "gates": gates}, ensure_ascii=False, indent=1, default=str)
