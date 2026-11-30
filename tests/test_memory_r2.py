@@ -658,3 +658,11 @@ def describe_chat_kinds():
             "metadata": {"chat_type": chat_type},
         }
         assert memory_r2_archive.R2WcatBuild.record(row).metadata["chat_kind"] == kind
+
+
+def describe_file_tests():
+    def it_does_not_count_a_file_test():
+        key = memory_r2.VIEWS["key"]
+        assert classify_piece("if [ -f memory/context.md ]", key) == "free"
+        assert classify_piece("test -e memory/context.md", key) == "free"
+        assert classify_piece("if cat memory/context.md", key) == "memory"

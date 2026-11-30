@@ -161,6 +161,17 @@ known_risks:
       G3 compares a hash of the system prompt with digits and the skill index removed; other per-session text in the
       prompt would make G3 fail falsely. Read the prompts before trusting a G3 failure. G3 does not yet compare
       mounts or the env Hermes' shell sees.
+  - id: RISK-14
+    what: >-
+      Hermes adds tool_search, tool_describe and tool_call to every row; same for all rows, so parity holds.
+  - id: RISK-15
+    what: >-
+      Relative dates: the corpus ends 2026-11-14 and sessions run on the real date. k08 («в прошлом месяце»,
+      evidence from June) and k28 («сегодня») read against the session's own today. Fixing the date with faketime
+      would also move the clock Codex checks its sign-in with, so it is not done. The wording is data: the owner's
+      call. Same for every row.
+  - id: RISK-16
+    what: wcat prints times in UTC and the masks leave [masked] where a ref was; a judge could group wcat answers.
   - id: RISK-8-turns
     what: turns_capped is guessed from 25 tool calls and stdout text, not from Hermes' exit reason.
 

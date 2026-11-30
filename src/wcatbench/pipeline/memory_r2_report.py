@@ -141,8 +141,9 @@ def gates(
             g4.append(f"{row}: {s['search_limit_over_20_share']:.0%} of searches used --limit > 20")
     # DESIGN 7: a breach caused by a row's normal output is reported, not a stop; the ceiling's raw search over the
     # whole export is the design's own example.
-    stops = [line for line in g4 if not line.startswith("ceiling:")]
-    reported = [f"{line} (reported: the ceiling's raw search output)" for line in g4 if line.startswith("ceiling:")]
+    raw_output = [line for line in g4 if line.startswith("ceiling:") and "over 12,000 characters" in line]
+    stops = [line for line in g4 if line not in raw_output]
+    reported = [f"{line} (reported: the ceiling's raw search output)" for line in raw_output]
     out["G4 behaviour"] = {"ok": not stops, "detail": stops + reported}
     g5 = []
     for judge, by_key in verdicts.items():

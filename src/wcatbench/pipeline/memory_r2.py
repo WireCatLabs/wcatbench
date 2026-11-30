@@ -348,7 +348,7 @@ class R2Round:
             saved = trial / "system-prompt.txt"
             if cached.get("inputs") and saved.exists():
                 cached["inputs"]["system_prompt_sha256"] = prompts_digest(saved.read_text().split("\n\n=====\n\n"))
-            return cached
+            return self.recount(cached, row, trial)
         if trial.exists():
             shutil.move(str(trial), str(trial.with_name(f"{trial.name}.aborted-{int(time.time())}")))
         trial.mkdir(parents=True)
@@ -437,6 +437,25 @@ class R2Round:
             "system_prompt_sha256": prompts_digest(prompts),
             "hermes_config_sha256": hashlib.sha256(HERMES_CONFIG.encode()).hexdigest(),
         }
+
+    def recount(self, result: dict[str, Any], row: Row, trial: Path) -> dict[str, Any]:
+        """A finished session counted again under the current rule, so a harness fix reaches every stage."""
+        after = trial / "hermes-home-after" / "state.db"
+        if not after.exists():
+            return result
+        count = count_session(after, trial / "out" / "calls.jsonl", VIEWS[row.kind])
+        result["calls"] |= {
+            "memory": count.memory,
+            "orientation": count.orientation,
+            "counted": count.counted,
+            "counted_big": count.counted_big,
+            "over_stop": count.over_stop,
+            "stopped": count.stopped,
+            "chars": count.chars,
+            "unmatched_shim": count.unmatched_shim,
+        }
+        result["per_call"] = count.per_call
+        return result
 
     def record_ids(self) -> tuple[str, ...]:
         """Generator ids: none may reach a session (DESIGN 3.3)."""

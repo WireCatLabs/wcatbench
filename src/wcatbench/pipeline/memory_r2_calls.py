@@ -429,8 +429,12 @@ def classify_piece(piece: str, view: MemoryView, depth: int = 0, cwd: str = WORK
     if HEREDOC.search(piece) and re.search(r"(^|\s)(cat|tee)\b[^\n]*>", piece.split("\n", 1)[0]):
         return "free"
     words = words_of(piece.split("\n", 1)[0]) if HEREDOC.search(piece) else words_of(piece)
-    while words and (re.fullmatch(r"\w+=.*", words[0]) or words[0] in ("do", "then", "else", "{", "(", "!", "time")):
+    keywords = ("do", "then", "else", "{", "(", "!", "time", "if", "elif", "while", "until")
+    while words and (re.fullmatch(r"\w+=.*", words[0]) or words[0] in keywords):
         words = words[1:]
+    # A file test (`[ -f x ]`, `test -e x`) asks whether a file is there; it reads nothing.
+    if words and words[0] in ("[", "[[", "test"):
+        return "free"
     if not words:
         return "free"
     head = Path(words[0]).name
