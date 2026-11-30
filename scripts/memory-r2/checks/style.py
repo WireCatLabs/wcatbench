@@ -76,7 +76,15 @@ def giveaway(data: Data) -> Result:
         for group, auc in numbers[form].items()
         if isinstance(auc, float) and auc > 0.70
     ]
+    untested = sorted(
+        f"{form} {group}"
+        for form in ("primary", "matched")
+        for group, auc in numbers[form].items()
+        if isinstance(auc, str)
+    )
+    numbers["not tested (too few records)"] = untested
     summary = f"primary {numbers['primary'].get('all')}, matched {numbers['matched'].get('all')} (all kinds)"
+    summary += f"; {len(untested)} groups not tested" if untested else ""
     return Result("style.giveaway", not problems, summary, problems, numbers)
 
 

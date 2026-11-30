@@ -76,7 +76,7 @@ class Picker:
         corpus = [json.loads(line) for line in (folder / "corpus.jsonl").read_text().splitlines()]
         self.tags = json.loads((folder / "tags.json").read_text())
         world = json.loads((folder.parent / "world" / "world-a1.json").read_text())
-        self.data = Data(folder, folder.name, corpus, {}, [], world)
+        self.data = Data(folder, folder.name, corpus, self.tags, [], world)
         self.by_id = {r["id"]: r for r in corpus}
         self.ledger = {e["id"]: e for e in json.loads((folder / "ledger.json").read_text())}
         self.records: dict[str, list[str]] = defaultdict(list)
@@ -145,14 +145,19 @@ class Picker:
         for e in events:
             side_b = e.get("side") == "b"
             pair = self.ledger.get(e.get("pair") or "")
-            if (e["rel"] == "single" and e.get("entity") and e.get("value")) or (
-                e["rel"] == "payment" and not e.get("series") and e["counterparty"] in self.people
-            ):
+            if e["rel"] == "single" and self.entity(e) and e.get("value"):
+                # A template notice («отзыв студента», «аренда кортов») recurs at 10x: only a distinct number makes
+                # an automated mail a single fact (review FIND-2).
+                if e["family"] != "auto" or any(distinctive(f) for f in self.forms(e)):
+                    out["single"].append({"type": "single", "evidence": [e["id"]], "traps": []})
+            elif e["rel"] == "payment" and not e.get("series") and e["counterparty"] in self.people:
                 out["single"].append({"type": "single", "evidence": [e["id"]], "traps": []})
             elif e["rel"] == "update" and side_b and pair:
                 out["update"].append({"type": "update", "evidence": [e["id"]], "traps": [(pair["id"], "stale")]})
             elif e["rel"] == "cancel" and side_b and pair:
                 out["cancel"].append({"type": "cancel", "evidence": [e["id"]], "traps": [(pair["id"], "stale")]})
+            elif e["rel"] in ("lookalike", "nearname") and pair and not self.same_subject(e, pair):
+                continue
             elif e["rel"] == "lookalike" and pair and e.get("side") == "a":
                 target, other = (e, pair) if self.rng.random() < 0.5 else (pair, e)
                 out["lookalike"].append(
@@ -172,12 +177,42 @@ class Picker:
             elif e["rel"] == "link" and side_b and pair:
                 out["multisource"].append({"type": "multisource", "evidence": [pair["id"], e["id"]], "traps": []})
         series: dict[str, list[str]] = defaultdict(list)
+        outside: dict[str, str] = {}
         for e in events:
-            if e.get("series"):
+            if e.get("series") and e.get("outside"):
+                outside[e["series"]] = e["id"]
+            elif e.get("series"):
                 series[e["series"]].append(e["id"])
-        for ids in series.values():
-            out["aggregation"].append({"type": "aggregation", "evidence": sorted(ids), "traps": []})
+        for name, ids in series.items():
+            traps = [(outside[name], "near_value")] if name in outside else []
+            out["aggregation"].append({"type": "aggregation", "evidence": sorted(ids), "traps": traps})
         return out
+
+    def near_trap(self, cand: dict[str, Any], used_events: set[str], used_records: set[str]) -> str:
+        """A verified event about the key's entity, not used by any key, whose records hold none of the key's values;
+        one with the same kind of number first."""
+        ev = [self.ledger[i] for i in cand["evidence"]]
+        entity = self.entity(ev[0])
+        mine = {rid for e in ev for rid in self.records[e["id"]]}
+        options = []
+        for event in self.ledger.values():
+            if event["id"] in used_events or event["id"] in cand["evidence"] or self.entity(event) != entity:
+                continue
+            records = set(self.records.get(event["id"], []))
+            if not records or records & (used_records | mine) or not self.verified(event["id"]):
+                continue
+            if any(self.holds(rid, e) for rid in records for e in ev):
+                continue
+            options.append(event)
+        if not options:
+            return ""
+        self.rng.shuffle(options)
+        options.sort(key=lambda e: e.get("number") != ev[0].get("number"))
+        return str(options[0]["id"])
+
+    def same_subject(self, a: dict[str, Any], b: dict[str, Any]) -> bool:
+        """A pair's trap competes only when both sides talk about the same thing (review BUG-2)."""
+        return bool((lemmas(a.get("subject", "")) - STOP) & (lemmas(b.get("subject", "")) - STOP))
 
     def check(self, cand: dict[str, Any], used_events: set[str], used_records: set[str]) -> str:
         ids = cand["evidence"] + [t for t, _ in cand["traps"]]
@@ -192,7 +227,12 @@ class Picker:
         if cand["type"] == "unanswerable":
             lure = self.ledger[cand["traps"][0][0]]
             asked = cand["asked"]
+            subject = lemmas(lure.get("subject", "")) - STOP
             for rid in self.by_id:
+                # The asked project may hold another value on the same subject: then it is answerable (RISK-6).
+                record_lemmas = self.data.lemmas_of(self.by_id[rid])
+                if rid not in allowed and subject and subject <= record_lemmas and self.mentions(rid, asked):
+                    return "unanswerable"
                 if self.holds(rid, lure) and self.mentions(rid, asked) and rid not in allowed:
                     return "unanswerable"
                 if rid in allowed and self.mentions(rid, asked) and self.holds(rid, lure):
@@ -206,7 +246,8 @@ class Picker:
             for rid, record in self.by_id.items():
                 if record["kind"] != "payment" or rid in allowed:
                     continue
-                if record["metadata"].get("counterparty") == name and record["timestamp"][:4] == year:
+                same = record["metadata"].get("counterparty") == name or self.mentions(rid, first["counterparty"])
+                if same and record["timestamp"][:4] == year:
                     return "closed world"
         for event_id in ids:
             event = self.ledger[event_id]
@@ -253,6 +294,11 @@ class Picker:
                 cand = (under or pool)[0]
                 pool.remove(cand)
                 why = self.check(cand, used_events, used_records)
+                if not why and not cand["traps"]:
+                    # Types without a trap by relation get a near value: another event about the same entity.
+                    trap = self.near_trap(cand, used_events, used_records)
+                    cand = cand | {"traps": [(trap, "near_value")]} if trap else cand
+                    why = "" if trap else "no trap"
                 ids = cand["evidence"] + [t for t, _ in cand["traps"]]
                 if not why:
                     after = role_kinds + self.kinds(ids)
@@ -345,6 +391,7 @@ def write(p: Picker, picked: list[dict[str, Any]], report: dict[str, Any]) -> No
                 "traps": trap_ids,
                 "trap_kinds": trap_kinds,
                 "missing_evidence": [],
+                "components": [{"event": e["id"], "forms": p.forms(e)} for e in ev] if computed else [],
                 "evidence_specs": [{"kind": e["family"], "states": e["text"], "event": e["id"]} for e in ev],
                 "trap_specs": [
                     {"kind": e["family"], "states": e["text"], "event": e["id"], "trap": label} for e, label in traps

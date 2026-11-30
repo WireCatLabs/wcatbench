@@ -347,7 +347,7 @@ def describe_archive_round() -> None:
         chat = world_.chats["dev"]
         rows = [export.message_row(world_, spec, chat, "Пётр Иванов", "10:00", f"текст {n}", []) for n in range(40)]
         source = export.message_row(
-            world_, spec | {"date": "2026-04-01"}, world_.chats["dm"], "Имя4", "09:00", "т", ["e1"]
+            world_, spec | {"date": "2026-04-01"}, world_.chats["news"], "Имя3", "09:00", "т", ["e1"]
         )
         shares = {"empty_text": 0.2, "media": 0.3, "link": 0.1, "forward": 0.1}
         out = export.entries(world_, spec, rows, [source], shares, random.Random(1))  # noqa: S311

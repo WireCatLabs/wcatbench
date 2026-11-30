@@ -28,14 +28,17 @@ from wcatbench.datasets.archive_round import llm, world
 from wcatbench.datasets.archive_round.specs import people_index
 
 # Event slots per spec: (chance of at least one, events per written record beyond the first).
+# Pilot 1: with about 0.35 events per chat message, 41 % of work-group text messages and 20 % of large-group ones
+# carried an event, and fact-carrying messages against plain chatter gave the giveaway 0.75 on chats. Real chat-days
+# are mostly about something, so most messages now carry a small everyday event.
 DENSITY = {
-    "work_group": (0.95, 0.35),
-    "work_dialog": (0.95, 0.35),
-    "personal_dialog": (0.75, 0.25),
-    "personal_group": (0.75, 0.25),
-    "large_group": (0.7, 0.12),
-    "channel": (0.45, 0.0),
-    "human": (0.95, 0.4),
+    "work_group": (0.98, 0.7),
+    "work_dialog": (0.98, 0.7),
+    "personal_dialog": (0.9, 0.6),
+    "personal_group": (0.9, 0.6),
+    "large_group": (0.95, 0.45),
+    "channel": (0.85, 0.0),
+    "human": (0.95, 0.5),
     "auto": (0.6, 0.0),
     "calendar": (1.0, 0.0),
     "call": (0.35, 0.0),
@@ -51,13 +54,13 @@ EXTRA_CAP = {"video": 1, "document": 1}
 # Chance that an event carries a number, by where it is first said (owner's profile: digits in about a quarter of
 # chat messages, money in 2-3 % of 1-1 and small-group messages).
 NUMBER = {
-    "work_group": 0.3,
-    "work_dialog": 0.3,
-    "personal_dialog": 0.15,
-    "personal_group": 0.15,
-    "large_group": 0.3,
-    "channel": 0.45,
-    "human": 0.35,
+    "work_group": 0.15,
+    "work_dialog": 0.15,
+    "personal_dialog": 0.08,
+    "personal_group": 0.08,
+    "large_group": 0.15,
+    "channel": 0.3,
+    "human": 0.3,
     "auto": 0.6,
     "calendar": 0.1,
     "call": 0.2,
@@ -70,13 +73,18 @@ NUMBER = {
 }
 # Which number, given one. Money is rarer in chats than in mail and documents.
 NUMBER_TYPES = {
-    "chat": {"SUM": 0.12, "DATE": 0.3, "TIME": 0.25, "COUNT": 0.25, "PCT": 0.08},
+    "chat": {"SUM": 0.25, "DATE": 0.25, "TIME": 0.2, "COUNT": 0.22, "PCT": 0.08},
     "other": {"SUM": 0.3, "DATE": 0.25, "TIME": 0.1, "COUNT": 0.25, "PCT": 0.1},
 }
 
 # Events of each relation the assignment aims at, before standalone facts fill the rest.
-WANT = {"update": 32, "cancel": 16, "lookalike": 22, "oneside": 26, "nearname": 16, "link": 26, "sequel": 22}
-SERIES = 8  # payment series to one counterparty (aggregation)
+# About 8x the bank's quota per type, so the picker's rejection rules still leave a random choice (review RISK-5).
+WANT = {"update": 48, "cancel": 24, "lookalike": 32, "oneside": 40, "nearname": 24, "link": 40, "sequel": 32}
+# Payment series of three debits to one counterparty in one year, plus one in another year (aggregation). 60
+# payments at 1x hold at most 12 series with their outside payment, so aggregation keeps a 4x margin, not 5x.
+SERIES = 12
+# A change, cancellation, sequel or linked step follows its first event within this many days (review BUG-3).
+FOLLOW = (6, 90)
 SECOND_PLACE = 0.2  # a standalone event also said in a second thread later
 
 
@@ -196,11 +204,15 @@ class Assign:
                 first = self.pick(self.open(project=project, no_auto=True))
                 if not first:
                     continue
-                rule: dict[str, Any] = {"project": project, "no_auto": True}
+                start = date.fromisoformat(first["date"])
+                rule: dict[str, Any] = {
+                    "project": project,
+                    "no_auto": True,
+                    "after": (start + timedelta(days=FOLLOW[0] if rel != "link" else 0)).isoformat(),
+                    "before": (start + timedelta(days=FOLLOW[1])).isoformat(),
+                }
                 if rel in ("update", "cancel", "link"):
                     rule["not_family"] = family(first)
-                if rel != "link":
-                    rule["after"] = (date.fromisoformat(first["date"]) + timedelta(days=6)).isoformat()
                 second = self.pick([s for s in self.open(**rule) if s["id"] != first["id"]])
                 if not second:
                     continue
@@ -226,7 +238,12 @@ class Assign:
             elif rel == "nearname":
                 person = self.rng.choice(list(near))
                 first = self.pick(self.open(person=person, no_auto=True))
-                second = self.pick(self.open(person=near[person], no_auto=True))
+                if not first:
+                    continue
+                # Both sides in the same project when the two people share one, so the subjects can match (BUG-2).
+                second = self.pick(
+                    self.open(person=near[person], project=first.get("project"), no_auto=True)
+                ) or self.pick(self.open(person=near[person], no_auto=True))
                 if not first or not second or first["id"] == second["id"]:
                     continue
                 a = self.add(first, rel, side="a", person=person, entity=person)
@@ -253,10 +270,34 @@ class Assign:
             if not years:
                 break
             year = self.rng.choice(years)
-            take = by_year[year][: self.rng.choice([3, 3, 4])]
+            take = by_year[year][:3]
             by_year[year] = by_year[year][len(take) :]
+            # One more payment to the same person in another year: the near value a careless sum would add.
+            other_years = [y for y, items in by_year.items() if y != year and items]
+            if other_years:
+                extra = by_year[self.rng.choice(other_years)].pop()
+                extra["people"] = ["owner", person]
+                self.add(
+                    extra,
+                    "payment",
+                    series=f"s{n + 1}",
+                    outside=True,
+                    counterparty=person,
+                    person="owner",
+                    number=None,
+                    direction="debit",
+                )
             for item in take:
-                self.add(item, "payment", series=f"s{n + 1}", counterparty=person, person="owner", number=None)
+                item["people"] = ["owner", person]
+                self.add(
+                    item,
+                    "payment",
+                    series=f"s{n + 1}",
+                    counterparty=person,
+                    person="owner",
+                    number=None,
+                    direction="debit",
+                )
         others = [p for p in persons if p not in used]
         orgs = sorted({p.get("org") or "" for p in self.people.values()} - {"", "семья", "друзья", "дом"})
         for items in by_year.values():
@@ -267,7 +308,10 @@ class Assign:
                     who = others.pop()
                 else:
                     who = self.rng.choice(orgs)
-                self.add(item, "payment", counterparty=who, person="owner", number=None)
+                if who in self.people:
+                    item["people"] = ["owner", who]
+                direction = "debit" if self.rng.random() < 0.8 else "credit"
+                self.add(item, "payment", counterparty=who, person="owner", number=None, direction=direction)
 
     def rest(self) -> None:
         for item in self.specs:
@@ -345,17 +389,19 @@ a call, a meeting, a document, a note, a task or a payment. For every slot write
     changed);
   - "cancel": side b cancels side a (same subject; b has no value of its own: its value is the word that says it is
     cancelled, «отменили», «не будет», «отказались»);
-  - "lookalike": a and b are the same kind of subject in two look-alike projects, with different values;
+  - "lookalike": a and b are the same subject in two look-alike projects (b copies a's subject word for word), with
+    different values;
   - "oneside": a subject that this project has and its look-alike project ("absent") does not; nothing in the text
     may say the look-alike has it too;
-  - "nearname": a and b are said by or about two different people with near names, the same kind of subject, different
-    values;
+  - "nearname": a and b are said by or about two different people with near names; b has the same subject as a
+    (copy a's subject word for word) and another value;
   - "link": b is a later or parallel step that refers to a (a payment after a meeting, a mail after a call): b's text
     names what a decided, so a question needs both;
   - "sequel": b is a later step of the same matter as a (a launch after a decision, a delivery after an order).
-  - "payment": a bank payment to or from "counterparty"; "text" says what it is for in a few words (no amount: the
-    script adds it), "value" is the purpose as a short phrase; in a series, each payment of the series is for a
-    similar thing in a different month.
+  - "payment": a bank payment; "direction" debit means the owner pays "counterparty", credit means "counterparty"
+    pays the owner (a refund, a debt returned, a fee received); "text" says who pays whom for what in a few words (no
+    amount: the script adds it), "value" is the purpose as a short phrase; in a series, each payment of the series is
+    for a similar thing in a different month.
 - Values differ between all slots: no two slots share a value phrase.
 
 Slots:
@@ -380,7 +426,7 @@ def slot_line(event: dict[str, Any], plan: dict[str, Any], by_id: dict[str, dict
     item["people"] = [who(k) for k in event["people"][:6]]
     if event.get("number"):
         item["number"] = event["number"]
-    for name in ("side", "pair", "absent", "series"):
+    for name in ("side", "pair", "absent", "series", "direction"):
         if event.get(name):
             item[name] = event[name]
     if event.get("counterparty"):
@@ -523,8 +569,11 @@ def values(size_dir: Path, events: list[dict[str, Any]], seed: int) -> tuple[lis
         forms: list[str] = []
         if kinds:
             pair = by_id.get(event.get("pair") or "")
+            # The date a change or cancellation is about lies after the change itself (review BUG-3).
+            later = by_id.get(event.get("pair") or "") if event["rel"] in ("update", "cancel") else None
+            anchor = event | {"date": later["date"]} if later and event.get("side") == "a" else event
             while True:
-                shown, forms = draw_value(kinds[0], event, rng)
+                shown, forms = draw_value(kinds[0], anchor, rng)
                 clash = shown in taken or (pair and pair.get("shown") == shown)
                 if not clash or (kinds[0] in ("TIME", "DATE") and not (pair and pair.get("shown") == shown)):
                     break
@@ -540,7 +589,7 @@ def values(size_dir: Path, events: list[dict[str, Any]], seed: int) -> tuple[lis
             while f"{event['amount']:,}".replace(",", " ") in taken:
                 event["amount"] += 10
             taken.add(f"{event['amount']:,}".replace(",", " "))
-            event["direction"] = "debit" if rng.random() < 0.8 else "credit"
+            event.setdefault("direction", "debit")
         out.append(
             event
             | {

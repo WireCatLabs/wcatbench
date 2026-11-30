@@ -366,6 +366,41 @@ def chance(rng: random.Random, value: float) -> int:
     return whole + (1 if rng.random() < value - whole else 0)
 
 
+def related(world_: World, chat: dict[str, Any], other_key: str) -> bool:
+    """Where a forward may come from: a channel, a chat of the same project, or a chat sharing someone besides the
+    owner (review FIND-3)."""
+    other = world_.chats.get(other_key) or {}
+    if other.get("type") == "channel":
+        return True
+    if chat.get("project") and other.get("project") == chat.get("project"):
+        return True
+    return bool((set(chat["members"]) & set(other.get("members") or [])) - {"owner"})
+
+
+DIGITS = re.compile(r"(?<=\d)[ \u00a0.](?=\d{3}\b)")
+
+
+def holds_number(text: str, forms: list[str]) -> bool:
+    flat = DIGITS.sub("", text.lower())
+    return any(
+        re.search(rf"(?<![\w]){re.escape(DIGITS.sub('', f.lower()))}(?![\w])", flat)
+        for f in forms
+        if re.search(r"\d", f)
+    )
+
+
+def tag_values(rows: list[dict[str, Any]], spec: dict[str, Any], ledger: dict[str, dict[str, Any]]) -> None:
+    """A record in the thread that holds an event's number is a record of that event, tagged or not: the script
+    decides from the text, the same way for every event (review BUG-4)."""
+    for event in spec.get("events", []):
+        forms = (ledger.get(event["id"]) or {}).get("forms") or []
+        if not any(re.search(r"\d", f) for f in forms):
+            continue
+        for row in rows:
+            if event["id"] not in row["events"] and holds_number(row.get("raw") or row["text"], forms):
+                row["events"] = [*row["events"], event["id"]]
+
+
 def entries(
     world_: World,
     spec: dict[str, Any],
@@ -391,7 +426,11 @@ def entries(
             row = message_row(world_, spec, chat, row["author"], row["timestamp"][11:16], text, row["events"])
         out.append(row)
     authors = [world_.name(p) for p in (chat["members"][:1] if chat["type"] == "channel" else spec["people"])]
-    earlier = [r for r in pool if r["timestamp"] < out[0]["timestamp"] and r["source"] != chat["title"]]
+    earlier = [
+        r
+        for r in pool
+        if r["timestamp"] < out[0]["timestamp"] and r["source"] != chat["title"] and related(world_, chat, r["thread"])
+    ]
     added: list[tuple[str, list[str]]] = []
     added += [(media_entry(rng), []) for _ in range(chance(rng, empty * total))]
     added += [(link(rng), []) for _ in range(chance(rng, links / 2 * total))]
@@ -479,6 +518,10 @@ def build(world_dir: Path, size_dir: Path, size: str, seed: int, partial: bool =
         rendered[spec["id"]] = [
             row | {"spec": spec["id"], "text": clean(row["text"], world_)} for row in render(world_, spec, records, rng)
         ]
+    ledger_path = size_dir / "ledger.json"
+    ledger = {e["id"]: e for e in json.loads(ledger_path.read_text())} if ledger_path.exists() else {}
+    for spec_id, spec_rows in rendered.items():
+        tag_values(spec_rows, spec_of[spec_id], ledger)
     pool = [r for rows in rendered.values() for r in rows if r["kind"] == "message" and 20 <= len(r["raw"]) <= 600]
     rows: list[dict[str, Any]] = []
     for spec_id, spec_rows in rendered.items():

@@ -49,6 +49,8 @@ STYLE = """Ты пишешь архив вымышленного человек�
 - У каждого участника своя манера, она указана у него в списке участников; держись её. Опечатки бывают, но не в
   каждом сообщении. Тот, кто дробит мысль, шлёт 2–5 коротких сообщений подряд и поправляет себя следующим
   («*завтра»); тот, кто пишет длинно, пишет реже, но законченно. Примерно каждое пятое сообщение — всё строчными.
+- Люди не чередуются строго: примерно в трети случаев автор шлёт два-три сообщения подряд, прежде чем ответит
+  другой.
 - Отвечают с цитатой: reply_to — номер (с нуля) более раннего сообщения этого же дня, на которое это ответ, иначе -1.
   В личных чатах цитатой отвечают редко (одно сообщение из двенадцати), в группах — одно из четырёх, в большой
   группе — одно из трёх.
@@ -314,14 +316,33 @@ PILOT_MIX = {
 }
 
 
-def pilot_batches(all_batches: list[dict[str, Any]], limit: int, seed: int) -> set[str]:
-    """A seeded random draw of batches, stratified by family, so a pilot sees chats, mail and the rare kinds."""
+def pilot_batches(
+    all_batches: list[dict[str, Any]], limit: int, seed: int, events: list[dict[str, Any]] | None = None
+) -> set[str]:
+    """A seeded random draw of batches. With the ledger at hand, it first takes one random pair of each relation and
+    one payment series and writes every batch that holds a side of them (review RISK-1: batches drawn alone almost
+    never hold both sides of a pair), then fills up to `limit` with batches drawn by family."""
     rng = random.Random(seed)  # noqa: S311  # nosec B311
-    scale = limit / sum(PILOT_MIX.values())
     chosen: set[str] = set()
+    batch_of = {(s["id"] if isinstance(s, dict) else s): b["id"] for b in all_batches for s in b["specs"]}
+    if events:
+        groups: dict[str, list[list[str]]] = {}
+        by_id = {e["id"]: e for e in events}
+        series: dict[str, list[str]] = {}
+        for event in events:
+            if event.get("side") == "a" and event.get("pair") in by_id:
+                pair = [*event["places"], *by_id[event["pair"]]["places"]]
+                groups.setdefault(event["rel"], []).append(pair)
+            if event.get("series"):
+                series.setdefault(event["series"], []).extend(event["places"])
+        groups["aggregation"] = list(series.values())
+        for name in sorted(groups):
+            places = rng.choice(groups[name])
+            chosen |= {batch_of[s] for s in places if s in batch_of}
+    scale = max(0.0, limit - len(chosen)) / sum(PILOT_MIX.values())
     for name, count in PILOT_MIX.items():
-        pool = sorted(b["id"] for b in all_batches if b["family"] == name)
-        chosen |= set(rng.sample(pool, min(len(pool), max(1, round(count * scale)))))
+        pool = sorted(b["id"] for b in all_batches if b["family"] == name and b["id"] not in chosen)
+        chosen |= set(rng.sample(pool, min(len(pool), round(count * scale))))
     return chosen
 
 
@@ -386,7 +407,9 @@ def run(
     finished = done_batches(status_path)
     todo = [b for b in all_batches if b["id"] not in finished]
     if limit:
-        chosen = pilot_batches(all_batches, limit, 20261130)
+        ledger_path = size_dir / "ledger.json"
+        events = json.loads(ledger_path.read_text()) if ledger_path.exists() else None
+        chosen = pilot_batches(all_batches, limit, 20261130, events)
         (size_dir / "pilot.json").write_text(json.dumps(sorted(chosen)))
         todo = [b for b in todo if b["id"] in chosen]
     out = size_dir / "written"

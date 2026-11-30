@@ -259,5 +259,9 @@ class Data:
         return [t for t in mine if not any(t < o or t == o for o in others)] or mine
 
     def mentions(self, record: dict[str, Any], key: str) -> bool:
+        """The record names the entity in its text, or sits in a thread about that project: a chat's title tells the
+        reader what the chat is about even when no message names it (review RISK-2)."""
+        if (self.roles.get(record["id"]) or {}).get("topic") == key:
+            return True
         have = self.lemmas_of(record)
         return any(term <= have for term in self.entity_terms(key))

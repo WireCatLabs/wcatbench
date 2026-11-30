@@ -73,8 +73,28 @@ def holds(data: Data, record: dict[str, Any], forms: list[str]) -> bool:
     return any(w and w <= data.lemmas_of(record) for w in words)
 
 
+def in_context(data: Data, record: dict[str, Any], forms: list[str], entity: str) -> bool:
+    """A value said with its entity in one record: numbers of any size as normalised text, words by lemmas. Its own
+    code path, apart from the key picker's (review RISK-3)."""
+    if not forms or not data.mentions(record, entity):
+        return False
+    text = data.norm_of(record)
+    for form in forms:
+        if re.search(r"\d", form):
+            if has_form(text, form):
+                return True
+        else:
+            want = lemmas(form) - {"и", "в", "на", "с", "по", "за", "не", "до", "от", "для", "у", "к", "о"}
+            if want and want <= data.lemmas_of(record):
+                return True
+    return False
+
+
 def answers(data: Data) -> Result:
-    problems, lone, shared = [], {}, {}
+    """Each answerable key: its value is held by an evidence record, and neither its value nor its old value is said
+    with its entity anywhere outside its evidence and traps. A computed key (sum, interval, two sources) is checked
+    through each component fact as a single fact (design 4.7)."""
+    problems, lone = [], {}
     by_id = {r["id"]: r for r in data.corpus}
     for key in data.keys:
         if key["type"] == "unanswerable":
@@ -83,49 +103,33 @@ def answers(data: Data) -> Result:
         if key.get("missing_evidence"):
             problems.append(f"{key['id']}: evidence missing for {', '.join(key['missing_evidence'])}")
         allowed = set(evidence) | {t for t in key["traps"] if t}
-        forms = [f for f in key.get("value_forms") or [] if f and not weak(f)]
-        stale = [f for f in key.get("stale_forms") or [] if f and distinctive(f)]
-        outside = [f for f in forms if distinctive(f)]
-        if (
-            key["type"] not in ("aggregation", "temporal", "multisource")
-            and evidence
-            and forms
-            and not any(holds(data, by_id[e], forms) for e in evidence)
-        ):
+        forms = [f for f in key.get("value_forms") or [] if f]
+        if forms and evidence and not any(holds(data, by_id[e], forms) for e in evidence):
             problems.append(f"{key['id']}: no evidence record holds a value form")
         stale_traps = {t for t, kind in zip(key["traps"], key["trap_kinds"], strict=False) if t and kind == "stale"}
+        stale = [f for f in key.get("stale_forms") or [] if f]
+        components = [c["forms"] for c in key.get("components") or [] if c.get("forms")]
+        for part in components:
+            if not any(holds(data, by_id[e], part) for e in evidence):
+                problems.append(f"{key['id']}: no evidence record holds the component {part[0]!r}")
         count = 0
         for record in data.corpus:
             if record["id"] in allowed:
                 continue
             text = data.norm_of(record)
-            hit = [f for f in outside if has_form(text, f)]
-            planned = norm(data.planned_text(record))
-            if hit:
-                count += 1
-                if data.mentions(record, key["entity"]):
-                    if planned and any(has_form(planned, f) for f in hit):
-                        shared[key["id"]] = shared.get(key["id"], 0) + 1
-                    else:
-                        problems.append(f"{key['id']}: value in context outside evidence, record {record['id']}")
-            if (
-                stale
-                and record["id"] not in stale_traps
-                and any(has_form(text, f) for f in stale)
-                and data.mentions(record, key["entity"])
-                and not (planned and any(has_form(planned, f) for f in stale))
-            ):
-                problems.append(f"{key['id']}: old value in context outside its stale traps, {record['id']}")
+            count += any(has_form(text, f) for f in forms if distinctive(f))
+            for part in [forms, *components]:
+                if in_context(data, record, part, key["entity"]):
+                    problems.append(f"{key['id']}: value {part[0]!r} with its entity outside evidence, {record['id']}")
+            if record["id"] not in stale_traps and in_context(data, record, stale, key["entity"]):
+                problems.append(f"{key['id']}: old value with its entity outside its stale traps, {record['id']}")
         lone[key["id"]] = count
     return Result(
         "answers",
         not problems,
         f"{len(problems)} key-answer problems",
         problems[:40],
-        {
-            "answers.lone (value alone outside evidence, reported)": lone,
-            "shared (another key's planted record states the same value by plan, reported)": shared,
-        },
+        {"answers.lone (a distinctive value alone outside evidence, reported)": lone},
     )
 
 
