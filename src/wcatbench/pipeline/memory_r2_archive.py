@@ -555,8 +555,8 @@ class JailedWcat(WcatStore):
         title = safe_name(base, taken, "")
         self.state["titles"][title] = record.key
         front = ["---", f"date: {record.timestamp}"]
-        if record.author:
-            front.append(f"author: {record.author}")
+        if author := note_author(record):
+            front.append(f"author: {author}")
         path = self.inbox / folder / f"{title}.md"
         path.write_text("\n".join([*front, "---", "", record.text, ""]))
         moment = datetime.fromisoformat(record.timestamp).timestamp()
@@ -584,6 +584,15 @@ class JailedWcat(WcatStore):
         self.map_notes()
         self.save()
         return BatchReceipt(sent=tuple(r.key for r in records), refused={}, seconds=time.perf_counter() - started)
+
+
+def note_author(record: Record) -> str:
+    """The source the judge counts: the owner only exported the statement or call log."""
+    if record.kind == "payment" and (match := PAYMENT.match(record.text)):
+        return match["party"].strip()
+    if record.kind == "call" and (match := CALL.match(record.text)):
+        return match["name"].strip()
+    return record.author or ""
 
 
 def inside_env() -> dict[str, str]:

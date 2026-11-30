@@ -158,6 +158,14 @@ def describe_judge():
         assert "rg " not in out
         assert "Europe/Moscow" in out
 
+    def it_writes_the_judged_source_as_a_note_author():
+        rows = {r["id"]: r for r in memory_r2_archive.load(FIXTURE)}
+        authors = {
+            rid: memory_r2_archive.note_author(memory_r2_archive.R2WcatBuild.record(rows[rid]))
+            for rid in ("p01", "k01")
+        }
+        assert authors == {"p01": "ООО «Стеллаж-Про»", "k01": "Сергей Котов"}
+
     def it_names_who_counts_as_a_source():
         records = {r["id"]: r for r in memory_r2_archive.load(FIXTURE)}
         assert memory_r2_judge.who(records["p01"]) == ["ООО «Стеллаж-Про»"]

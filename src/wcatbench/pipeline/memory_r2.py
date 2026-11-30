@@ -410,6 +410,7 @@ class R2Round:
             "shim_state_ok": shim_state_ok(trial / "out"),
             "turns_capped": turns_capped(reply.stdout, count.tool_calls),
             "leaks": leaks,
+            "web": web_use(count.per_call),
             "skills_created": created,
             "skill_in_index": "wcat" in skills_seen,
             "skills_index": skills_seen,
@@ -455,6 +456,7 @@ class R2Round:
             "unmatched_shim": count.unmatched_shim,
         }
         result["per_call"] = count.per_call
+        result["web"] = web_use(count.per_call)
         return result
 
     def record_ids(self) -> tuple[str, ...]:
@@ -518,6 +520,14 @@ def prompts_digest(prompts: list[str]) -> str:
         for text in prompts
     )
     return hashlib.sha256("\n=====\n".join(parts).encode()).hexdigest()
+
+
+URL = re.compile(r"https?://([^/\s'\"<>)]+)")
+
+
+def web_use(per_call: list[dict[str, Any]]) -> list[str]:
+    """Hosts a session named in its terminal commands. The jail shares the network on purpose (RISK-4); reported."""
+    return sorted({host for call in per_call if call["tool"] == "terminal" for host in URL.findall(call["command"])})
 
 
 def shim_state_ok(out: Path) -> bool:

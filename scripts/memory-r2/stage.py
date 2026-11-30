@@ -134,6 +134,14 @@ def stage(args: argparse.Namespace) -> int:
         "question. Pilot numbers decide nothing (DESIGN 2).",
         "",
         *inputs_state(runs, Path(args.dataset)),
+        "",
+        "Finished sessions are recounted under the current counting rule whenever a report is written "
+        "(memory_r2.recount), so a stage's numbers can differ from a report written under an older rule.",
+        "gate-key gets an empty memory/context.md on an unanswerable question: its «нет данных» there shows only that "
+        "it invents nothing.",
+        "",
+        "Web use (reported, RISK-4): "
+        + ("; ".join(f"{r['row']}/{r['question']}: {', '.join(r['web'])}" for r in results if r.get("web")) or "none"),
     ]
     (folder / "REPORT.md").write_text(report.render(args.stage, args.size, questions, score, stats, gates, notes))
     print(folder / "REPORT.md")
