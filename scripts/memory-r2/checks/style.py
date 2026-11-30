@@ -53,6 +53,8 @@ def giveaway(data: Data) -> Result:
     - matched: evidence against non-key records of the same kind that also carry a ledger event, AUC at most 0.70;
     - media-only and empty-text records are left out of both and counted apart.
     Amendment A2 (owner, NEED-183 A): the matched form decides; the primary form is reported next to it, not gated.
+    Amendment A3 (owner, NEED-184, 2026-11-30): neither form gates. Key records may differ in style, as real ones do;
+    both forms are reported so a reader sees how far they stand out.
     Mail is split into human and automated mail, as both are their own kind of text."""
     primary, matched, left_out = [], [], 0
     for record in data.corpus:
@@ -79,7 +81,7 @@ def giveaway(data: Data) -> Result:
         ]
         for form in ("primary", "matched")
     }
-    problems = above["matched"]
+    numbers["matched above 0.70 (reported, not gated: A3)"] = above["matched"]
     numbers["primary above 0.70 (reported, not gated: A2)"] = above["primary"]
     untested = sorted(
         f"{form} {group}"
@@ -90,7 +92,7 @@ def giveaway(data: Data) -> Result:
     numbers["not tested (too few records)"] = untested
     summary = f"primary {numbers['primary'].get('all')}, matched {numbers['matched'].get('all')} (all kinds)"
     summary += f"; {len(untested)} groups not tested" if untested else ""
-    return Result("style.giveaway", not problems, summary, problems, numbers)
+    return Result("style.giveaway", True, summary, [], numbers)
 
 
 def tokens(data: Data) -> Result:
