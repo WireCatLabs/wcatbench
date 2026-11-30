@@ -11,43 +11,73 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import StratifiedKFold, cross_val_predict
 
+from checks.chatstyle import message_text
 from checks.common import Data, Result, body
 
+MEDIA_ENTRY = re.compile(r"\[[^\]]*\]")
 
-def giveaway(data: Data) -> Result:
-    texts, labels, groups = [], [], []
-    places = {
-        (r["kind"], data.bucket(r), r.get("source") if r["kind"] == "message" else "")
-        for r in data.corpus
-        if data.planted(r)
-    }
-    for record in data.corpus:
-        place = (record["kind"], data.bucket(record), record.get("source") if record["kind"] == "message" else "")
-        if place not in places:
-            continue
-        texts.append(body(record["text"]))
-        labels.append(1 if data.planted(record) else 0)
-        groups.append(f"mail.{data.bucket(record)}" if record["kind"] == "mail" else record["kind"])
-    numbers = {}
-    problems = []
-    for kind in [*sorted(set(groups)), "all"]:
-        idx = [i for i, g in enumerate(groups) if kind in ("all", g)]
-        y = [labels[i] for i in idx]
+
+def media_only(record: dict) -> bool:
+    """A chat entry with no text of its own (a photo, a sticker, a voice note): nothing for a text classifier."""
+    if record["kind"] != "message":
+        return not body(record["text"]).strip()
+    return not MEDIA_ENTRY.sub("", message_text(record["text"])).strip()
+
+
+def group_of(data: Data, record: dict) -> str:
+    return f"mail.{data.bucket(record)}" if record["kind"] == "mail" else record["kind"]
+
+
+def auc_by_group(rows: list[tuple[str, str, int]]) -> dict[str, float | str]:
+    numbers: dict[str, float | str] = {}
+    for name in [*sorted({g for g, _, _ in rows}), "all"]:
+        idx = [i for i, (g, _, _) in enumerate(rows) if name in ("all", g)]
+        y = [rows[i][2] for i in idx]
         if sum(y) < 10 or len(y) - sum(y) < 10:
-            numbers[kind] = "too few planted records to test"
+            numbers[name] = f"too few to test ({sum(y)} positive, {len(y) - sum(y)} negative)"
             continue
         x = TfidfVectorizer(analyzer="char_wb", ngram_range=(2, 4), min_df=2, sublinear_tf=True).fit_transform(
-            [texts[i] for i in idx]
+            [rows[i][1] for i in idx]
         )
         folds = StratifiedKFold(n_splits=5, shuffle=True, random_state=7)
         proba = cross_val_predict(
             LogisticRegression(max_iter=2000, class_weight="balanced"), x, y, cv=folds, method="predict_proba"
         )[:, 1]
-        auc = roc_auc_score(y, proba)
-        numbers[kind] = round(float(auc), 3)
-        if auc > 0.70:
-            problems.append(f"{kind}: planted records told apart with AUC {auc:.2f}, above 0.70")
-    return Result("style.giveaway", not problems, f"AUC all kinds {numbers.get('all')}", problems, numbers)
+        numbers[name] = round(float(roc_auc_score(y, proba)), 3)
+    return numbers
+
+
+def giveaway(data: Data) -> Result:
+    """Design 14 (Amendment A1), fixed before the first measurement of the ledger data:
+    - primary: evidence and traps against all other records of the same kind, AUC at most 0.70;
+    - matched: evidence against non-key records of the same kind that also carry a ledger event, AUC at most 0.70;
+    - media-only and empty-text records are left out of both and counted apart.
+    Mail is split into human and automated mail, as both are their own kind of text."""
+    primary, matched, left_out = [], [], 0
+    for record in data.corpus:
+        if media_only(record):
+            left_out += 1
+            continue
+        role = data.roles[record["id"]]
+        group, text = group_of(data, record), body(record["text"])
+        primary.append((group, text, 1 if role["role"] != "noise" else 0))
+        if role["role"] == "evidence":
+            matched.append((group, text, 1))
+        elif role["role"] == "noise" and role.get("events"):
+            matched.append((group, text, 0))
+    numbers = {
+        "primary": auc_by_group(primary),
+        "matched": auc_by_group(matched),
+        "left out (media-only or empty text)": left_out,
+    }
+    problems = [
+        f"{form} {group}: AUC {auc:.2f}, above 0.70"
+        for form in ("primary", "matched")
+        for group, auc in numbers[form].items()
+        if isinstance(auc, float) and auc > 0.70
+    ]
+    summary = f"primary {numbers['primary'].get('all')}, matched {numbers['matched'].get('all')} (all kinds)"
+    return Result("style.giveaway", not problems, summary, problems, numbers)
 
 
 def tokens(data: Data) -> Result:
