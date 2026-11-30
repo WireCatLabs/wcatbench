@@ -1,0 +1,478 @@
+"""Assemble the written batches into the corpus the harness reads, trim noise to the exact count per kind, and write
+the key bank with record ids. Scripts fill only dates, times, amounts, phone numbers, addresses and ids.
+
+Files under the size folder: corpus.jsonl, questions.json (empty until the question bank is written by the
+AGENT-TESTS method), key.json, manifest.json (the harness's four), keys.json (the full key bank with evidence and
+trap record ids), roles.json (record id → spec, plant, role; for the checks, never mounted) and blind-sample.md.
+"""
+
+from __future__ import annotations
+
+import json
+import random
+import re
+from collections import defaultdict
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from wcatbench.core import dataset_files
+from wcatbench.core.types import AnswerKey, DatasetManifest, Privacy, Record
+from wcatbench.datasets.archive_round import COUNTS, MAIL_HUMAN_SHARE, MESSENGER, specs, world
+
+TZ = "+03:00"
+# One fixed fictional block for every phone number (pii check allows only this prefix).
+PHONE_BLOCK = "+7 (900) 000-"
+
+TRANSLIT = dict(
+    zip(
+        "абвгдеёжзийклмнопрстуфхцчшщъыьэюя",
+        [
+            "a",
+            "b",
+            "v",
+            "g",
+            "d",
+            "e",
+            "e",
+            "zh",
+            "z",
+            "i",
+            "y",
+            "k",
+            "l",
+            "m",
+            "n",
+            "o",
+            "p",
+            "r",
+            "s",
+            "t",
+            "u",
+            "f",
+            "kh",
+            "ts",
+            "ch",
+            "sh",
+            "shch",
+            "",
+            "y",
+            "",
+            "e",
+            "yu",
+            "ya",
+        ],
+        strict=True,
+    )
+)
+APP = {"telegram": "Telegram", "whatsapp": "WhatsApp", "max": "MAX"}
+
+
+def latin(text: str) -> str:
+    return "".join(TRANSLIT.get(ch, ch) for ch in text.lower() if ch.isalnum() or ch in " -").replace(" ", ".")
+
+
+class World:
+    def __init__(self, plan: dict[str, Any], seed: int) -> None:
+        self.plan = plan
+        self.people = specs.people_index(plan)
+        self.chats = {c["key"]: c for c in plan["chats"]}
+        self.auto = {m["key"]: m for m in plan["mail_auto"]}
+        rng = random.Random(seed)  # noqa: S311  # nosec B311
+        numbers = rng.sample(range(10000), len(self.people))
+        self.phone = {
+            key: f"{PHONE_BLOCK}{n // 100:02d}-{n % 100:02d}" for key, n in zip(self.people, numbers, strict=True)
+        }
+        domain = latin(plan["company"].get("domain") or "company")
+        self.address = {}
+        for key, person in self.people.items():
+            org = person.get("org") or ""
+            org_domain = (
+                domain if org == plan["company"]["name"] or key == "owner" else latin(org)[:20].strip(".") or "mail"
+            )
+            self.address[key] = f"{latin(person['name'])}@{org_domain}.example"
+        for key, sender in self.auto.items():
+            self.address[key] = f"noreply@{latin(sender['name'])[:24].strip('.') or key}.example"
+
+    def name(self, key: str) -> str:
+        if key in self.people:
+            return str(self.people[key]["name"])
+        if key in self.auto:
+            return str(self.auto[key]["name"])
+        return key
+
+
+def stamp(day: str, hhmm: str) -> str:
+    hhmm = hhmm if re.fullmatch(r"\d{2}:\d{2}", hhmm or "") else "12:00"
+    return f"{day}T{hhmm}:00{TZ}"
+
+
+def times(start: str, count: int, given: list[str], rng: random.Random) -> list[str]:
+    """The writer's times when they are valid and in order, else a plausible spread after `start`."""
+    ok = all(re.fullmatch(r"\d{2}:\d{2}", t or "") for t in given) and given == sorted(given) and given[:1] >= [start]
+    if ok and len(given) == count:
+        return given
+    base = datetime.strptime(start if re.fullmatch(r"\d{2}:\d{2}", start) else "10:00", "%H:%M")
+    out = []
+    for _ in range(count):
+        out.append(base.strftime("%H:%M"))
+        base += timedelta(minutes=rng.choice([0, 1, 1, 2, 3, 5, 8, 15, 30, 60]))
+        if base.hour >= 23:
+            base = base.replace(hour=23, minute=min(base.minute, 58))
+    return out
+
+
+def money(amount: float) -> str:
+    whole, cents = divmod(round(amount * 100), 100)
+    return f"{whole:,}".replace(",", " ") + f",{cents:02d} ₽"
+
+
+def noise_amount(rng: random.Random) -> int:
+    value = rng.lognormvariate(9.3, 1.3)
+    step = 10 if value < 5000 else 100 if value < 100000 else 1000
+    return max(150, round(value / step) * step)
+
+
+def render(
+    world_: World, spec: dict[str, Any], records: list[dict[str, Any]], rng: random.Random
+) -> list[dict[str, Any]]:
+    """One output row per written record: harness fields plus the plant tag, which stays out of the text."""
+    kind, day = spec["kind"], spec["date"]
+    rows = []
+    if kind == "message":
+        chat = world_.chats[spec["where"]]
+        clock = times(spec["start"], len(records), [r.get("time", "") for r in records], rng)
+        for record, at in zip(records, clock, strict=True):
+            author = str(record.get("author") if record.get("author") in world_.people else spec["people"][0])
+            text = f"{day} · {APP[chat['app']]}, чат «{chat['title']}»\n{world_.name(author)} ({at}): {record['text']}"
+            rows.append(
+                {
+                    "kind": "message",
+                    "timestamp": stamp(day, at),
+                    "text": text,
+                    "source": chat["title"],
+                    "thread": f"{chat['key']}",
+                    "author": world_.name(author),
+                    "plant": record.get("plant", ""),
+                    "metadata": {"app": chat["app"], "chat_type": chat["type"], "chat": chat["title"]},
+                }
+            )
+        return rows
+    if kind == "mail":
+        clock = times(spec["start"], len(records), [r.get("time", "") for r in records], rng)
+        subject_root = ""
+        for record, at in zip(records, clock, strict=True):
+            sender = record.get("author") or spec.get("sender") or "owner"
+            receivers = [r for r in record.get("to") or [] if r in world_.address] or ["owner"]
+            subject = record.get("subject") or subject_root or "(без темы)"
+            subject_root = subject_root or subject
+            head = (
+                f"{day} · письмо «{subject}»\nОт: {world_.name(sender)} <{world_.address.get(sender, '')}>\n"
+                "Кому: " + ", ".join(f"{world_.name(r)} <{world_.address[r]}>" for r in receivers)
+            )
+            rows.append(
+                {
+                    "kind": "mail",
+                    "timestamp": stamp(day, at),
+                    "text": f"{head}\n\n{record['text']}",
+                    "source": "почта",
+                    "thread": spec["id"],
+                    "author": world_.name(sender),
+                    "plant": record.get("plant", ""),
+                    "metadata": {"mail": spec["sub"], "subject": subject},
+                }
+            )
+        return rows
+    record = records[0]
+    others = [p for p in spec["people"] if p != "owner"] or ["owner"]
+    at = spec["start"]
+    names = ", ".join(world_.name(p) for p in spec["people"])
+    if kind == "calendar":
+        end = (datetime.strptime(at, "%H:%M") + timedelta(minutes=int(record.get("duration_min") or 60))).strftime(
+            "%H:%M"
+        )
+        text = f"{day} {at}–{end} · событие «{record['title']}»\nГде: {record.get('location', '')}\nУчастники: {names}"
+        text += f"\n{record['description']}" if record.get("description") else ""
+        title = record["title"]
+    elif kind == "call":
+        direction = {"incoming": "входящий", "outgoing": "исходящий", "missed": "пропущенный"}.get(
+            record.get("direction", ""), "входящий"
+        )
+        seconds = 0 if direction == "пропущенный" else max(3, int(record.get("duration_sec") or 40))
+        text = (
+            f"{day} {at} · звонок, {direction}: {world_.name(others[0])}, {world_.phone.get(others[0], '')}, "
+            f"{seconds // 60} мин {seconds % 60:02d} с"
+        )
+        title = "звонок"
+    elif kind in ("transcript", "video"):
+        lines = [
+            f"{world_.name(t['speaker']) if t['speaker'] in world_.people else t['speaker']}: {t['text']}"
+            for t in record["turns"]
+        ]
+        what = (
+            f"расшифровка звонка: {world_.name(others[0])}" if kind == "transcript" else f"встреча «{record['title']}»"
+        )
+        text = f"{day} {at} · {what}\n" + "\n".join(lines)
+        title = record.get("title") or what
+    elif kind in ("document", "note"):
+        label = "документ" if kind == "document" else "заметка"
+        author = (
+            spec["plants"][0]["author"]
+            if spec["plants"]
+            else (others[0] if kind == "document" and rng.random() < 0.5 else "owner")
+        )
+        text = f"{day} · {label} «{record['title']}» · {world_.name(author)}\n\n{record['text']}"
+        title = record["title"]
+    elif kind == "task":
+        assignee = str(record.get("assignee") if record.get("assignee") in world_.people else others[0])
+        comments = "\n".join(f"{world_.name(c['author'])}: {c['text']}" for c in record.get("comments") or [])
+        text = (
+            f"{day} · задача «{record['title']}» · {record.get('status', 'todo')} · исполнитель "
+            f"{world_.name(assignee)}\n{record['description']}"
+        )
+        text += f"\n\nКомментарии:\n{comments}" if comments else ""
+        title = record["title"]
+    else:
+        plant_amount = next((p.get("amount") for p in spec["plants"] if p.get("amount")), None)
+        amount = float(plant_amount) if plant_amount else noise_amount(rng)
+        direction = "поступление" if record.get("direction") == "credit" else "списание"
+        text = (
+            f"{day} · выписка, {direction} {money(amount)} · {record['counterparty']}\nНазначение: {record['purpose']}"
+        )
+        title = record["counterparty"]
+    return [
+        {
+            "kind": kind,
+            "timestamp": stamp(day, at),
+            "text": text,
+            "source": kind,
+            "thread": spec["id"],
+            "author": world_.name(others[0] if kind in ("call", "transcript") else "owner"),
+            "plant": record.get("plant", ""),
+            "metadata": {"title": str(title)},
+        }
+    ]
+
+
+def bucket(row: dict[str, Any], spec: dict[str, Any]) -> str:
+    return str(spec["sub"]) if row["kind"] in ("message", "mail") else str(row["kind"])
+
+
+def targets(size: str) -> dict[str, int]:
+    counts = COUNTS[size]
+    human = round(counts["mail"] * MAIL_HUMAN_SHARE)
+    out = {k: v for k, v in counts.items() if k not in ("message", "mail")}
+    return out | dict(MESSENGER) | {"human": human, "auto": counts["mail"] - human}
+
+
+def trim(
+    rows: list[dict[str, Any]], spec_of: dict[str, dict[str, Any]], size: str, rng: random.Random
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Drop noise rows until each bucket meets its target. Planted rows stay; whole noise threads go first, then
+    the tail of a thread, so a chat-day never loses its middle."""
+    want = targets(size)
+    keep = list(rows)
+    short: dict[str, int] = {}
+    for name, target in want.items():
+        mine = [r for r in keep if bucket(r, spec_of[r["spec"]]) == name]
+        excess = len(mine) - target
+        if excess < 0:
+            short[name] = -excess
+            continue
+        threads: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for row in mine:
+            threads[row["spec"]].append(row)
+        order = list(threads)
+        rng.shuffle(order)
+        drop: set[int] = set()
+        for spec_id in order:
+            if excess <= 0:
+                break
+            noise = [r for r in threads[spec_id] if not r["plant"]]
+            if len(noise) == len(threads[spec_id]) and len(noise) <= excess:
+                drop.update(id(r) for r in noise)
+                excess -= len(noise)
+        for spec_id in order:
+            if excess <= 0:
+                break
+            tail = [r for r in reversed(threads[spec_id]) if id(r) not in drop]
+            for row in tail:
+                if excess <= 0 or row["plant"] or len([r for r in threads[spec_id] if id(r) not in drop]) <= 1:
+                    break
+                drop.add(id(row))
+                excess -= 1
+        keep = [r for r in keep if id(r) not in drop]
+    return keep, short
+
+
+def build(world_dir: Path, size_dir: Path, size: str, seed: int) -> dict[str, Any]:
+    plan, _story, keys = world.load(world_dir)
+    world_ = World(plan, seed)
+    rng = random.Random(seed)  # noqa: S311  # nosec B311
+    spec_list = [json.loads(line) for line in (size_dir / "specs.jsonl").read_text().splitlines()]
+    spec_of = {s["id"]: s for s in spec_list}
+    rows: list[dict[str, Any]] = []
+    missing = []
+    written: dict[str, list[dict[str, Any]]] = {}
+    for path in sorted((size_dir / "written").glob("b*.json")):
+        for thread in json.loads(path.read_text())["threads"]:
+            written[thread["spec"]] = thread["records"]
+    for spec in spec_list:
+        records = written.get(spec["id"])
+        if not records:
+            missing.append(spec["id"])
+            continue
+        for row in render(world_, spec, records, rng):
+            rows.append(row | {"spec": spec["id"]})
+    rows, short = trim(rows, spec_of, size, rng)
+    rng.shuffle(rows)
+    ids = rng.sample(range(16**10), len(rows))
+    corpus, roles = [], {}
+    plant_role = {p["plant"]: p for p in specs.planted(keys)}
+    thread_names = sorted({row["thread"] for row in rows})
+    opaque = dict(zip(thread_names, (f"{n:08x}" for n in rng.sample(range(16**8), len(thread_names))), strict=True))
+    for row, n in zip(rows, ids, strict=True):
+        rid = f"{n:010x}"
+        row["id"] = rid
+        corpus.append(
+            Record(
+                id=rid,
+                kind=row["kind"],
+                timestamp=row["timestamp"],
+                text=row["text"],
+                source=row["source"],
+                thread=opaque[row["thread"]],
+                author=row["author"],
+                metadata=row["metadata"],
+            )
+        )
+        plant = plant_role.get(row["plant"]) if row["plant"] else None
+        roles[rid] = {
+            "spec": row["spec"],
+            "sub": spec_of[row["spec"]]["sub"],
+            "plant": row["plant"],
+            "role": plant["role"] if plant else "noise",
+            "key": plant["key"] if plant else "",
+            "trap": plant.get("trap", "") if plant else "",
+            "topic": spec_of[row["spec"]].get("mention") or spec_of[row["spec"]].get("where") or "",
+        }
+    by_plant = {r["plant"]: rid for rid, r in roles.items() if r["plant"]}
+    bank = []
+    for key in keys:
+        evidence = [by_plant.get(f"{key['id']}-e{n + 1}") for n in range(len(key.get("evidence") or []))]
+        traps = [by_plant.get(f"{key['id']}-t{n + 1}") for n in range(len(key.get("traps") or []))]
+        bank.append(
+            {
+                k: key.get(k)
+                for k in (
+                    "id",
+                    "type",
+                    "ask",
+                    "entity",
+                    "answer",
+                    "value_forms",
+                    "stale_forms",
+                    "absent_forms",
+                    "event",
+                )
+            }
+            | {
+                "evidence": evidence,
+                "traps": traps,
+                "trap_kinds": [t.get("trap", "") for t in key.get("traps") or []],
+                "evidence_specs": key.get("evidence") or [],
+                "trap_specs": key.get("traps") or [],
+            }
+        )
+    answer_keys = [
+        AnswerKey(
+            question_id=k["id"],
+            answers=(str(k["answer"]),),
+            sources=tuple(e for e in k["evidence"] if e),
+            stale_answers=tuple(k.get("stale_forms") or ()),
+        )
+        for k in bank
+    ]
+    corpus_sha, key_sha = dataset_files.write(size_dir, corpus, [], answer_keys)
+    dataset_files.write_json(size_dir / "keys.json", bank)
+    dataset_files.write_json(size_dir / "roles.json", roles)
+    kinds: dict[str, int] = defaultdict(int)
+    for record in corpus:
+        kinds[record.kind] += 1
+    manifest = DatasetManifest(
+        name=f"memory-r2-{size}",
+        version=1,
+        privacy=Privacy.SYNTHETIC,
+        params={"seed": seed},
+        records=len(corpus),
+        questions=0,
+        corpus_sha256=corpus_sha,
+        key_sha256=key_sha,
+        extra={
+            "language": "ru",
+            "size": size,
+            "kinds": dict(kinds),
+            "short": short,
+            "missing_specs": len(missing),
+            "keys": len(bank),
+            "note": "questions are written after the owner's review of the data",
+        },
+    )
+    dataset_files.write_json(size_dir / dataset_files.MANIFEST, manifest.model_dump(mode="json"))
+    summary = {"records": len(corpus), "kinds": dict(kinds), "short": short, "missing_specs": len(missing)}
+    print(json.dumps(summary, ensure_ascii=False))  # noqa: T201
+    return summary
+
+
+SAMPLE = {
+    "message": 12,
+    "mail": 10,
+    "calendar": 2,
+    "call": 2,
+    "transcript": 3,
+    "video": 2,
+    "document": 3,
+    "note": 2,
+    "task": 2,
+    "payment": 2,
+}
+CAP = 2500
+
+
+def blind_sample(size_dir: Path, seed: int) -> Path:
+    """40 records mixed across kinds, in random order, with no id, role or spec: for the owner's and a reviewer's
+    blind read. Which records they are stays in blind-sample-key.json beside it, not in the sample."""
+    rng = random.Random(seed + 40)  # noqa: S311  # nosec B311
+    corpus = [json.loads(line) for line in (size_dir / dataset_files.CORPUS).read_text().splitlines()]
+    roles = json.loads((size_dir / "roles.json").read_text())
+    chosen = []
+    for kind, count in SAMPLE.items():
+        pool = [r for r in corpus if r["kind"] == kind]
+        if kind == "mail":
+            human = [r for r in pool if r["metadata"].get("mail") == "human"]
+            auto = [r for r in pool if r["metadata"].get("mail") == "auto"]
+            chosen += rng.sample(human, min(len(human), count // 2)) + rng.sample(
+                auto, min(len(auto), count - count // 2)
+            )
+        else:
+            chosen += rng.sample(pool, min(len(pool), count))
+    rng.shuffle(chosen)
+    lines = [
+        "# Blind reading sample, memory-r2 1x",
+        "",
+        "40 records drawn at random across kinds, ids and roles masked. For each, mark **real** (reads like a",
+        "real work or personal message, mail, call, document, note or payment) or **filler** (template, "
+        "padding, AI tone). Pass: at least 36 of 40 real for each reader (design 4.7 `realism`, scaled to 40).",
+        "Long records are cut at 2,500 characters.",
+        "",
+    ]
+    key = []
+    for n, record in enumerate(chosen, 1):
+        text = record["text"] if len(record["text"]) <= CAP else record["text"][:CAP] + "\n[…обрезано]"
+        lines += [f"## Запись {n} ({record['kind']})", "", "```text", text, "```", "", "Оценка: real / filler", ""]
+        key.append({"n": n, "id": record["id"], "kind": record["kind"], "role": roles[record["id"]]["role"]})
+    out = size_dir / "blind-sample.md"
+    out.write_text("\n".join(lines))
+    (size_dir / "blind-sample-key.json").write_text(json.dumps(key, ensure_ascii=False, indent=1))
+    print(out)  # noqa: T201
+    return out

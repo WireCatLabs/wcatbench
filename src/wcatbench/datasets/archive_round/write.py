@@ -1,0 +1,317 @@
+"""Codex writes every record from the specs, in small batches of one kind, evidence, traps and noise mixed in one
+batch under one prompt, so a planted record cannot stand out by style.
+
+Status: `batches.csv` (batch id, status, detail, time), one row per batch, flushed at once; a restart skips batches
+marked done. Progress prints every 10 batches or 10 seconds. At most `workers` calls run at once (owner: 3). A limit
+or sign-in failure stops the run at once and leaves the rest for a restart.
+"""
+
+from __future__ import annotations
+
+import csv
+import json
+import random
+import threading
+import time
+from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from wcatbench.datasets.archive_round import llm, world
+
+# Characters of output a batch aims at, and the most specs in one batch, per kind.
+BUDGET = {
+    "message": (9000, 8),
+    "human": (9000, 4),
+    "auto": (11000, 8),
+    "calendar": (4000, 15),
+    "call": (1, 30),
+    "transcript": (9000, 4),
+    "video": (9000, 1),
+    "document": (8000, 1),
+    "note": (8000, 4),
+    "task": (6000, 10),
+    "payment": (3000, 20),
+}
+
+STYLE = """Ты пишешь архив вымышленного человека для теста поиска: его рабочие и личные переписки, письма, встречи,
+документы, заметки, задачи и платежи. Всё выдумано, но должно читаться как настоящее: так пишут живые люди в России
+в 2024–2026 годах. Никаких шаблонов и «воды»: каждая запись о чём-то конкретном, у каждого человека свой голос.
+
+Общие правила:
+- Пиши по-русски, как пишут на самом деле: в чатах коротко, часто без заглавных и точек, с опечатками, сокращениями
+  («щас», «спс», «ок», «плиз», «норм»), английскими словами из работы, иногда с эмодзи; бывают «+», «да», «ага»,
+  ответы на чужие сообщения, вопросы без ответа, шутки, раздражение, «[стикер]», «[фото]», «[голосовое 0:24]»,
+  «[переслано от …]». Не все сообщения о деле: люди отвлекаются, договариваются про обед, жалуются.
+- Письма: тема как у людей, обращение по ситуации, разная степень официальности, подпись, иногда цитата прошлого
+  письма через «>». Автоматические письма похожи на настоящие рассылки и уведомления сервиса.
+- Не пиши телефоны, адреса почты, ссылки, номера карт и паспортов: их подставит скрипт. Не упоминай реальных
+  известных людей, компании и бренды: только люди и организации из задания или выдуманные.
+- Если в задании есть «вставка» (plant), запиши её смысл в указанной записи от указанного автора, своими словами,
+  так же естественно, как остальное, и поставь в поле plant её id. Факт и значения из вставки должны остаться
+  точными (суммы, даты, числа, имена). В остальных записях plant пустой. Не повторяй значения вставки в других
+  записях и не придумывай для тех же людей и проектов других точных значений того же рода.
+- Длина: держись указанной средней длины записи, разброс естественный.
+- Ровно столько записей в спецификации, сколько указано в n.
+"""
+
+FORMAT = {
+    "message": "Сообщения мессенджера одного чата за один день, по порядку. time: ЧЧ:ММ, не раньше start. author: "
+    "ключ участника. В канале пишет только админ, это посты.",
+    "human": "Цепочка писем, по порядку; ответы с «Re:» в теме. author и to: ключи участников.",
+    "auto": 'Одно автоматическое письмо от сервиса из задания. author: ключ отправителя. to: ["owner"].',
+    "calendar": "Событие календаря: title, location (кабинет, адрес без номера дома, онлайн), duration_min, "
+    "description (часто пусто или одна строка).",
+    "call": "Запись в журнале звонков телефона: direction (incoming, outgoing, missed) и duration_sec "
+    "(медиана около 50 секунд, у пропущенного 0). Вставка задаёт, что известно о звонке.",
+    "transcript": "Расшифровка телефонного разговора двух людей, сделанная распознаванием речи: без заглавных, "
+    "с ошибками распознавания, «ну», «эээ», перебивания. turns: реплики по очереди, speaker: ключ.",
+    "video": "Расшифровка видеовстречи (несколько человек), отрывок по делу и мимо дела, распознавание речи. "
+    "title: название встречи в календаре. turns: реплики, speaker: ключ.",
+    "document": "Рабочий документ (регламент, КП, протокол, ТЗ, план, договорённости, отчёт) с заголовками. "
+    "title: имя файла без расширения. text: весь текст.",
+    "note": "Личная заметка в Markdown: списки, обрывки мыслей, ссылки на людей. title: имя файла. text: весь текст.",
+    "task": "Задача в трекере: title, status (todo, in_progress, review, done, cancelled), assignee (ключ), "
+    "description и 0–3 comments.",
+    "payment": "Строка банковской выписки: counterparty (как банк пишет получателя или плательщика), purpose "
+    "(назначение платежа как в реальной выписке, без суммы), direction (debit, credit).",
+}
+
+
+def strings(*names: str) -> dict[str, Any]:
+    return {name: {"type": "string"} for name in names}
+
+
+def record_schema(kind: str) -> dict[str, Any]:
+    turn = {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["speaker", "text"],
+        "properties": strings("speaker", "text"),
+    }
+    comment = {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["author", "text"],
+        "properties": strings("author", "text"),
+    }
+    props: dict[str, Any] = {
+        "message": strings("author", "time", "text"),
+        "human": strings("author", "time", "subject", "text") | {"to": {"type": "array", "items": {"type": "string"}}},
+        "auto": strings("author", "time", "subject", "text") | {"to": {"type": "array", "items": {"type": "string"}}},
+        "calendar": strings("title", "location", "description") | {"duration_min": {"type": "integer"}},
+        "call": strings("direction") | {"duration_sec": {"type": "integer"}},
+        "transcript": strings("title") | {"turns": {"type": "array", "items": turn}},
+        "video": strings("title") | {"turns": {"type": "array", "items": turn}},
+        "document": strings("title", "text"),
+        "note": strings("title", "text"),
+        "task": strings("title", "status", "assignee", "description")
+        | {"comments": {"type": "array", "items": comment}},
+        "payment": strings("counterparty", "purpose", "direction"),
+    }[kind] | strings("plant")
+    item = {"type": "object", "additionalProperties": False, "required": sorted(props), "properties": props}
+    thread = {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["spec", "records"],
+        "properties": {"spec": {"type": "string"}, "records": {"type": "array", "items": item}},
+    }
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["threads"],
+        "properties": {"threads": {"type": "array", "items": thread}},
+    }
+
+
+def family(spec: dict[str, Any]) -> str:
+    if spec["kind"] == "message":
+        return "message"
+    if spec["kind"] == "mail":
+        return str(spec["sub"])
+    return str(spec["kind"])
+
+
+def batches(specs: list[dict[str, Any]], seed: int) -> list[dict[str, Any]]:
+    by_family: dict[str, list[dict[str, Any]]] = {}
+    for item in specs:
+        by_family.setdefault(family(item), []).append(item)
+    out = []
+    rng = random.Random(seed)  # noqa: S311  # nosec B311
+    for name, items in sorted(by_family.items()):
+        rng.shuffle(items)
+        budget, most = BUDGET[name]
+        current: list[dict[str, Any]] = []
+        chars = 0
+        for item in items:
+            cost = item["n"] * item["length"]
+            if current and (chars + cost > budget or len(current) >= most):
+                out.append({"family": name, "specs": current})
+                current, chars = [], 0
+            current.append(item)
+            chars += cost
+        if current:
+            out.append({"family": name, "specs": current})
+    for n, batch in enumerate(out):
+        batch["id"] = f"b{n + 1:04d}"
+    return out
+
+
+def describe_person(people: dict[str, dict[str, Any]], key: str) -> str:
+    p = people.get(key)
+    if not p:
+        return key
+    return f"{key}: {p['name']} («{p.get('short', '')}»), {p.get('role', '')}, {p.get('org', '')}"
+
+
+def describe(spec: dict[str, Any], plan: dict[str, Any]) -> str:
+    people = {p["key"]: p for p in plan["people"]} | {"owner": plan["owner"]}
+    chats = {c["key"]: c for c in plan["chats"]}
+    projects = {p["key"]: p for p in plan["projects"]}
+    auto = {m["key"]: m for m in plan["mail_auto"]}
+    lines = [
+        f"spec: {spec['id']}",
+        f"date: {spec['date']}, start: {spec['start']}",
+        f"n: {spec['n']}",
+        f"средняя длина записи: около {spec['length']} знаков" if spec["length"] else "",
+    ]
+    if spec["kind"] == "message":
+        chat = chats[spec["where"]]
+        lines.append(f"чат: «{chat['title']}» ({chat['app']}, {chat['type']})")
+    elif spec["kind"] == "mail" and spec["sub"] == "auto":
+        sender = auto.get(spec["where"]) or auto.get(spec.get("sender", "")) or {}
+        lines.append(
+            f"отправитель: {sender.get('key', spec['where'])}: {sender.get('name', '')} ({sender.get('kind', '')})"
+        )
+    elif spec.get("where"):
+        lines.append(f"о чём: {spec['where']}")
+    if spec.get("sender") and spec["sub"] == "human":
+        lines.append(f"первое письмо пишет: {spec['sender']}")
+    lines.append("участники:\n" + "\n".join("  " + describe_person(people, k) for k in spec["people"]))
+    lines.append(f"тема дня: {spec['topic']}")
+    if spec.get("mention") and spec["mention"] in projects:
+        project = projects[spec["mention"]]
+        lines.append(
+            f"проект в фоне: {project['name']} (как называют: {', '.join(project['aliases'])}): {project['summary']}"
+        )
+    for plant in spec["plants"]:
+        extra = f", сумма {plant['amount']} ₽ (её подставит скрипт, в тексте не нужна)" if plant.get("amount") else ""
+        lines.append(
+            f"вставка {plant['plant']}: автор {plant['author']}, около {plant.get('time') or spec['start']}: "
+            f"{plant['states']}{extra}"
+        )
+    return "\n".join(line for line in lines if line)
+
+
+def prompt(batch: dict[str, Any], plan: dict[str, Any]) -> str:
+    company = plan["company"]
+    owner = plan["owner"]
+    head = (
+        f"{STYLE}\nМир: компания «{company['name']}», {company['city']}: {company['business']}. "
+        f"Владелец архива: owner: {owner['name']} («{owner['short']}»), {owner['role']}.\n\n"
+        f"Формат записей этой пачки: {FORMAT[batch['family']]}\n\n"
+        "Ответ: JSON по схеме, по одному thread на каждую спецификацию, spec = её id.\n\n"
+    )
+    return head + "\n\n".join(describe(s, plan) for s in batch["specs"])
+
+
+STATUS_FIELDS = ["batch", "status", "detail", "time"]
+
+
+def done_batches(path: Path) -> set[str]:
+    if not path.exists():
+        return set()
+    with path.open() as handle:
+        return {row["batch"] for row in csv.DictReader(handle) if row["status"] == "done"}
+
+
+def check_reply(batch: dict[str, Any], reply: dict[str, Any]) -> str:
+    """Problems that make a batch unusable; an empty string means keep it."""
+    got = {t["spec"]: t["records"] for t in reply.get("threads", [])}
+    problems = []
+    for spec in batch["specs"]:
+        records = got.get(spec["id"])
+        if records is None:
+            problems.append(f"{spec['id']} missing")
+            continue
+        if spec["kind"] in ("message", "mail") and abs(len(records) - spec["n"]) > max(1, spec["n"] // 4):
+            problems.append(f"{spec['id']} has {len(records)} of {spec['n']}")
+        marks = {r.get("plant") for r in records} - {""}
+        for plant in spec["plants"]:
+            if plant["plant"] not in marks:
+                problems.append(f"{spec['id']} lost plant {plant['plant']}")
+    return "; ".join(problems)
+
+
+def run(size_dir: Path, model: str, effort: str, workers: int, limit: int, ledger: llm.Ledger) -> int:
+    plan, _story, _keys = world.load(size_dir.parent / "world")
+    specs = [json.loads(line) for line in (size_dir / "specs.jsonl").read_text().splitlines()]
+    all_batches = batches(specs, 1)
+    (size_dir / "batches.json").write_text(
+        json.dumps(
+            [{"id": b["id"], "family": b["family"], "specs": [s["id"] for s in b["specs"]]} for b in all_batches]
+        )
+    )
+    status_path = size_dir / "batches.csv"
+    print(f"status: {status_path}")  # noqa: T201
+    if not status_path.exists():
+        with status_path.open("w", newline="") as handle:
+            csv.writer(handle).writerow(STATUS_FIELDS)
+    finished = done_batches(status_path)
+    todo = [b for b in all_batches if b["id"] not in finished]
+    if limit:
+        todo = todo[:limit]
+    out = size_dir / "written"
+    out.mkdir(exist_ok=True)
+    lock = threading.Lock()
+    progress = {"done": 0, "failed": 0, "last": time.monotonic()}
+
+    def mark(batch_id: str, status: str, detail: str) -> None:
+        with lock, status_path.open("a", newline="") as handle:
+            csv.writer(handle).writerow(
+                [batch_id, status, detail[:300], datetime.now(UTC).isoformat(timespec="seconds")]
+            )
+            handle.flush()
+            progress["done" if status == "done" else "failed"] += 1
+            count = progress["done"] + progress["failed"]
+            if count % 10 == 0 or time.monotonic() - progress["last"] > 10:
+                progress["last"] = time.monotonic()
+                print(f"{count}/{len(todo)} batches, {progress['failed']} failed", flush=True)  # noqa: T201
+
+    def one(batch: dict[str, Any]) -> None:
+        schema = record_schema(batch["family"])
+        problem = ""
+        for attempt in (1, 2):
+            try:
+                text = llm.codex(
+                    prompt(batch, plan), model, effort, ledger, "write", f"{batch['id']}#{attempt}", schema
+                )
+            except RuntimeError as error:
+                problem = str(error)
+                continue
+            try:
+                reply = json.loads(text)
+            except json.JSONDecodeError:
+                problem = "reply is not JSON"
+            else:
+                problem = check_reply(batch, reply)
+                if not problem:
+                    (out / f"{batch['id']}.json").write_text(json.dumps(reply, ensure_ascii=False))
+                    mark(batch["id"], "done", "")
+                    return
+        mark(batch["id"], "failed", problem)
+
+    print(f"{len(todo)} batches to write, {len(finished)} already done", flush=True)  # noqa: T201
+    with ThreadPoolExecutor(max_workers=min(workers, 3)) as pool:
+        futures = [pool.submit(one, batch) for batch in todo]
+        finished_futures, _ = wait(futures, return_when=FIRST_EXCEPTION)
+        for future in finished_futures:
+            error = future.exception()
+            if error is not None:
+                for pending in futures:
+                    pending.cancel()
+                print(f"stopped: {error}", flush=True)  # noqa: T201
+                return 2
+    print(f"written: {progress['done']} done, {progress['failed']} failed", flush=True)  # noqa: T201
+    return 0 if not progress["failed"] else 1
