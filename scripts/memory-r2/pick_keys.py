@@ -255,7 +255,11 @@ class Picker:
                 # The same rule as the closed_world check, any year (pilot r4, k09).
                 if same:
                     return "closed world"
-        for event_id in ids:
+        # Only the values a key carries into the checks: its evidence (a cancellation has no value of its own) and
+        # its old value. Look-alike, near-name and near-value traps are meant to sit near the answer.
+        carried = [] if cand["type"] == "cancel" else list(cand["evidence"])
+        carried += [t for t, kind in cand["traps"] if kind == "stale"]
+        for event_id in carried:
             event = self.ledger[event_id]
             entity = (
                 self.entity(self.ledger[cand["evidence"][0]])
