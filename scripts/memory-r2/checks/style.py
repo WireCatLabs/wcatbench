@@ -52,6 +52,7 @@ def giveaway(data: Data) -> Result:
     - primary: evidence and traps against all other records of the same kind, AUC at most 0.70;
     - matched: evidence against non-key records of the same kind that also carry a ledger event, AUC at most 0.70;
     - media-only and empty-text records are left out of both and counted apart.
+    Amendment A2 (owner, NEED-183 A): the matched form decides; the primary form is reported next to it, not gated.
     Mail is split into human and automated mail, as both are their own kind of text."""
     primary, matched, left_out = [], [], 0
     for record in data.corpus:
@@ -70,12 +71,16 @@ def giveaway(data: Data) -> Result:
         "matched": auc_by_group(matched),
         "left out (media-only or empty text)": left_out,
     }
-    problems = [
-        f"{form} {group}: AUC {auc:.2f}, above 0.70"
+    above = {
+        form: [
+            f"{form} {group}: AUC {auc:.2f}, above 0.70"
+            for group, auc in numbers[form].items()
+            if isinstance(auc, float) and auc > 0.70
+        ]
         for form in ("primary", "matched")
-        for group, auc in numbers[form].items()
-        if isinstance(auc, float) and auc > 0.70
-    ]
+    }
+    problems = above["matched"]
+    numbers["primary above 0.70 (reported, not gated: A2)"] = above["primary"]
     untested = sorted(
         f"{form} {group}"
         for form in ("primary", "matched")

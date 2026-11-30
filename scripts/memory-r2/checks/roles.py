@@ -56,9 +56,31 @@ def check(data: Data) -> Result:
         row = {"planted": len(planted), "noise_reference": len(noise), "share": round(share, 3)}
         if share > 0.20:
             problems.append(f"{kind}: evidence plus traps {share:.0%} of the kind, above 20 %")
+        # Amendment A2: length is gated against non-key records that also carry an event; the gap to all noise,
+        # chatter included, is reported.
+        events = [r for r in noise if (data.roles.get(r["id"]) or {}).get("events")]
+        row["event_reference"] = len(events)
+        if planted and noise:
+            length = [float(len(body(r["text"]))) for r in planted]
+            row["ks_length_to_all_noise (reported)"] = round(
+                ks(length, [float(len(body(r["text"]))) for r in noise]), 3
+            )
+            row["median_length_ratio_to_all_noise (reported)"] = round(
+                statistics.median(length) / max(1, statistics.median(len(body(r["text"])) for r in noise)), 2
+            )
+        if planted and events:
+            d = ks([float(len(body(r["text"]))) for r in planted], [float(len(body(r["text"]))) for r in events])
+            row["ks_length"] = round(d, 3)
+            if len(planted) >= MIN_PLANTED and d > 0.15:
+                problems.append(f"{kind}: KS D {d:.2f} on length against event records, above 0.15")
+            ratio = statistics.median(len(body(r["text"])) for r in planted) / max(
+                1, statistics.median(len(body(r["text"])) for r in events)
+            )
+            row["median_length_ratio"] = round(ratio, 2)
+            if len(planted) >= MIN_PLANTED and not 0.8 <= ratio <= 1.25:
+                problems.append(f"{kind}: median length ratio {ratio:.2f} against event records outside 0.8–1.25")
         if planted and noise:
             features = {
-                "length": lambda r: float(len(body(r["text"]))),
                 "hour": lambda r: float(r["timestamp"][11:13]),
                 "weekday": lambda r: float(datetime.fromisoformat(r["timestamp"]).weekday()),
                 "thread_size": lambda r: float(thread_size[r["thread"]]),
@@ -68,12 +90,6 @@ def check(data: Data) -> Result:
                 row[f"ks_{name}"] = round(d, 3)
                 if len(planted) >= MIN_PLANTED and d > 0.15:
                     problems.append(f"{kind}: KS D {d:.2f} on {name}, above 0.15")
-            ratio = statistics.median(len(body(r["text"])) for r in planted) / max(
-                1, statistics.median(len(body(r["text"])) for r in noise)
-            )
-            row["median_length_ratio"] = round(ratio, 2)
-            if len(planted) >= MIN_PLANTED and not 0.8 <= ratio <= 1.25:
-                problems.append(f"{kind}: median length ratio {ratio:.2f} outside 0.8–1.25")
         numbers[kind] = row
     months: dict[str, list[bool]] = defaultdict(list)
     for record in data.corpus:

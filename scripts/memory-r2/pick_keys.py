@@ -248,12 +248,12 @@ class Picker:
         if cand["type"] == "aggregation":
             first = self.ledger[cand["evidence"][0]]
             name = self.people[first["counterparty"]]["name"] if first["counterparty"] in self.people else ""
-            year = first["date"][:4]
             for rid, record in self.by_id.items():
                 if record["kind"] != "payment" or rid in allowed:
                     continue
                 same = record["metadata"].get("counterparty") == name or self.mentions(rid, first["counterparty"])
-                if same and record["timestamp"][:4] == year:
+                # The same rule as the closed_world check, any year (pilot r4, k09).
+                if same:
                     return "closed world"
         for event_id in ids:
             event = self.ledger[event_id]
