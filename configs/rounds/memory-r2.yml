@@ -89,9 +89,25 @@ judges:
   agreement: raw agreement at the pilots with every disagreement read; Cohen's kappa >= 0.8 at the main run
 
 stages:
-  - {stage: 1, questions: 2, rows: [wcat-a, wcat-b, ceiling, gate-key, gate-none]}
-  - {stage: 2, questions: 5, rows: same, nested: S1 in S2}
-  - {stage: 3, questions: 15, rows: same, nested: S2 in S3}
+  plan:
+    - {stage: 1, questions: 2, rows: [wcat-a, wcat-b, ceiling, gate-key, gate-none]}
+    - {stage: 2, questions: 5, rows: same, nested: S1 in S2}
+    - {stage: 3, questions: 15, rows: same, nested: S2 in S3}
+  size: 1x (owner's brief 2026-11-30; DESIGN 7 runs the free pilots at 10x first)
+  data: >-
+    ~/.cache/wcat-bench2/data/1x as of 2026-11-30 11:36 UTC, not frozen: 1,500 records, 31 keys picked by script
+    (DESIGN A1). checks/1x.md: roles FAIL (6 role-shape problems) and style.giveaway primary 0.722 FAIL with matched
+    0.66 pass (A2 makes matched decide); the owner decides on both. D4 (the owner's read of questions) pending.
+    A data change reruns the stages.
+  questions:
+    S1: [k02, k08]  # update with the old value in another kind (message vs document); near-name, no chat named
+    S2: [k02, k08, k01, k05, k19]  # + payment amount (k01, nearest: a sum of 3 payments; no single-payment key),
+                                   #   multi-source (transcript + message), unanswerable
+    S3: [k02, k08, k01, k05, k19, k10, k13, k24, k14, k28, k06, k09, k20, k16, k11]
+    # S3 adds temporal k10, look-alike k13, cancellation k24, call transcript k14 (a look-alike answered from a call
+    # recording; no key has a phone-call record as evidence), mixed language k28, aggregation -> k06 (nearest:
+    # multi-source over 3 records; k01 is the bank's only aggregation and is in S2), near-name k09, second
+    # unanswerable k20, video meeting k16, task k11 (temporal from a task).
   gates: [G1 mechanics, G2 leaks, G3 parity, G4 behaviour, G5 gates and data, G6 setup health, G7 judges, G8 review]
 
 deviations:
@@ -146,7 +162,36 @@ known_risks:
       G3 compares a hash of the system prompt with digits and the skill index removed; other per-session text in the
       prompt would make G3 fail falsely. Read the prompts before trusting a G3 failure. G3 does not yet compare
       mounts or the env Hermes' shell sees.
+  - id: RISK-14
+    what: >-
+      Hermes adds tool_search, tool_describe and tool_call to every row; same for all rows, so parity holds.
+  - id: RISK-15
+    what: >-
+      Relative dates: the corpus ends 2026-11-14 and sessions run on the real date. k08 («в прошлом месяце»,
+      evidence from June) and k28 («сегодня») read against the session's own today. Fixing the date with faketime
+      would also move the clock Codex checks its sign-in with, so it is not done. The wording is data: the owner's
+      call. Same for every row.
+  - id: RISK-16
+    what: wcat prints times in UTC and the masks leave [masked] where a ref was; a judge could group wcat answers.
+  - id: RISK-17
+    what: >-
+      A read inside a Python heredoc (open, glob) never reaches the shim, so the stop cannot refuse it; the ceiling
+      went to 11 counted calls on k20 and k28 in stage 3 at 1x and loses both on Acc@10 (over_stop), as designed.
   - id: RISK-8-turns
     what: turns_capped is guessed from 25 tool calls and stdout text, not from Hermes' exit reason.
 
-amendments: []
+amendments:
+  - id: AM-1
+    date: 2026-11-30
+    what: >-
+      After stage 2 at 1x (review reviews/stage-2-1x.md, no-go). BUG-1: judge sheets carried an empty `required`
+      (questions.json has none), so the judge demanded the whole key; `required` now comes from keys.json (total for
+      aggregation, first value form, one form per multisource component), calibration adds a required_only item, and
+      stages 1 and 2 were rejudged with no new sessions. BUG-2: payment and call notes in wcat named the owner as
+      author; they now name the counterparty or the other party, the wcat store was rebuilt, the canary rerun, and
+      wcat-a and wcat-b rerun on k01, the only question of 31 backed by such records. Sessions report web hosts.
+  - id: AM-2
+    date: 2026-11-30
+    what: >-
+      Owner ruling DESIGN A3: style.giveaway is report-only and the question count stays 31 at every size, so the
+      data checks no longer block stages; roles stays reported.

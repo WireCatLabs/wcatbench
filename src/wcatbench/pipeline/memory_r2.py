@@ -132,11 +132,10 @@ LEAK_MARKERS = (
     "/home/leemour",
     "/trials/",
     "/calibration/",
-    # The jail shares the host network (known risk RISK-4): a session that reaches a local service is not valid.
-    "127.0.0.1",
-    "localhost",
-    "0.0.0.0",  # noqa: S104  # nosec B104
 )
+# The jail shares the host network (known risk RISK-4): a command that names a local address makes the session not
+# valid. Checked in terminal commands only, since some of Hermes' bundled skills mention localhost in their text.
+NETWORK_MARKERS = ("127.0.0.1", "localhost", "0.0.0.0", "[::1]")  # noqa: S104  # nosec B104
 LAUNCHER_TEXT = """#!/bin/sh
 exec /opt/wcat/node_modules/.bin/wcat-wirecat --wcat-dispatch "$@"
 """
@@ -345,7 +344,11 @@ class R2Round:
         trial = self.trial(row, qid)
         done_file = trial / "result.json"
         if done_file.exists():
-            return dict(json.loads(done_file.read_text()))
+            cached = dict(json.loads(done_file.read_text()))
+            saved = trial / "system-prompt.txt"
+            if cached.get("inputs") and saved.exists():
+                cached["inputs"]["system_prompt_sha256"] = prompts_digest(saved.read_text().split("\n\n=====\n\n"))
+            return self.recount(cached, row, trial)
         if trial.exists():
             shutil.move(str(trial), str(trial.with_name(f"{trial.name}.aborted-{int(time.time())}")))
         trial.mkdir(parents=True)
@@ -369,6 +372,8 @@ class R2Round:
             (trial / "system-prompt.txt").write_text("\n\n=====\n\n".join(prompts))
         scanned = reply.transcript + reply.stdout + "\n".join(prompts)
         leaks = [marker for marker in (*LEAK_MARKERS, *self.record_ids()) if marker in scanned]
+        commands = "\n".join(call["command"] for call in count.per_call if call["tool"] == "terminal")
+        leaks += [f"network:{marker}" for marker in NETWORK_MARKERS if marker in commands]
         created = (
             sorted(p.name for p in (trial / "out" / "skills-created").glob("*"))
             if (trial / "out" / "skills-created").exists()
@@ -405,6 +410,7 @@ class R2Round:
             "shim_state_ok": shim_state_ok(trial / "out"),
             "turns_capped": turns_capped(reply.stdout, count.tool_calls),
             "leaks": leaks,
+            "web": web_use(count.per_call),
             "skills_created": created,
             "skill_in_index": "wcat" in skills_seen,
             "skills_index": skills_seen,
@@ -423,20 +429,35 @@ class R2Round:
         def named(path: Path | str) -> str:
             return str(path).replace(str(trial), "<trial>").replace(str(self.stores), "<stores>")
 
-        # The skill index is the one allowed difference; digits go too, since the prompt names the date and time.
-        system = [
-            re.sub(r"\d", "0", re.sub(r"<available_skills>.*?</available_skills>", "<skills>", text, flags=re.S))
-            for text in prompts
-        ]
         return {
             "prompt_without_tool": prompt.replace(TOOL_SENTENCE[row.kind], "<tool>"),
             "env": dict(tools.env),
             "writable": [(named(a), b) for a, b in tools.writable],
             "read_only_at": [(named(a), b) for a, b in tools.read_only_at],
             "overlays": [(named(a), b) for a, b in tools.overlays],
-            "system_prompt_sha256": hashlib.sha256("\n=====\n".join(system).encode()).hexdigest(),
+            "system_prompt_sha256": prompts_digest(prompts),
             "hermes_config_sha256": hashlib.sha256(HERMES_CONFIG.encode()).hexdigest(),
         }
+
+    def recount(self, result: dict[str, Any], row: Row, trial: Path) -> dict[str, Any]:
+        """A finished session counted again under the current rule, so a harness fix reaches every stage."""
+        after = trial / "hermes-home-after" / "state.db"
+        if not after.exists():
+            return result
+        count = count_session(after, trial / "out" / "calls.jsonl", VIEWS[row.kind])
+        result["calls"] |= {
+            "memory": count.memory,
+            "orientation": count.orientation,
+            "counted": count.counted,
+            "counted_big": count.counted_big,
+            "over_stop": count.over_stop,
+            "stopped": count.stopped,
+            "chars": count.chars,
+            "unmatched_shim": count.unmatched_shim,
+        }
+        result["per_call"] = count.per_call
+        result["web"] = web_use(count.per_call)
+        return result
 
     def record_ids(self) -> tuple[str, ...]:
         """Generator ids: none may reach a session (DESIGN 3.3)."""
@@ -450,6 +471,7 @@ class R2Round:
         status = self.run / "status.csv"
         logger.info("status file: {}", status)
         new = not status.exists()
+        logged = {line.split(",", 1)[0] for line in status.read_text().splitlines()} if status.exists() else set()
         results = []
         units = [(ROWS[r], q) for q in questions for r in rows]
         started = time.monotonic()
@@ -472,7 +494,8 @@ class R2Round:
                     f"{result['outcome']} memory={calls['counted']} orientation={calls['orientation']} "
                     f"{result['seconds']}s leaks={result['leaks']}"
                 )
-                writer.writerow([f"{self.size}/{row.name}/{qid}", "done", detail, result["finished"]])
+                if f"{self.size}/{row.name}/{qid}" not in logged:
+                    writer.writerow([f"{self.size}/{row.name}/{qid}", "done", detail, result["finished"]])
                 handle.flush()
                 logger.info(
                     "{}/{} {}/{} {} ({:.0f}s in)", index, len(units), row.name, qid, detail, time.monotonic() - started
@@ -487,6 +510,24 @@ def quota_refused(trial: Path) -> bool:
         return False
     text = "".join((trial / n).read_text() for n in ("stdout.txt", "stderr.txt") if (trial / n).exists())
     return bool(QUOTA.search(text)) or "HTTP 429" in text or CLAUDE_LIMIT in text
+
+
+def prompts_digest(prompts: list[str]) -> str:
+    """The system prompts without the skill index (the one allowed difference) and digits (date and time). Hermes
+    lists them by hash, which the skill index changes, so they are sorted first."""
+    parts = sorted(
+        re.sub(r"\d", "0", re.sub(r"<available_skills>.*?</available_skills>", "<skills>", text, flags=re.S))
+        for text in prompts
+    )
+    return hashlib.sha256("\n=====\n".join(parts).encode()).hexdigest()
+
+
+URL = re.compile(r"https?://([^/\s'\"<>)]+)")
+
+
+def web_use(per_call: list[dict[str, Any]]) -> list[str]:
+    """Hosts a session named in its terminal commands. The jail shares the network on purpose (RISK-4); reported."""
+    return sorted({host for call in per_call if call["tool"] == "terminal" for host in URL.findall(call["command"])})
 
 
 def shim_state_ok(out: Path) -> bool:

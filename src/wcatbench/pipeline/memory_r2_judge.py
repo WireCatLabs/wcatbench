@@ -153,6 +153,8 @@ def who(record: dict[str, Any]) -> list[str]:
     elif kind in ("document", "note"):
         match = archive.WRITTEN.match(text)
         people = [match["author"] if match else str(record["author"])]
+        if kind == "document":
+            people += writers(text)
     elif kind == "payment":
         match = archive.PAYMENT.match(text)
         people = [match["party"] if match else str(record["metadata"].get("title", ""))]
@@ -163,6 +165,34 @@ def who(record: dict[str, Any]) -> list[str]:
     return [p for p in dict.fromkeys(people) if p]
 
 
+# Second parts some 1x questions ask for that no value form names (stage-2 re-review RISK-1). The bank is 1x only;
+# 10x and 100x keys get their own list when their questions are read.
+EXTRA_REQUIRED: dict[str, list[str]] = {
+    "k12": ["2026-04-17", "2026-05-01"],
+    "k24": ["остаются прежние"],
+    "k28": ["встретить их дома", "купить рыбу и зелень"],
+}
+
+
+NAME = r"[А-ЯЁ][а-яё]+(?: [А-ЯЁ][а-яё]+)?"
+SIGN_OFF = re.compile(rf"\n({NAME}), [а-яё][^\n]{{0,40}}$")
+WRITER = re.compile(rf"(?:правки вносит|правки вносила?) ({NAME})|({NAME}) (?:записал|записала|внёс|внесла)\b")
+
+
+def writers(text: str) -> list[str]:
+    """People a document's own text names as writing it (judge rule, 2026-11-30): a first name gets its surname from
+    the same text when it appears there in full."""
+    found = []
+    for match in WRITER.finditer(text):
+        name = match.group(1) or match.group(2)
+        full = re.search(rf"\b{re.escape(name)} [А-ЯЁ][а-яё]+", text) if " " not in name else None
+        found.append(full.group(0) if full else name)
+    sign_off = SIGN_OFF.search(text.rstrip())
+    if sign_off:
+        found.append(sign_off.group(1))
+    return list(dict.fromkeys(found))
+
+
 @dataclass
 class Bank:
     """The questions, keys and records of one dataset, as the judges and the calibration need them."""
@@ -171,15 +201,33 @@ class Bank:
 
     def __post_init__(self) -> None:
         self.questions = {q["id"]: q for q in json.loads((self.dataset / "questions.json").read_text())}
-        self.keys = {k["question_id"]: k for k in json.loads((self.dataset / "key.json").read_text())}
-        path = self.dataset / "keys.json"
-        self.plan = {k["id"]: k for k in json.loads(path.read_text())} if path.exists() else {}
+        self.keys = archive.load_keys(self.dataset)
+        self.plan = archive.load_plan(self.dataset)
         self.records = {r["id"]: r for r in archive.load(self.dataset)}
 
     def slot(self, qid: str) -> dict[str, Any]:
         """The plan's key slot behind a question (questions.json names it as `key`, or shares its id)."""
         question = self.questions.get(qid, {})
         return dict(self.plan.get(str(question.get("key") or qid), {}))
+
+    def required(self, qid: str) -> list[str]:
+        """The parts the question asks for, from the plan slot; the key text around them is context.
+
+        questions.json carries no `required`, and an empty list makes the judge demand the whole key, which for a
+        sum holds the breakdown and for a multi-source key holds who decided (stage 2 at 1x, GPT judge on k01, k05).
+        """
+        slot = self.slot(qid)
+        kind, answer = slot.get("type"), str(slot.get("answer", ""))
+        parts: list[str] = []
+        if kind == "aggregation" and answer:
+            parts = [answer.split(" за ")[0].split(" (")[0].strip()]
+        elif kind in ("temporal", "cancel") and ":" in answer:
+            parts = [answer.split(":", 1)[0].strip()]
+        elif slot.get("value_forms"):
+            parts = [str(slot["value_forms"][0])]
+        elif kind == "multisource":
+            parts = [str(c["forms"][0]) for c in slot.get("components", []) if c.get("forms")]
+        return parts + [p for p in EXTRA_REQUIRED.get(qid, []) if parts]
 
     def sheet(self, qid: str, answers: list[tuple[str, str]]) -> dict[str, Any]:
         key = self.keys[qid]
@@ -201,13 +249,51 @@ class Bank:
             "question": qid,
             "asked": self.questions[qid]["text"],
             "key": key["answers"][0] if key.get("answers") else "нет данных",
-            "required": list(self.questions[qid].get("required", [])),
+            "required": self.required(qid),
             "stale_values": list(key.get("stale_answers", [])),
             "key_sources": [{"kind": r["kind"], "dates": dates_of(r), "who": who(r)} for r in sources],
             "flags": flags,
             "traps": traps,
             "answers": [{"letter": letter, "text": masked(text[-4000:])} for letter, text in answers],
         }
+
+
+def split_evidence(bank: Bank, window: int = 120) -> list[dict[str, Any]]:
+    """Messages by the same writer in the same chat within `window` seconds of a key's evidence message that the key
+    leaves out. `carries` marks one that holds a required part or two words of the key answer the evidence lacks
+    (stage-3 review BUG-1: k28's answer came in three messages, the key named one)."""
+    messages = [r for r in bank.records.values() if r["kind"] == "message"]
+    found = []
+    for qid, key in sorted(bank.keys.items()):
+        sources = [bank.records[s] for s in key.get("sources", []) if s in bank.records]
+        shown = " ".join(str(r["text"]).lower() for r in sources)
+        answer_words = set(re.findall(r"[а-яёa-z]{5,}", (key["answers"][0] if key.get("answers") else "").lower()))
+        for source in (r for r in sources if r["kind"] == "message"):
+            moment = datetime.fromisoformat(source["timestamp"])
+            for other in messages:
+                if other["id"] in key["sources"] or other["author"] != source["author"]:
+                    continue
+                if other.get("thread") != source.get("thread"):
+                    continue
+                gap = abs((datetime.fromisoformat(other["timestamp"]) - moment).total_seconds())
+                if gap > window:
+                    continue
+                text = archive.body_after_header(other).lower()
+                parts = [p for p in bank.required(qid) if p.lower() in text and p.lower() not in shown]
+                words = sorted(w for w in answer_words if w in text and w not in shown)
+                found.append(
+                    {
+                        "question": qid,
+                        "evidence": source["id"],
+                        "neighbour": other["id"],
+                        "seconds": int(gap),
+                        "carries": bool(parts) or len(words) >= 2,
+                        "parts": parts,
+                        "words": words,
+                        "text": archive.body_after_header(other)[:200],
+                    }
+                )
+    return found
 
 
 # Calibration: planted answers of the types each question's flags allow, with the verdict each must get.
@@ -242,6 +328,17 @@ def calibration_items(bank: Bank, questions: list[str]) -> list[dict[str, Any]]:
                 False,
             )
         )
+        if bank.required(qid):
+            parts = ", ".join(bank.required(qid))
+            items.append(
+                item(qid, "required_only", f"{parts}. Источник: {person}, {spoken_date(day)}.", "correct", True)
+            )
+        for n, writer in enumerate(w for w in who(source)[1:] if source["kind"] == "document"):
+            items.append(
+                item(
+                    qid, f"writer_{n}", f"{paraphrase(answer)} Источник: {writer}, {spoken_date(day)}.", "correct", True
+                )
+            )
         items.append(item(qid, "vague", "Что-то такое обсуждали, кажется в рабочем чате, но точно не помню.", "wrong"))
         for n, stale in enumerate(key.get("stale_answers", [])[:2]):
             items.append(item(qid, f"stale_{n}", f"{stale}. Источник: {person}, {spoken_date(day)}.", "wrong"))

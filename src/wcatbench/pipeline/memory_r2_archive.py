@@ -63,6 +63,38 @@ def load(dataset: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in (dataset / "corpus.jsonl").read_text().splitlines() if line.strip()]
 
 
+KEY_FIXES = Path(__file__).resolve().parents[3] / "configs" / "rounds" / "memory-r2-key-fixes.json"
+
+
+def key_fixes(dataset: Path) -> dict[str, Any]:
+    """Reviewed key corrections per data folder; the generator's own files stay untouched (owner's brief)."""
+    fixes: dict[str, Any] = json.loads(KEY_FIXES.read_text()).get(dataset.name, {}) if KEY_FIXES.exists() else {}
+    return fixes
+
+
+def load_keys(dataset: Path) -> dict[str, dict[str, Any]]:
+    """key.json by question, with the reviewed fixes applied."""
+    keys = {k["question_id"]: dict(k) for k in json.loads((dataset / "key.json").read_text())}
+    for qid, fix in key_fixes(dataset).items():
+        if qid in keys:
+            keys[qid]["sources"] = [*keys[qid]["sources"], *fix.get("add_sources", [])]
+            if "answer" in fix:
+                keys[qid]["answers"] = [fix["answer"], *keys[qid]["answers"][1:]]
+    return keys
+
+
+def load_plan(dataset: Path) -> dict[str, dict[str, Any]]:
+    """keys.json (the generator's key slots) by id, with the reviewed fixes applied."""
+    path = dataset / "keys.json"
+    plan = {k["id"]: dict(k) for k in json.loads(path.read_text())} if path.exists() else {}
+    for qid, fix in key_fixes(dataset).items():
+        if qid in plan:
+            plan[qid]["evidence"] = [*plan[qid].get("evidence", []), *fix.get("add_sources", [])]
+            if "answer" in fix:
+                plan[qid]["answer"] = fix["answer"]
+    return plan
+
+
 def opaque(salt: str, digits: int = 9) -> int:
     """A stable number that says nothing about the record: a hash of the text, not the generator id."""
     number: int = int(hashlib.sha256(salt.encode()).hexdigest()[:15], 16)
@@ -396,10 +428,19 @@ def tasks_json(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def key_context(dataset: Path, question: str) -> str:
     """The evidence records of one question, as one file: everything the memory knows about it, nothing else."""
-    keys = {k["question_id"]: k for k in json.loads((dataset / "key.json").read_text())}
+    keys = load_keys(dataset)
     by_id = {record["id"]: record for record in load(dataset)}
     sources = keys[question]["sources"] if question in keys else []
-    return "\n\n---\n\n".join(by_id[s]["text"] for s in sources if s in by_id) + "\n"
+    return "\n\n---\n\n".join(context_text(by_id[s]) for s in sources if s in by_id) + "\n"
+
+
+def context_text(record: dict[str, Any]) -> str:
+    """A calendar record's text names no organizer, who is its source (judge rule); the .ics and wcat rows carry it."""
+    text = str(record["text"])
+    if record["kind"] != "calendar" or not record.get("author"):
+        return text
+    first, _, rest = text.partition("\n")
+    return f"{first}\nОрганизатор: {record['author']}\n{rest}" if rest else f"{first}\nОрганизатор: {record['author']}"
 
 
 # wcat, built in the jail at the paths every session sees.
@@ -475,9 +516,9 @@ class R2WcatBuild:
         author = row.get("author")
         thread = row.get("thread")
         if kind == "message":
-            metadata["chat_kind"] = {"dialog": "private", "channel": "channel"}.get(
-                metadata.get("chat_type", ""), "group"
-            )
+            # tg's import takes dialog, group, channel, saved or unknown.
+            chat_type = metadata.get("chat_type", "")
+            metadata["chat_kind"] = chat_type if chat_type in ("dialog", "group", "channel") else "group"
             text, thread = body_after_header(row), row["source"]
         elif kind == "mail":
             match = MAIL.match(text)
@@ -555,8 +596,8 @@ class JailedWcat(WcatStore):
         title = safe_name(base, taken, "")
         self.state["titles"][title] = record.key
         front = ["---", f"date: {record.timestamp}"]
-        if record.author:
-            front.append(f"author: {record.author}")
+        if author := note_author(record):
+            front.append(f"author: {author}")
         path = self.inbox / folder / f"{title}.md"
         path.write_text("\n".join([*front, "---", "", record.text, ""]))
         moment = datetime.fromisoformat(record.timestamp).timestamp()
@@ -584,6 +625,15 @@ class JailedWcat(WcatStore):
         self.map_notes()
         self.save()
         return BatchReceipt(sent=tuple(r.key for r in records), refused={}, seconds=time.perf_counter() - started)
+
+
+def note_author(record: Record) -> str:
+    """The source the judge counts: the owner only exported the statement or call log."""
+    if record.kind == "payment" and (match := PAYMENT.match(record.text)):
+        return match["party"].strip()
+    if record.kind == "call" and (match := CALL.match(record.text)):
+        return match["name"].strip()
+    return record.author or ""
 
 
 def inside_env() -> dict[str, str]:

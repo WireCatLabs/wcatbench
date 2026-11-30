@@ -121,17 +121,62 @@ def stage(args: argparse.Namespace) -> int:
     unanswerable = {q for q in questions if bank.slot(q).get("type") == "unanswerable"}
     sheets_text = "\n".join(a["text"] for s in sheets for a in s["answers"])
     gates = report.gates(results, verdicts, stats, unanswerable, sheets_text, None)
+    review = ROOT / "reviews" / f"stage-{args.stage}-{args.size}.md"
+    if review.exists():
+        first = review.read_text().splitlines()[0].strip()
+        gates["G8 review"] = {"ok": first == "verdict: go", "detail": [f"{review}: {first}"]}
     (folder / "results.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in results))
     (folder / "tables.json").write_text(
         json.dumps({"scores": score, "behaviour": stats, "gates": gates}, ensure_ascii=False, indent=1, default=str)
     )
     notes = [
         f"Agent: Hermes, {MODEL}, provider {results[0]['provider'] if results else '?'}. One session per row and "
-        "question. Pilot numbers decide nothing (DESIGN 2)."
+        "question. Pilot numbers decide nothing (DESIGN 2).",
+        "",
+        *inputs_state(runs, Path(args.dataset)),
+        "",
+        "Finished sessions are recounted under the current counting rule whenever a report is written "
+        "(memory_r2.recount), so a stage's numbers can differ from a report written under an older rule.",
+        "gate-key gets an empty memory/context.md on an unanswerable question: its «нет данных» there shows only that "
+        "it invents nothing.",
+        "",
+        "Web use (reported, RISK-4): "
+        + ("; ".join(f"{r['row']}/{r['question']}: {', '.join(r['web'])}" for r in results if r.get("web")) or "none"),
     ]
     (folder / "REPORT.md").write_text(report.render(args.stage, args.size, questions, score, stats, gates, notes))
     print(folder / "REPORT.md")
     return 0
+
+
+def inputs_state(runs: Path, dataset: Path) -> list[str]:
+    """The canary, calibration and data checks this stage stands on, as lines for the report."""
+    canary_file = runs / "canary" / "canary.json"
+    canary_rows = json.loads(canary_file.read_text())["rows"] if canary_file.exists() else {}
+    probes = ", ".join(
+        f"{name} {sum(c['ok'] for c in row['checks'])}/{len(row['checks'])}" for name, row in canary_rows.items()
+    )
+    calibration = json.loads((runs / "calibration" / "result.json").read_text())
+    judged = ", ".join(
+        f"{name} {v['items'] - len(v['failures'])}/{v['items']}"
+        for name, v in calibration.items()
+        if isinstance(v, dict)
+    )
+    checks = dataset / "checks" / "1x.md"
+    failing = (
+        [
+            line.split("|")[1].strip()
+            for line in checks.read_text().splitlines()
+            if line.startswith("|") and "| FAIL |" in line
+        ]
+        if checks.exists()
+        else ["checks/1x.md missing"]
+    )
+    return [
+        f"- Canary ({canary_file}): probes passed per row: {probes}.",
+        f"- Judge calibration on the stage keys: {judged} planted items judged as expected.",
+        f"- Data checks failing ({checks}): {', '.join(failing) or 'none'}. The owner decides on them; the data is "
+        "not frozen, and a data change reruns the stages.",
+    ]
 
 
 def gate_files(runs: Path, number: int, questions: list[str]) -> list[str]:
@@ -155,7 +200,7 @@ def gate_files(runs: Path, number: int, questions: list[str]) -> list[str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("step", choices=["build", "canary", "calibrate", "stage"])
+    parser.add_argument("step", choices=["build", "canary", "calibrate", "keycheck", "stage"])
     parser.add_argument("--dataset", required=True)
     parser.add_argument("--size", required=True)
     parser.add_argument("--stage", type=int, default=1)
@@ -168,6 +213,10 @@ def main() -> int:
         return 0 if canary(args)["passed"] else 1
     if args.step == "calibrate":
         return 0 if calibrate(args)["passed"] else 1
+    if args.step == "keycheck":
+        found = judge.split_evidence(judge.Bank(Path(args.dataset)))
+        print(json.dumps(found, ensure_ascii=False, indent=1))
+        return 1 if any(f["carries"] for f in found) else 0
     return stage(args)
 
 

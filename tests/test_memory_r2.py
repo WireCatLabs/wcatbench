@@ -133,6 +133,11 @@ def describe_archive():
         assert "412 000" in context
         assert "Ира Ветрова" not in context
 
+    def it_names_the_organizer_of_a_calendar_record():
+        record = {r["id"]: r for r in memory_r2_archive.load(FIXTURE)}["c01"]
+        lines = memory_r2_archive.context_text(record).split("\n")
+        assert lines[1] == "Организатор: Олег Петрович Тестов"
+
 
 def describe_prompts():
     def it_is_the_frozen_text():
@@ -158,11 +163,95 @@ def describe_judge():
         assert "rg " not in out
         assert "Europe/Moscow" in out
 
+    def it_writes_the_judged_source_as_a_note_author():
+        rows = {r["id"]: r for r in memory_r2_archive.load(FIXTURE)}
+        authors = {
+            rid: memory_r2_archive.note_author(memory_r2_archive.R2WcatBuild.record(rows[rid]))
+            for rid in ("p01", "k01")
+        }
+        assert authors == {"p01": "ООО «Стеллаж-Про»", "k01": "Сергей Котов"}
+
     def it_names_who_counts_as_a_source():
         records = {r["id"]: r for r in memory_r2_archive.load(FIXTURE)}
         assert memory_r2_judge.who(records["p01"]) == ["ООО «Стеллаж-Про»"]
         assert memory_r2_judge.who(records["e01"]) == ["Сергей Котов"]
         assert set(memory_r2_judge.who(records["t01"])) == {"Олег Петрович Тестов", "Ира Ветрова"}
+
+    def it_requires_only_the_parts_the_question_asks(tmp_path: Path):
+        import shutil
+
+        data = tmp_path / "data"
+        shutil.copytree(FIXTURE, data)
+        plan = [
+            {"id": "q1", "type": "update", "answer": "16 секций: ...", "value_forms": ["16 секций", "16"]},
+            {"id": "q2", "type": "aggregation", "answer": "5 900 ₽ за 2026 год (2 платежа: ...)", "value_forms": []},
+            {
+                "id": "q3",
+                "type": "multisource",
+                "answer": "A решили X. + B написал Y.",
+                "components": [{"forms": ["X"]}, {"forms": ["Y", "y"]}],
+            },
+            {"id": "q4", "type": "temporal", "answer": "7 дн.: ...", "components": [{"forms": ["context"]}]},
+            {"id": "q5", "type": "cancel", "answer": "отменили: ..."},
+            {"id": "q6", "type": "unanswerable", "answer": "нет данных; ..."},
+        ]
+        (data / "keys.json").write_text(json.dumps(plan, ensure_ascii=False))
+        bank = memory_r2_judge.Bank(data)
+        assert [bank.required(q) for q in ("q1", "q2", "q3", "q4", "q5", "q6")] == [
+            ["16 секций"],
+            ["5 900 ₽"],
+            ["X", "Y"],
+            ["7 дн."],
+            ["отменили"],
+            [],
+        ]
+        assert bank.sheet("q1", [])["required"] == ["16 секций"]
+        kinds = {i["kind"] for i in memory_r2_judge.calibration_items(bank, ["q1"])}
+        assert "required_only" in kinds
+
+    def it_counts_the_writer_a_document_names_as_a_source():
+        text = "2026-02-08 · документ «План» · Игорь Рябов\n\nУчастники: Василий Киселёв\nправки вносит Василий"
+        assert memory_r2_judge.writers(text) == ["Василий Киселёв"]
+        assert memory_r2_judge.writers("Решили. Ольга Титова записала итог.") == ["Ольга Титова"]
+        assert memory_r2_judge.writers("План работ.\n\nАлександр Пчёлкин, электрик") == ["Александр Пчёлкин"]
+
+    def it_flags_a_left_out_message_and_applies_the_key_fix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        import shutil
+
+        data = tmp_path / "1x"
+        shutil.copytree(FIXTURE, data)
+        late = {
+            "id": "m07",
+            "kind": "message",
+            "timestamp": "2025-04-01T09:01:00+03:00",
+            "text": "2025-04-01 · Telegram, чат «Лодка | склад»\nСергей Котов (09:01): крепим анкерами",
+            "source": "Лодка | склад",
+            "thread": "wg1",
+            "author": "Сергей Котов",
+            "metadata": {"app": "telegram", "chat_type": "group", "chat": "Лодка | склад"},
+        }
+        with (data / "corpus.jsonl").open("a") as out:
+            out.write(json.dumps(late, ensure_ascii=False) + "\n")
+        plan = [
+            {
+                "id": "q1",
+                "type": "multisource",
+                "answer": "16 секций",
+                "components": [{"forms": ["16 секций"]}, {"forms": ["анкерами"]}],
+            }
+        ]
+        (data / "keys.json").write_text(json.dumps(plan, ensure_ascii=False))
+        fixes = tmp_path / "fixes.json"
+        fixes.write_text("{}")
+        monkeypatch.setattr(memory_r2_archive, "KEY_FIXES", fixes)
+        flagged = memory_r2_judge.split_evidence(memory_r2_judge.Bank(data))
+        assert [(f["neighbour"], f["parts"]) for f in flagged if f["carries"]] == [("m07", ["анкерами"])]
+        fixes.write_text(json.dumps({"1x": {"q1": {"add_sources": ["m07"], "answer": "16 секций, на анкерах"}}}))
+        bank = memory_r2_judge.Bank(data)
+        assert bank.keys["q1"]["sources"][-1] == "m07"
+        assert bank.keys["q1"]["answers"][0] == "16 секций, на анкерах"
+        assert "анкерами" in memory_r2_archive.key_context(data, "q1")
+        assert not [f for f in memory_r2_judge.split_evidence(bank) if f["carries"]]
 
     def it_plants_calibration_items_and_scores_them():
         bank = memory_r2_judge.Bank(FIXTURE)
@@ -642,3 +731,27 @@ def describe_acc_at_ten():
         right = {"verdict": "correct", "source_ok": True}
         assert memory_r2_report.passes(result, right, memory_r2_report.BUDGETS["Acc@10"], False, True)
         assert not memory_r2_report.passes(result, right, 5, False, True)
+
+
+def describe_chat_kinds():
+    @pytest.mark.parametrize(("chat_type", "kind"), [("dialog", "dialog"), ("channel", "channel"), ("x", "group")])
+    def it_passes_a_kind_tg_accepts(chat_type: str, kind: str):
+        row = {
+            "id": "m",
+            "kind": "message",
+            "timestamp": "2026-01-01T10:00:00+03:00",
+            "text": "Аня · 10:00\nпривет",
+            "author": "Аня",
+            "thread": "t",
+            "source": "Аня",
+            "metadata": {"chat_type": chat_type},
+        }
+        assert memory_r2_archive.R2WcatBuild.record(row).metadata["chat_kind"] == kind
+
+
+def describe_file_tests():
+    def it_does_not_count_a_file_test():
+        key = memory_r2.VIEWS["key"]
+        assert classify_piece("if [ -f memory/context.md ]", key) == "free"
+        assert classify_piece("test -e memory/context.md", key) == "free"
+        assert classify_piece("if cat memory/context.md", key) == "memory"

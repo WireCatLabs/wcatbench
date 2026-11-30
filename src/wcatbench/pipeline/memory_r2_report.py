@@ -139,7 +139,12 @@ def gates(
             g4.append(f"{row}: {s['calls_over_12k_share']:.0%} of calls printed over 12,000 characters")
         if s["search_limit_over_20_share"] > 0.10:
             g4.append(f"{row}: {s['search_limit_over_20_share']:.0%} of searches used --limit > 20")
-    out["G4 behaviour"] = {"ok": not g4, "detail": g4}
+    # DESIGN 7: a breach caused by a row's normal output is reported, not a stop; the ceiling's raw search over the
+    # whole export is the design's own example.
+    raw_output = [line for line in g4 if line.startswith("ceiling:") and "over 12,000 characters" in line]
+    stops = [line for line in g4 if line not in raw_output]
+    reported = [f"{line} (reported: the ceiling's raw search output)" for line in raw_output]
+    out["G4 behaviour"] = {"ok": not stops, "detail": stops + reported}
     g5 = []
     for judge, by_key in verdicts.items():
         for r in results:
@@ -176,7 +181,8 @@ def gates(
         )
         agree = agreement(first, second)
         out["G7 judges"] = {
-            "ok": None,
+            # Pilots: pass when the judges agree on every answer; a disagreement waits until it is read.
+            "ok": True if not agree.get("differ") else None,
             "agreement": {k: agree.get(k) for k in ("answers", "verdict_same", "source_same", "kappa")},
             "differ": agree.get("differ", []),
             "note": "pilot: raw agreement, every disagreement read (kappa only at the main run)",
