@@ -345,3 +345,21 @@ def describe_writers() -> None:
 
         assert main(["validate", "--data", str(built.parent)]) == 1
         assert json.loads((built.parent / "world" / "validate.json").read_text())
+
+
+def describe_pilot() -> None:
+    def it_takes_a_pilot_from_every_family_starting_with_chats(
+        built: Path, fake_tools: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        spec_list = [json.loads(line) for line in (built / "specs.jsonl").read_text().splitlines()]
+        families = {b["id"]: b["family"] for b in write.batches(spec_list, 1)}
+        replies = {b["id"]: stub_reply(b) for b in write.batches(spec_list, 1)}
+        seen: list[str] = []
+
+        def fake(prompt: str, model: str, effort: str, ledger: llm.Ledger, step: str, unit: str, schema: Any) -> str:
+            seen.append(families[unit.split("#")[0]])
+            return json.dumps(replies[unit.split("#")[0]], ensure_ascii=False)
+
+        monkeypatch.setattr(llm, "codex", fake)
+        assert write.run(built, "m", "low", 1, 3, llm.Ledger(built / "u.csv")) == 0
+        assert set(seen) == {"message", "human", "transcript"}

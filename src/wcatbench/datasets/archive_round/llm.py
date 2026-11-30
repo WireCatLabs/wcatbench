@@ -20,7 +20,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-EMPTY_ROOT = Path("/var/tmp/wcatgen")  # the owner's rule: an empty folder under /var/tmp
+EMPTY_ROOT = Path("/var/tmp/wcatgen")  # nosec B108  # the owner's rule: an empty folder under /var/tmp
 
 CLAUDE_FLAGS = [
     "-p",
@@ -253,8 +253,8 @@ PROBE = (
 
 
 def probe(tool: str, model: str, ledger: Ledger) -> str:
-    """What the writer sees besides our prompt, in its own words. The reply never holds a name or an email by
-    request, and `pii.scan` checks it before it is saved."""
+    """What the writer sees besides our prompt, in its own words. The caller checks the reply for the owner's email
+    before it is printed or saved."""
     if tool == "claude":
         return claude(PROBE, "You write synthetic test data. Answer exactly.", model, ledger, "probe")
     return codex(PROBE, model, "low", ledger, "probe", "probe")

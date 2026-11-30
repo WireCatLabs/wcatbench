@@ -261,7 +261,18 @@ def run(size_dir: Path, model: str, effort: str, workers: int, limit: int, ledge
     finished = done_batches(status_path)
     todo = [b for b in all_batches if b["id"] not in finished]
     if limit:
-        todo = todo[:limit]
+        # A pilot takes batches from every family in turn, so chats, mail and transcripts are all read, not only
+        # the first family in sort order.
+        by_family: dict[str, list[dict[str, Any]]] = {}
+        for batch in todo:
+            by_family.setdefault(batch["family"], []).append(batch)
+        order = sorted(by_family, key=lambda f: (f not in ("message", "human", "transcript"), f))
+        picked: list[dict[str, Any]] = []
+        while len(picked) < limit and any(by_family.values()):
+            for name in order:
+                if by_family[name] and len(picked) < limit:
+                    picked.append(by_family[name].pop(0))
+        todo = picked
     out = size_dir / "written"
     out.mkdir(exist_ok=True)
     lock = threading.Lock()

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess  # nosec B404
 import sys
 from pathlib import Path
 
@@ -31,8 +32,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.step == "probe":
         model = args.claude_model if args.tool == "claude" else args.codex_model
         reply = llm.probe(args.tool, model, ledger)
+        email = subprocess.run(["git", "config", "user.email"], capture_output=True, text=True, check=False)  # noqa: S607  # nosec
+        own = email.stdout.strip().lower()
+        if own and (own in reply.lower() or own.split("@")[0] in reply.lower()):
+            print("email seen in the reply: yes; reply not saved or printed")  # noqa: T201
+            return 1
         (args.data / "probes").mkdir(parents=True, exist_ok=True)
         (args.data / "probes" / f"{args.tool}.txt").write_text(reply + "\n")
+        print("email seen in the reply: no\n" + reply)  # noqa: T201
         return 0
     if args.step == "plan":
         world.plan(world_dir, args.claude_model, ledger)
@@ -40,6 +47,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.step == "validate":
         problems = world.validate(*world.load(world_dir))
         (world_dir / "validate.json").write_text(json.dumps(problems, ensure_ascii=False, indent=1))
+        print("\n".join(problems) or "plan valid")  # noqa: T201
         return 1 if problems else 0
     from wcatbench.datasets.archive_round import export, specs, write
 
