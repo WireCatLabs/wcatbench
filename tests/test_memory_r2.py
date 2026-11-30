@@ -187,10 +187,19 @@ def describe_judge():
                 "components": [{"forms": ["X"]}, {"forms": ["Y", "y"]}],
             },
             {"id": "q4", "type": "temporal", "answer": "7 дн.: ...", "components": [{"forms": ["context"]}]},
+            {"id": "q5", "type": "cancel", "answer": "отменили: ..."},
+            {"id": "q6", "type": "unanswerable", "answer": "нет данных; ..."},
         ]
         (data / "keys.json").write_text(json.dumps(plan, ensure_ascii=False))
         bank = memory_r2_judge.Bank(data)
-        assert [bank.required(q) for q in ("q1", "q2", "q3", "q4")] == [["16 секций"], ["5 900 ₽"], ["X", "Y"], []]
+        assert [bank.required(q) for q in ("q1", "q2", "q3", "q4", "q5", "q6")] == [
+            ["16 секций"],
+            ["5 900 ₽"],
+            ["X", "Y"],
+            ["7 дн."],
+            ["отменили"],
+            [],
+        ]
         assert bank.sheet("q1", [])["required"] == ["16 секций"]
         kinds = {i["kind"] for i in memory_r2_judge.calibration_items(bank, ["q1"])}
         assert "required_only" in kinds

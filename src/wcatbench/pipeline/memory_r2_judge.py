@@ -163,6 +163,15 @@ def who(record: dict[str, Any]) -> list[str]:
     return [p for p in dict.fromkeys(people) if p]
 
 
+# Second parts some 1x questions ask for that no value form names (stage-2 re-review RISK-1). The bank is 1x only;
+# 10x and 100x keys get their own list when their questions are read.
+EXTRA_REQUIRED: dict[str, list[str]] = {
+    "k12": ["2026-04-17", "2026-05-01"],
+    "k24": ["остаются прежние"],
+    "k28": ["встретить их дома"],
+}
+
+
 @dataclass
 class Bank:
     """The questions, keys and records of one dataset, as the judges and the calibration need them."""
@@ -188,13 +197,17 @@ class Bank:
         sum holds the breakdown and for a multi-source key holds who decided (stage 2 at 1x, GPT judge on k01, k05).
         """
         slot = self.slot(qid)
-        if slot.get("type") == "aggregation" and slot.get("answer"):
-            return [str(slot["answer"]).split(" за ")[0].split(" (")[0].strip()]
-        if slot.get("value_forms"):
-            return [str(slot["value_forms"][0])]
-        if slot.get("type") == "multisource":
-            return [str(c["forms"][0]) for c in slot.get("components", []) if c.get("forms")]
-        return []
+        kind, answer = slot.get("type"), str(slot.get("answer", ""))
+        parts: list[str] = []
+        if kind == "aggregation" and answer:
+            parts = [answer.split(" за ")[0].split(" (")[0].strip()]
+        elif kind in ("temporal", "cancel") and ":" in answer:
+            parts = [answer.split(":", 1)[0].strip()]
+        elif slot.get("value_forms"):
+            parts = [str(slot["value_forms"][0])]
+        elif kind == "multisource":
+            parts = [str(c["forms"][0]) for c in slot.get("components", []) if c.get("forms")]
+        return parts + [p for p in EXTRA_REQUIRED.get(qid, []) if parts]
 
     def sheet(self, qid: str, answers: list[tuple[str, str]]) -> dict[str, Any]:
         key = self.keys[qid]
