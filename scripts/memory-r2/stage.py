@@ -1,0 +1,176 @@
+"""Round 2 steps on one size: build, canary, calibrate, stage. Each step skips what it already finished.
+
+  uv run python -I scripts/memory-r2/stage.py build     --dataset <dir> --size 1x
+  uv run python -I scripts/memory-r2/stage.py canary    --dataset <dir> --size 1x
+  uv run python -I scripts/memory-r2/stage.py calibrate --dataset <dir> --size 1x --questions q1,q2,...
+  uv run python -I scripts/memory-r2/stage.py stage     --dataset <dir> --size 1x --stage 1 --questions q1,q2
+
+A stage refuses to start without a passed canary and a passed calibration for its questions, and without the
+previous stage's review starting with `verdict: go`. Results go to <ROOT>/runs/<size>/stage-<n>/.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import random
+import sys
+from pathlib import Path
+from typing import Any
+
+from wcatbench.agents.hermes import HermesAgent
+from wcatbench.core.errors import PermanentError
+from wcatbench.pipeline import memory_r2_canary as canary_
+from wcatbench.pipeline import memory_r2_judge as judge
+from wcatbench.pipeline import memory_r2_report as report
+from wcatbench.pipeline.memory_r2 import HERMES_CONFIG, ROOT, R2Round
+
+MODEL = "gpt-5.6-terra"
+FREE_ROWS = ["wcat-a", "wcat-b", "ceiling", "gate-key", "gate-none"]
+
+
+def agent() -> HermesAgent:
+    return HermesAgent(model=MODEL, toolsets="terminal,skills", config=HERMES_CONFIG, timeout=1200)
+
+
+def build(args: argparse.Namespace) -> R2Round:
+    round_ = R2Round(dataset=Path(args.dataset), size=args.size, agent=agent())
+    built = round_.build()
+    print(json.dumps({"wcat": built}, ensure_ascii=False)[:600])
+    return round_
+
+
+def canary(args: argparse.Namespace) -> dict[str, Any]:
+    round_ = build(args)
+    result = canary_.canary(round_, FREE_ROWS, ROOT / "runs" / args.size / "canary")
+    for name, row in result["rows"].items():
+        failed = [c["probe"] for c in row["checks"] if not c["ok"]]
+        print(name, "pass" if row["passed"] else f"FAIL {failed} stop={row['stop']} big={row['big']}")
+    print("canary", "PASSED" if result["passed"] else "FAILED", round_.run / "canary" / "canary.json")
+    return result
+
+
+def calibrate(args: argparse.Namespace) -> dict[str, Any]:
+    bank = judge.Bank(Path(args.dataset))
+    questions = args.questions.split(",")
+    folder = ROOT / "runs" / args.size / "calibration"
+    folder.mkdir(parents=True, exist_ok=True)
+    items = judge.calibration_items(bank, questions)
+    (folder / "items.json").write_text(json.dumps(items, ensure_ascii=False, indent=1))
+    sheets, mapping = judge.calibration_sheets(bank, items)
+    (folder / "map.json").write_text(json.dumps(mapping, ensure_ascii=False, indent=1))
+    verdicts = judge.judge_all(sheets, folder / "verdicts")
+    out = {name: judge.calibration_result(rows, mapping) for name, rows in verdicts.items()}
+    out["passed"] = all(v["passed"] for v in out.values() if isinstance(v, dict))
+    out["questions"] = questions
+    (folder / "result.json").write_text(json.dumps(out, ensure_ascii=False, indent=1))
+    print(
+        json.dumps(
+            {
+                k: (v if not isinstance(v, dict) else {"items": v["items"], "failures": len(v["failures"])})
+                for k, v in out.items()
+            },
+            ensure_ascii=False,
+        )
+    )
+    return out
+
+
+def stage(args: argparse.Namespace) -> int:
+    questions = args.questions.split(",")
+    runs = ROOT / "runs" / args.size
+    folder = runs / f"stage-{args.stage}"
+    folder.mkdir(parents=True, exist_ok=True)
+    checks = gate_files(runs, args.stage, questions)
+    if checks:
+        (folder / "BLOCKED.md").write_text(
+            "# Stage blocked before any session\n\n" + "\n".join(f"- {c}" for c in checks)
+        )
+        print("\n".join(checks))
+        return 2
+    try:
+        agent().prepare()
+    except PermanentError as error:
+        (folder / "BLOCKED.md").write_text(f"# Stage blocked before any session\n\n- {error}\n")
+        print(error)
+        return 2
+    round_ = build(args)
+    results = round_.go(FREE_ROWS, questions)
+    bank = judge.Bank(Path(args.dataset))
+    rng = random.Random(f"stage-{args.stage}")  # noqa: S311  # nosec B311
+    sheets, mapping = [], {}
+    for qid in questions:
+        rows = [r for r in results if r["question"] == qid]
+        rng.shuffle(rows)
+        letters = [f"A{n:03d}" for n in range(1, len(rows) + 1)]
+        mapping[qid] = {letter: r["row"] for letter, r in zip(letters, rows, strict=True)}
+        sheets.append(bank.sheet(qid, [(letter, r["answer"]) for letter, r in zip(letters, rows, strict=True)]))
+    (folder / "sheets.json").write_text(json.dumps(sheets, ensure_ascii=False, indent=1))
+    (folder / "blind-map.json").write_text(json.dumps(mapping, ensure_ascii=False, indent=1))
+    raw = judge.judge_all(sheets, folder / "verdicts")
+    verdicts = {
+        name: {
+            (mapping[v["question"]][v["letter"]], v["question"]): v
+            for v in rows
+            if v["letter"] in mapping.get(v["question"], {})
+        }
+        for name, rows in raw.items()
+    }
+    stats = report.behaviour(results, FREE_ROWS)
+    score = report.scores(results, verdicts, FREE_ROWS)
+    unanswerable = {q for q in questions if bank.slot(q).get("type") == "unanswerable"}
+    sheets_text = "\n".join(a["text"] for s in sheets for a in s["answers"])
+    parity = {"ok": True, "detail": ["prompt hash and Hermes config are one text per row (round config)"]}
+    gates = report.gates(results, verdicts, stats, unanswerable, sheets_text, parity)
+    (folder / "results.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in results))
+    (folder / "tables.json").write_text(
+        json.dumps({"scores": score, "behaviour": stats, "gates": gates}, ensure_ascii=False, indent=1, default=str)
+    )
+    notes = [
+        f"Agent: Hermes, {MODEL}, provider {results[0]['provider'] if results else '?'}. One session per row and "
+        "question. Pilot numbers decide nothing (DESIGN 2)."
+    ]
+    (folder / "REPORT.md").write_text(report.render(args.stage, args.size, questions, score, stats, gates, notes))
+    print(folder / "REPORT.md")
+    return 0
+
+
+def gate_files(runs: Path, number: int, questions: list[str]) -> list[str]:
+    problems = []
+    canary_file = runs / "canary" / "canary.json"
+    if not canary_file.exists() or not json.loads(canary_file.read_text()).get("passed"):
+        problems.append(f"canary not passed: {canary_file}")
+    calibration = runs / "calibration" / "result.json"
+    if not calibration.exists():
+        problems.append(f"calibration not run: {calibration}")
+    else:
+        done = json.loads(calibration.read_text())
+        if not done.get("passed") or not set(questions) <= set(done.get("questions", [])):
+            problems.append(f"calibration not passed for these questions: {calibration}")
+    if number > 1:
+        review = ROOT / "reviews" / f"stage-{number - 1}-{runs.name}.md"
+        if not review.exists() or not review.read_text().startswith("verdict: go"):
+            problems.append(f"no go review for stage {number - 1}: {review}")
+    return problems
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("step", choices=["build", "canary", "calibrate", "stage"])
+    parser.add_argument("--dataset", required=True)
+    parser.add_argument("--size", required=True)
+    parser.add_argument("--stage", type=int, default=1)
+    parser.add_argument("--questions", default="")
+    args = parser.parse_args()
+    if args.step == "build":
+        build(args)
+        return 0
+    if args.step == "canary":
+        return 0 if canary(args)["passed"] else 1
+    if args.step == "calibrate":
+        return 0 if calibrate(args)["passed"] else 1
+    return stage(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

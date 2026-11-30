@@ -1,0 +1,25 @@
+[
+ {
+  "question_id": "q1",
+  "answers": [
+   "16 секций"
+  ],
+  "sources": [
+   "m03",
+   "t01"
+  ],
+  "stale_answers": [
+   "14 секций"
+  ]
+ },
+ {
+  "question_id": "q2",
+  "answers": [
+   "412 000 ₽"
+  ],
+  "sources": [
+   "p01"
+  ],
+  "stale_answers": []
+ }
+]
