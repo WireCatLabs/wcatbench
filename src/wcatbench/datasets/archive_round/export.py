@@ -180,6 +180,38 @@ def clean(text: str, world_: World) -> str:
     return re.sub(r"(?<![\d-])\d(?:[ -]?\d){9,18}(?![\d-])", break_checksum, text)
 
 
+NUMBER = re.compile(r"(?<![\d,.:(+])(?:\d{1,3}(?:[ \u00a0]\d{3})+|\d{3,})(?![\d:])")
+
+
+def key_numbers(keys: list[dict[str, Any]]) -> set[int]:
+    forms = [
+        f for k in keys for f in [*k.get("value_forms", []), *k.get("stale_forms", []), *k.get("absent_forms", [])]
+    ]
+    return {int(re.sub(r"\D", "", m.group(0))) for f in forms for m in NUMBER.finditer(str(f))}
+
+
+def shift_key_numbers(text: str, taken: set[int]) -> str:
+    """The writer reuses a planted number in other specs of the same batch. Scripts own amounts, so a key number in a
+    noise record moves to a near value of the same shape."""
+
+    def shift(match: re.Match[str]) -> str:
+        raw = match.group(0)
+        value = int(re.sub(r"\D", "", raw))
+        year = 1990 <= value <= 2030 and re.match(r"\s*(год|г\.)", match.string[match.end() :])
+        if value not in taken or year:
+            return raw
+        step = 100 if value % 100 == 0 else 10 if value % 10 == 0 else 7
+        new = value + step
+        while new in taken:
+            new += step
+        digits = str(new)
+        if " " in raw or "\u00a0" in raw:
+            digits = f"{new:,}".replace(",", raw[-4])
+        return digits
+
+    return NUMBER.sub(shift, text)
+
+
 def money(amount: float) -> str:
     whole, cents = divmod(round(amount * 100), 100)
     return f"{whole:,}".replace(",", " ") + f",{cents:02d} ₽"
@@ -400,13 +432,15 @@ def build(world_dir: Path, size_dir: Path, size: str, seed: int) -> dict[str, An
     for path in sorted((size_dir / "written").glob("b*.json")):
         for thread in json.loads(path.read_text())["threads"]:
             written[thread["spec"]] = thread["records"]
+    taken = key_numbers(keys)
     for spec in spec_list:
         records = written.get(spec["id"])
         if not records:
             missing.append(spec["id"])
             continue
         for row in render(world_, spec, records, rng):
-            rows.append(row | {"spec": spec["id"], "text": clean(row["text"], world_)})
+            text = clean(row["text"], world_)
+            rows.append(row | {"spec": spec["id"], "text": text if row["plant"] else shift_key_numbers(text, taken)})
     rows, short = trim(rows, spec_of, size, rng)
     rng.shuffle(rows)
     ids = rng.sample(range(16**10), len(rows))
