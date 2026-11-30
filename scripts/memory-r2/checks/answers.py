@@ -70,8 +70,8 @@ def answers(data: Data) -> Result:
         if key["type"] == "unanswerable":
             continue
         evidence = [e for e in key["evidence"] if e]
-        if len(evidence) != len(key["evidence"]):
-            problems.append(f"{key['id']}: {len(key['evidence']) - len(evidence)} evidence records missing")
+        if key.get("missing_evidence"):
+            problems.append(f"{key['id']}: evidence missing for {', '.join(key['missing_evidence'])}")
         allowed = set(evidence) | {t for t in key["traps"] if t}
         forms = [f for f in key.get("value_forms") or [] if f and not weak(f)]
         stale = [f for f in key.get("stale_forms") or [] if f and distinctive(f)]

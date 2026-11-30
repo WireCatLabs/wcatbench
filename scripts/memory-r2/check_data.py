@@ -14,7 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from checks import answers, distribution, haystack, pii, roles, style, uniqueness
+from checks import answers, chatstyle, distribution, haystack, pii, roles, style, uniqueness
 from checks.common import Data, Result
 
 REPO = Path(__file__).resolve().parents[2]
@@ -42,6 +42,7 @@ def main(folder: Path) -> int:
         ("leaks", lambda: style.leaks(data)),
         ("style.giveaway", lambda: style.giveaway(data)),
         ("tokens", lambda: style.tokens(data)),
+        ("chatstyle", lambda: chatstyle.check(data)),
     ]
     results: list[Result] = []
     for name, run in runs:

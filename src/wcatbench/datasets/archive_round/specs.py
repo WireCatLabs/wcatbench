@@ -23,12 +23,12 @@ MENTION_SHARE = 0.35
 
 # Median characters per record (design 4.2; the owner's medians where measured, else the design's assumptions).
 LENGTH = {
-    "tg_group": 120,
-    "tg_dialog": 90,
-    "whatsapp": 80,
-    "max": 90,
+    "tg_group": 45,
+    "tg_dialog": 35,
+    "whatsapp": 35,
+    "max": 40,
     "tg_channel": 700,
-    "human": 1200,
+    "human": 600,
     "auto": 1300,
     "calendar": 150,
     "transcript": 2200,
@@ -42,8 +42,8 @@ LENGTH = {
 
 # Records per spec: (low, high, typical).
 SIZE = {
-    "tg_group": (1, 18, 6),
-    "tg_dialog": (2, 9, 4),
+    "tg_group": (2, 30, 10),
+    "tg_dialog": (2, 16, 6),
     "whatsapp": (2, 8, 4),
     "max": (2, 8, 4),
     "tg_channel": (1, 1, 1),
@@ -147,7 +147,8 @@ def build_specs(plan: dict[str, Any], keys: list[dict[str, Any]], size: str, see
                 )
                 out.append(by_place[place])
             target = by_place[place]
-            target["n"] = max(target["n"], len(target["plants"]) + 1 if target["sub"] != "tg_channel" else 1)
+            # A planted fact may take 2-3 short messages, said inside ordinary chatter.
+            target["n"] = max(target["n"], 3 * len(target["plants"]) + 2 if target["sub"] != "tg_channel" else 1)
             target["plants"].append(plant)
             if row.get("time") and row["time"] < target["start"]:
                 target["start"] = row["time"]

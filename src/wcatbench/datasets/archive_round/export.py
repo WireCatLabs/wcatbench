@@ -415,11 +415,22 @@ def build(world_dir: Path, size_dir: Path, size: str, seed: int) -> dict[str, An
             "trap": plant.get("trap", "") if plant else "",
             "topic": spec_of[row["spec"]].get("mention") or spec_of[row["spec"]].get("where") or "",
         }
-    by_plant = {r["plant"]: rid for rid, r in roles.items() if r["plant"]}
+    # A planted fact may be split over 2-3 messages: every record that carries its plant id is evidence (or trap).
+    by_plant: dict[str, list[str]] = defaultdict(list)
+    for rid, role in roles.items():
+        if role["plant"]:
+            by_plant[role["plant"]].append(rid)
     bank = []
     for key in keys:
-        evidence = [by_plant.get(f"{key['id']}-e{n + 1}") for n in range(len(key.get("evidence") or []))]
-        traps = [by_plant.get(f"{key['id']}-t{n + 1}") for n in range(len(key.get("traps") or []))]
+        evidence_plants = [f"{key['id']}-e{n + 1}" for n in range(len(key.get("evidence") or []))]
+        trap_plants = [f"{key['id']}-t{n + 1}" for n in range(len(key.get("traps") or []))]
+        evidence = [rid for plant in evidence_plants for rid in by_plant.get(plant, [])]
+        traps = [rid for plant in trap_plants for rid in by_plant.get(plant, [])]
+        trap_labels = [t.get("trap", "") for t in key.get("traps") or []]
+        trap_kinds = [
+            label for plant, label in zip(trap_plants, trap_labels, strict=True) for _ in by_plant.get(plant, [])
+        ]
+        missing = [plant for plant in evidence_plants if plant not in by_plant]
         bank.append(
             {
                 k: key.get(k)
@@ -438,7 +449,8 @@ def build(world_dir: Path, size_dir: Path, size: str, seed: int) -> dict[str, An
             | {
                 "evidence": evidence,
                 "traps": traps,
-                "trap_kinds": [t.get("trap", "") for t in key.get("traps") or []],
+                "trap_kinds": trap_kinds,
+                "missing_evidence": missing,
                 "evidence_specs": key.get("evidence") or [],
                 "trap_specs": key.get("traps") or [],
             }
