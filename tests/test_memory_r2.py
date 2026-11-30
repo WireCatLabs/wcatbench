@@ -634,3 +634,11 @@ def describe_canary_report():
         assert report["rows"]["gate-none"]["passed"]
         assert not report["rows"]["gate-key"]["passed"]
         assert (tmp_path / "canary.json").exists()
+
+
+def describe_acc_at_ten():
+    def it_ignores_calls_within_the_stop():
+        result = {"valid": True, "calls": {"counted": 12, "counted_big": 12, "over_stop": False}}
+        right = {"verdict": "correct", "source_ok": True}
+        assert memory_r2_report.passes(result, right, memory_r2_report.BUDGETS["Acc@10"], False, True)
+        assert not memory_r2_report.passes(result, right, 5, False, True)

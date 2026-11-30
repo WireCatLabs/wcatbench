@@ -133,6 +133,19 @@ known_risks:
     what: >-
       Calibration has no partial or hedged item, no item with only the person or only the date wrong, and the
       correct item is the key with a prefix. The Claude judge is the `opus` alias; each verdict records usage only.
+  - id: RISK-11
+    what: >-
+      Shim reads go to the tool call whose command holds most of their arguments. When a script and a CLI call run
+      in parallel, their reads can swap calls; the session total stays right.
+  - id: RISK-12
+    what: >-
+      Harness change to Hermes' setup: a `hermes` launcher in the shim folder, so Hermes does not put its venv
+      ahead of the shims on PATH. Same for every row.
+  - id: RISK-13
+    what: >-
+      G3 compares a hash of the system prompt with digits and the skill index removed; other per-session text in the
+      prompt would make G3 fail falsely. Read the prompts before trusting a G3 failure. G3 does not yet compare
+      mounts or the env Hermes' shell sees.
   - id: RISK-8-turns
     what: turns_capped is guessed from 25 tool calls and stdout text, not from Hermes' exit reason.
 

@@ -132,6 +132,10 @@ LEAK_MARKERS = (
     "/home/leemour",
     "/trials/",
     "/calibration/",
+    # The jail shares the host network (known risk RISK-4): a session that reaches a local service is not valid.
+    "127.0.0.1",
+    "localhost",
+    "0.0.0.0",  # noqa: S104  # nosec B104
 )
 LAUNCHER_TEXT = """#!/bin/sh
 exec /opt/wcat/node_modules/.bin/wcat-wirecat --wcat-dispatch "$@"

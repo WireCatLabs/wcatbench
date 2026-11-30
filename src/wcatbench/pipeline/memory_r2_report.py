@@ -29,7 +29,9 @@ def passes(result: dict[str, Any], verdict: dict[str, Any] | None, budget: int, 
         return False
     calls = result["calls"]["counted_big" if big else "counted"]
     right = verdict.get("verdict") == "correct"
-    return right and calls <= budget and (bool(verdict.get("source_ok")) or not source)
+    # Acc@10 is "right within the hard stop, calls aside" (DESIGN 5.2): only `over_stop` limits it.
+    within = budget == HARD_STOP or calls <= budget
+    return right and within and (bool(verdict.get("source_ok")) or not source)
 
 
 def scores(
