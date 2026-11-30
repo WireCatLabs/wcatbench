@@ -173,6 +173,10 @@ known_risks:
       call. Same for every row.
   - id: RISK-16
     what: wcat prints times in UTC and the masks leave [masked] where a ref was; a judge could group wcat answers.
+  - id: RISK-17
+    what: >-
+      A read inside a Python heredoc (open, glob) never reaches the shim, so the stop cannot refuse it; the ceiling
+      went to 11 counted calls on k20 and k28 in stage 3 at 1x and loses both on Acc@10 (over_stop), as designed.
   - id: RISK-8-turns
     what: turns_capped is guessed from 25 tool calls and stdout text, not from Hermes' exit reason.
 

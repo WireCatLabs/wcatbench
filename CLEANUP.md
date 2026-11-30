@@ -22,3 +22,4 @@ Things to remove later, one per line: the path, why, the date. Removals happen i
 - /home/leemour/.cache/wcat-bench2/runs/1x/aside-2026-11-30-whole-key-sheets: 1x calibration and stage 1-2 judge outputs made with empty `required` (whole-key sheets), kept until the rejudge is reviewed. 2026-11-30
 - /home/leemour/.cache/wcat-bench2/stores/1x/aside-2026-11-30-owner-author: 1x wcat store and wcat-a/wcat-b HOME templates built with the owner as author of payment and call notes; replaced by a rebuild. 2026-11-30
 - /home/leemour/.cache/wcat-bench2/runs/1x/aside-2026-11-30-owner-author: 1x canary output on the store above, and the wcat-a/wcat-b k01 sessions that ran on it. 2026-11-30
+- /home/leemour/.cache/wcat-bench2/runs/1x/aside-2026-11-30-calendar-organizer: gate-key k13 session and its stage-3 verdicts from before the organizer line in gate-key context. 2026-11-30
