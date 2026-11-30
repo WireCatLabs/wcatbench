@@ -34,6 +34,11 @@ class Jail:
     read_only: tuple[Path, ...] = ()
     # (outside, inside) pairs the session may write.
     writable: tuple[tuple[Path, str], ...] = ()
+    # (outside, inside) pairs mounted read-only at another path, after the writable ones, so they can sit inside a
+    # writable folder (a store's database under a fresh HOME).
+    read_only_at: tuple[tuple[Path, str], ...] = ()
+    # (outside, inside) pairs seen through a throwaway overlay: writes land in memory and vanish with the session.
+    overlays: tuple[tuple[Path, str], ...] = ()
     workdir: str = "/work"
     env: dict[str, str] = field(default_factory=dict)
     network: bool = True
@@ -63,6 +68,10 @@ class Jail:
             args += ["--ro-bind", str(folder), str(folder)]
         for outside, inside in self.writable:
             args += ["--bind", str(outside), inside]
+        for outside, inside in self.read_only_at:
+            args += ["--ro-bind", str(outside), inside]
+        for outside, inside in self.overlays:
+            args += ["--overlay-src", str(outside), "--tmp-overlay", inside]
         # With secrets, bwrap must be started with env=environ(): that environment holds only them.
         if not self.secret_env:
             args += ["--clearenv"]

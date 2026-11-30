@@ -12,7 +12,7 @@ import os
 import shutil
 import subprocess  # nosec B404
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from wcatbench.core.errors import PermanentError
@@ -74,6 +74,8 @@ class Tools:
     read_only: tuple[Path, ...] = ()
     writable: tuple[tuple[Path, str], ...] = ()
     env: dict[str, str] = field(default_factory=dict)
+    read_only_at: tuple[tuple[Path, str], ...] = ()
+    overlays: tuple[tuple[Path, str], ...] = ()
 
 
 def interpreter_root(python: Path) -> Path:
@@ -93,8 +95,10 @@ class HermesAgent:
         timeout: int = 900,
         root: Path = HERMES_ROOT,
         home: Path = HERMES_HOME,
+        config: str = CONFIG,
     ) -> None:
         self.model, self.toolsets, self.timeout, self.root, self.home = model, toolsets, timeout, root, home
+        self.config = config
         self.python = root / "venv" / "bin" / "python"
 
     def version(self) -> str:
@@ -112,7 +116,7 @@ class HermesAgent:
         stray = sorted(entry.name for entry in self.home.iterdir() if entry.name not in KEEP)
         if stray:
             raise PermanentError(f"{self.home} holds files from an earlier session: {', '.join(stray)}")
-        (self.home / "config.yaml").write_text(CONFIG.format(model=self.model))
+        (self.home / "config.yaml").write_text(self.config.format(model=self.model))
 
     def session_cache(self, out: Path) -> Path:
         """A fresh cache folder per session, seeded with Hermes' own catalogs only. The shared one kept terminal
@@ -137,6 +141,8 @@ class HermesAgent:
                 (cache, str(self.home / "cache")),
                 *tools.writable,
             ),
+            read_only_at=tools.read_only_at,
+            overlays=tools.overlays,
             env={
                 "HERMES_HOME": str(self.home),
                 "CODEX_HOME": "/tmp/codex-empty",  # nosec B108
@@ -322,9 +328,4 @@ class HermesApiAgent(HermesAgent):
 
     def jail(self, workspace: Path, out: Path, tools: Tools | None = None) -> Jail:
         base = super().jail(workspace, out, tools)
-        return Jail(
-            read_only=base.read_only,
-            writable=base.writable,
-            env=base.env,
-            secret_env={"OPENAI_API_KEY": keyring_secret("openai", "default")},
-        )
+        return replace(base, secret_env={"OPENAI_API_KEY": keyring_secret("openai", "default")})

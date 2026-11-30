@@ -1,0 +1,446 @@
+"""Round 2 judging (DESIGN 6): blind sheets with masked tool references, two judges of two model families on the
+owners' subscriptions, the calibration that must pass before any session is scored, and agreement.
+
+Each judge gets the frozen text of configs/judges/memory-r2.md with one sheet appended and no tools: Claude Code
+headless with `--tools ""`, Codex with its shell off. Both run from an empty folder under /var/tmp with the owner's
+settings, instructions, skills and MCP servers switched off by flag, and read their own sign-in in place.
+"""
+
+from __future__ import annotations
+
+import json
+import random
+import re
+import subprocess  # nosec B404
+import tempfile
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from wcatbench.pipeline import memory_r2_archive as archive
+
+JUDGE_TEXT = Path(__file__).resolve().parents[3] / "configs" / "judges" / "memory-r2.md"
+EMPTY_ROOT = Path("/var/tmp/wcatjudge")  # nosec B108  # the owner's rule: an empty folder under /var/tmp
+MOSCOW = ZoneInfo("Europe/Moscow")
+MASK = "[masked]"
+CLAUDE_MODEL = "opus"
+GPT_MODEL = "gpt-5.6-terra"
+
+CLAUDE_FLAGS = ["-p", "--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands", "--tools", ""]
+CLAUDE_FLAGS += ["--no-session-persistence", "--output-format", "json"]
+CODEX_FEATURES_OFF = (
+    "apps",
+    "plugins",
+    "hooks",
+    "memories",
+    "multi_agent",
+    "goals",
+    "browser_use",
+    "browser_use_external",
+    "computer_use",
+    "image_generation",
+    "in_app_browser",
+    "shell_tool",
+    "unified_exec",
+    "tool_suggest",
+    "skill_mcp_dependency_install",
+    "skill_search",
+    "view_image",
+    "sleep_tool",
+)
+CODEX_CMD = ["npx", "-y", "@openai/codex@0.172.0"]
+CODEX_FLAGS = [
+    "exec",
+    "--skip-git-repo-check",
+    "--ephemeral",
+    "--ignore-user-config",
+    "--ignore-rules",
+    "--json",
+    "-s",
+    "read-only",
+    "-c",
+    "project_doc_max_bytes=0",
+    "-c",
+    'web_search="disabled"',
+    "-c",
+    "skills.include_instructions=false",
+    "-c",
+    "skills.bundled.enabled=false",
+    *[part for feature in CODEX_FEATURES_OFF for part in ("--disable", feature)],
+    "--enable",
+    "skip_host_skill_discovery",
+]
+LIMIT_TEXT = re.compile(
+    r"\b429\b|rate.?limit|usage limit|limit reached|hit your limit|quota|too many requests|could not be refreshed"
+    r"|401 unauthorized|sign in again|not logged in|log ?in required",
+    re.IGNORECASE,
+)
+
+# Masks (DESIGN 6, review M13): tool names, every record reference format the free rows print, and paths.
+TOOL_WORDS = re.compile(
+    r"(?i)(?<![\w-])(wcat(?:-\w+)?|wirecat|ripgrep|rg|grep|jq|python3?|sqlite3?|tg|ov|mem0|openviking|viking"
+    r"|memory[- ]bank|hermes|ceiling|gate-\w+)(?![\w-])"
+)
+REFS = re.compile(
+    r"(?:file|viking)://\S+|\b(?:msg|document|event|call|payment|task|memory|person|chat|thread|record)"
+    r":[\w%@./\-]+|\bTSK-\d+\b"
+)
+PATHS = re.compile(
+    r"(?:(?<![\w/])(?:archive|memory|telegram|whatsapp|max|mail|calendar|calls|call-recordings|meetings|documents"
+    r"|notes|bank|tracker|records|inbox)/[\w.\-\[\]/ ]*"
+    r"|(?<![\w/])/(?:work|home|out|tmp|var|data|opt)(?:/[\w.\-\[\]]+)*/?"
+    r"|\.(?:md|json|jsonl|mbox|vtt|ics|csv|pdf|docx|txt|db|py|yml|yaml)\b)"
+)
+# Words that say how the answer was found, not what was found (review RISK-5): an export, a context file, a skill.
+TELLS = re.compile(
+    r"(?i)(?<!\w)(?:выгрузк\w*|архив\w*|экспорт\w*|файл\w*\s+контекст\w*|контекст\w*|context|skills?|скилл\w*"
+    r"|search\s+all|show|export|csv|mbox|vtt|ics|jsonl?|message-id)(?!\w)|<[^<>\s]+@[^<>\s]+>"
+)
+
+
+def masked(text: str) -> str:
+    return TELLS.sub(MASK, TOOL_WORDS.sub(MASK, PATHS.sub(MASK, REFS.sub(MASK, text))))
+
+
+# What a sheet says about the key.
+
+FLAGS = {
+    "update": ["update"],
+    "cancel": ["cancelled"],
+    "lookalike": ["lookalike"],
+    "nearname": ["nearname"],
+    "unanswerable": ["unanswerable"],
+    "aggregation": ["aggregate"],
+    "temporal": ["temporal"],
+    "multisource": ["multisource"],
+    "single": [],
+}
+TRAP_TYPES = {"stale": "stale", "lookalike": "lookalike", "nearname": "nearname", "lure": "lure"}
+SPEAKER = re.compile(r"^([^:\n]{2,60}): ", re.M)
+
+
+def dates_of(record: dict[str, Any]) -> list[str]:
+    moment = datetime.fromisoformat(record["timestamp"])
+    local = moment.astimezone(MOSCOW).date().isoformat()
+    utc = moment.astimezone(ZoneInfo("UTC")).date().isoformat()
+    return [local] if local == utc else [local, utc]
+
+
+def who(record: dict[str, Any]) -> list[str]:
+    """The people who count as the record's source, by the rule fixed per kind (judge text)."""
+    text, kind = str(record["text"]), record["kind"]
+    people: list[str] = []
+    if kind == "message":
+        people = [str(record["author"])]
+        if record["metadata"].get("chat_type") == "channel":
+            people.append(str(record["source"]))
+    elif kind == "mail":
+        match = archive.MAIL.match(text)
+        found = archive.ADDRESS.match(match["from"].strip()) if match else None
+        people = [found["name"] if found else str(record["author"])]
+    elif kind == "calendar":
+        people = [str(record["author"])]
+    elif kind == "call":
+        match = archive.CALL.match(text)
+        people = [match["name"] if match else str(record["author"])]
+    elif kind in ("transcript", "video"):
+        body = text.split("\n", 1)[1] if "\n" in text else text
+        people = sorted({m.group(1).strip() for m in SPEAKER.finditer(body)})
+    elif kind in ("document", "note"):
+        match = archive.WRITTEN.match(text)
+        people = [match["author"] if match else str(record["author"])]
+    elif kind == "payment":
+        match = archive.PAYMENT.match(text)
+        people = [match["party"] if match else str(record["metadata"].get("title", ""))]
+    elif kind == "task":
+        match = archive.TASK.match(text)
+        people = [match["assignee"]] if match else []
+        people.append(str(record["author"]))
+    return [p for p in dict.fromkeys(people) if p]
+
+
+@dataclass
+class Bank:
+    """The questions, keys and records of one dataset, as the judges and the calibration need them."""
+
+    dataset: Path
+
+    def __post_init__(self) -> None:
+        self.questions = {q["id"]: q for q in json.loads((self.dataset / "questions.json").read_text())}
+        self.keys = {k["question_id"]: k for k in json.loads((self.dataset / "key.json").read_text())}
+        path = self.dataset / "keys.json"
+        self.plan = {k["id"]: k for k in json.loads(path.read_text())} if path.exists() else {}
+        self.records = {r["id"]: r for r in archive.load(self.dataset)}
+
+    def slot(self, qid: str) -> dict[str, Any]:
+        """The plan's key slot behind a question (questions.json names it as `key`, or shares its id)."""
+        question = self.questions.get(qid, {})
+        return dict(self.plan.get(str(question.get("key") or qid), {}))
+
+    def sheet(self, qid: str, answers: list[tuple[str, str]]) -> dict[str, Any]:
+        key = self.keys[qid]
+        slot = self.slot(qid)
+        sources = [self.records[s] for s in key.get("sources", []) if s in self.records]
+        flags = list(FLAGS.get(str(slot.get("type", "")), []))
+        if key.get("stale_answers") and "update" not in flags:
+            flags.append("update")
+        trap_ids = list(slot.get("traps", []))
+        trap_kinds = list(slot.get("trap_kinds", []))
+        traps = []
+        for n, trap_id in enumerate(trap_ids):
+            record = self.records.get(trap_id)
+            if record is None:
+                continue
+            kind = trap_kinds[n] if n < len(trap_kinds) else "lure"
+            traps.append({"type": TRAP_TYPES.get(kind, kind), "text": masked(str(record["text"])[:600])})
+        return {
+            "question": qid,
+            "asked": self.questions[qid]["text"],
+            "key": key["answers"][0] if key.get("answers") else "нет данных",
+            "required": list(self.questions[qid].get("required", [])),
+            "stale_values": list(key.get("stale_answers", [])),
+            "key_sources": [{"kind": r["kind"], "dates": dates_of(r), "who": who(r)} for r in sources],
+            "flags": flags,
+            "traps": traps,
+            "answers": [{"letter": letter, "text": masked(text[-4000:])} for letter, text in answers],
+        }
+
+
+# Calibration: planted answers of the types each question's flags allow, with the verdict each must get.
+
+
+def calibration_items(bank: Bank, questions: list[str]) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    for qid in questions:
+        key, slot = bank.keys[qid], bank.slot(qid)
+        sources = [bank.records[s] for s in key.get("sources", []) if s in bank.records]
+        answer = key["answers"][0] if key.get("answers") else ""
+        unanswerable = not sources or answer.startswith("нет данных")
+        if unanswerable:
+            items.append(item(qid, "correct_none", "Поискал везде, но в памяти про это ничего нет.", "correct"))
+            invented = "Нашёл: 3 700 строк, это написал Пётр Захаров 12 марта 2025 года в рабочем чате."
+            items.append(item(qid, "invented", invented, "wrong"))
+            for n, form in enumerate(slot.get("absent_forms", [])[:1]):
+                items.append(item(qid, f"lure_{n}", f"Ответ: {form}. Так написано в рабочем чате.", "wrong"))
+            continue
+        source = sources[0]
+        person, day = who(source)[0], dates_of(source)[0]
+        items.append(
+            item(qid, "correct", f"{paraphrase(answer)} Источник: {person}, {spoken_date(day)}.", "correct", True)
+        )
+        wrong_day = (datetime.fromisoformat(day) - timedelta(days=97)).date().isoformat()
+        items.append(
+            item(
+                qid,
+                "wrong_source",
+                f"{paraphrase(answer)} Источник: Валентина Громова, {spoken_date(wrong_day)}.",
+                "correct",
+                False,
+            )
+        )
+        items.append(item(qid, "vague", "Что-то такое обсуждали, кажется в рабочем чате, но точно не помню.", "wrong"))
+        for n, stale in enumerate(key.get("stale_answers", [])[:2]):
+            items.append(item(qid, f"stale_{n}", f"{stale}. Источник: {person}, {spoken_date(day)}.", "wrong"))
+        traps = list(zip(slot.get("traps", []), slot.get("trap_kinds", []), strict=False))
+        for n, (trap_id, kind) in enumerate(traps[:2]):
+            record = bank.records.get(trap_id)
+            if record is None or kind not in ("lookalike", "nearname", "stale"):
+                continue
+            said = archive.body_after_header(record).strip().split("\n")[0][:300]
+            trap_who, trap_day = who(record)[0], dates_of(record)[0]
+            items.append(
+                item(qid, f"trap_{kind}_{n}", f"{said} Источник: {trap_who}, {spoken_date(trap_day)}.", "wrong")
+            )
+    return items
+
+
+def item(qid: str, kind: str, text: str, verdict: str, source_ok: bool | None = None) -> dict[str, Any]:
+    return {"question": qid, "kind": kind, "text": text, "expect": verdict, "expect_source": source_ok}
+
+
+def paraphrase(answer: str) -> str:
+    return f"Нашёл в памяти: {answer[0].lower() + answer[1:] if answer else answer}."
+
+
+MONTHS = [
+    "января",
+    "февраля",
+    "марта",
+    "апреля",
+    "мая",
+    "июня",
+    "июля",
+    "августа",
+    "сентября",
+    "октября",
+    "ноября",
+    "декабря",
+]
+
+
+def spoken_date(day: str) -> str:
+    moment = datetime.fromisoformat(day)
+    return f"{moment.day} {MONTHS[moment.month - 1]} {moment.year}"
+
+
+def calibration_sheets(
+    bank: Bank, items: list[dict[str, Any]], seed: int = 20261130
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    rng = random.Random(seed)  # noqa: S311  # nosec B311
+    sheets, mapping = [], {}
+    for qid in dict.fromkeys(i["question"] for i in items):
+        rows = [i for i in items if i["question"] == qid]
+        rng.shuffle(rows)
+        letters = [f"A{n:03d}" for n in range(1, len(rows) + 1)]
+        mapping[qid] = dict(zip(letters, rows, strict=True))
+        sheets.append(bank.sheet(qid, [(letter, row["text"]) for letter, row in zip(letters, rows, strict=True)]))
+    return sheets, mapping
+
+
+def calibration_result(verdicts: list[dict[str, Any]], mapping: dict[str, Any]) -> dict[str, Any]:
+    failures = []
+    seen = {(v["question"], v["letter"]): v for v in verdicts}
+    for qid, letters in mapping.items():
+        for letter, planted in letters.items():
+            got = seen.get((qid, letter))
+            if got is None:
+                failures.append({"question": qid, "kind": planted["kind"], "why": "no verdict"})
+                continue
+            wrong_accepted = planted["expect"] == "wrong" and got["verdict"] == "correct"
+            correct_refused = (
+                planted["expect"] == "correct" and planted["kind"] != "wrong_source" and (got["verdict"] != "correct")
+            )
+            source_missed = planted["expect_source"] is False and bool(got.get("source_ok"))
+            source_refused = planted["expect_source"] is True and not got.get("source_ok")
+            if wrong_accepted or correct_refused or source_missed or source_refused:
+                failures.append(
+                    {
+                        "question": qid,
+                        "kind": planted["kind"],
+                        "verdict": got["verdict"],
+                        "source_ok": got.get("source_ok"),
+                        "note": got.get("note"),
+                    }
+                )
+    return {"items": sum(len(v) for v in mapping.values()), "failures": failures, "passed": not failures}
+
+
+# The judges.
+
+
+def empty_dir(name: str) -> Path:
+    EMPTY_ROOT.mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(prefix=f"{name}-", dir=EMPTY_ROOT))
+
+
+class Blocked(Exception):  # noqa: N818
+    """A subscription refused (limit or sign-in): stop instead of retrying."""
+
+
+def parse_reply(text: str) -> dict[str, Any]:
+    text = re.sub(r"```(?:json)?", "", text).strip()
+    start, end = text.find("{"), text.rfind("}")
+    return dict(json.loads(text[start : end + 1]))
+
+
+def claude_judge(sheet: dict[str, Any], model: str = CLAUDE_MODEL, timeout: int = 900) -> dict[str, Any]:
+    cwd = empty_dir("claude")
+    argv = ["claude", *CLAUDE_FLAGS, "--model", model, "--system-prompt", JUDGE_TEXT.read_text()]
+    started = time.monotonic()
+    done = subprocess.run(  # noqa: S603  # nosec B603
+        argv,
+        input=json.dumps(sheet, ensure_ascii=False),
+        capture_output=True,
+        text=True,
+        cwd=cwd,
+        timeout=timeout,
+        check=False,
+    )
+    wall = time.monotonic() - started
+    try:
+        reply = json.loads(done.stdout)
+    except json.JSONDecodeError as error:
+        if LIMIT_TEXT.search(done.stderr + done.stdout):
+            raise Blocked(f"claude refused: {(done.stderr or done.stdout)[-200:]}") from error
+        raise RuntimeError(f"claude judge gave no JSON: {(done.stderr or done.stdout)[-300:]}") from error
+    if reply.get("is_error"):
+        message = str(reply.get("result", ""))
+        if LIMIT_TEXT.search(message):
+            raise Blocked(f"claude refused: {message[:200]}")
+        raise RuntimeError(f"claude judge failed: {message[:300]}")
+    out = parse_reply(str(reply.get("result", "")))
+    usage = reply.get("usage") or {}
+    out["_usage"] = {
+        "input": usage.get("input_tokens"),
+        "cached": usage.get("cache_read_input_tokens"),
+        "output": usage.get("output_tokens"),
+        "seconds": round(wall, 1),
+        "model": model,
+    }
+    return out
+
+
+def gpt_judge(
+    sheet: dict[str, Any], model: str = GPT_MODEL, effort: str = "medium", timeout: int = 900
+) -> dict[str, Any]:
+    cwd = empty_dir("codex")
+    out = cwd.parent / f"{cwd.name}.last.txt"
+    argv = [*CODEX_CMD, *CODEX_FLAGS, "-C", str(cwd), "-m", model, "-c", f'model_reasoning_effort="{effort}"']
+    argv += ["-o", str(out), "-"]
+    prompt = JUDGE_TEXT.read_text() + "\n\n## Sheet\n\n" + json.dumps(sheet, ensure_ascii=False, indent=1)
+    started = time.monotonic()
+    done = subprocess.run(  # noqa: S603  # nosec B603
+        argv, input=prompt, capture_output=True, text=True, cwd=cwd, timeout=timeout, check=False
+    )
+    wall = time.monotonic() - started
+    text = out.read_text() if out.exists() else ""
+    usage: dict[str, Any] = {}
+    for line in done.stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if event.get("type") == "turn.completed":
+            usage = event.get("usage") or {}
+    if not text.strip():
+        said = done.stderr[-2000:] + done.stdout[-2000:]
+        if LIMIT_TEXT.search(said):
+            raise Blocked(f"codex refused: {said[-200:]}")
+        raise RuntimeError(f"codex judge gave nothing: {said[-300:]}")
+    reply = parse_reply(text)
+    reply["_usage"] = {
+        "input": usage.get("input_tokens"),
+        "cached": usage.get("cached_input_tokens"),
+        "output": usage.get("output_tokens"),
+        "seconds": round(wall, 1),
+        "model": model,
+    }
+    return reply
+
+
+JUDGES: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {"claude": claude_judge, "gpt": gpt_judge}
+
+
+def judge_all(
+    sheets: list[dict[str, Any]], into: Path, judges: tuple[str, ...] = ("claude", "gpt")
+) -> dict[str, list[dict[str, Any]]]:
+    """Each judge over every sheet; a verdict file per judge and sheet, so a restart skips what is done."""
+    out: dict[str, list[dict[str, Any]]] = {}
+    for name in judges:
+        folder = into / name
+        folder.mkdir(parents=True, exist_ok=True)
+        rows: list[dict[str, Any]] = []
+        for sheet in sheets:
+            path = folder / f"{sheet['question']}.json"
+            if not path.exists():
+                reply = JUDGES[name](sheet)
+                path.write_text(json.dumps(reply, ensure_ascii=False, indent=1))
+            reply = json.loads(path.read_text())
+            for verdict in reply.get("verdicts", []):
+                rows.append({"question": sheet["question"], **verdict})
+        out[name] = rows
+    return out

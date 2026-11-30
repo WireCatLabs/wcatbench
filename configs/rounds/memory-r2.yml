@@ -1,0 +1,152 @@
+# Memory benchmark round 2: an agent with memory in a normal setup. Design: the owner's DESIGN.md and PLAN.md in the
+# round folder (private, ~/.cache/wcat-bench2), sections 3, 5, 6 and 7, with the owner's rulings of 2026-11-30.
+# Pre-registered before the first agent session. Changes after the first session go under `amendments`.
+
+round: memory-r2
+status: pre-registered
+pipeline: src/wcatbench/pipeline/memory_r2.py
+
+sizes: {1x: 1500, 10x: 15000, 100x: 150000}
+
+contestant:
+  wcat:
+    package: "@wirecat/wirecat@3.4.0"
+    frozen_from: stage 1
+    note: >-
+      3.4.0 was `latest` when the owner set the round; 3.5.0 was published at 04:57 UTC on 2026-11-30, before the
+      harness was built. The round stays on 3.4.0 (frozen at stage 1, a later release is a new row).
+    tools: {tg-cli: 0.144.0, mail-cli: 0.42.0, files-cli: 0.5.0, whatsapp-cli: 0.55.0, max-cli: 0.129.0}
+    install: pnpm add --ignore-workspace into ~/.cache/wcat-bench2/tools/wcat, never the owner's global install
+    launcher: tools/launcher/wcat, the same two lines a user's install writes (exec wcat-wirecat --wcat-dispatch)
+    embedding_model: embeddinggemma (wcat models download)
+    profile: bench (a named throwaway profile, never a default)
+    jail_paths: {prefix: /opt/wcat, node: /opt/node, launcher: /opt/wcat-bin, store: /data, home: /home/agent}
+
+agent:
+  name: hermes-agent v0.23.4
+  commit: 8fc03744
+  provider: openai-codex
+  model: gpt-5.6-terra
+  toolsets: terminal,skills
+  config: pipeline/memory_r2.py HERMES_CONFIG, one text for every row
+  max_turns: 25
+  budget_warning_ratio: null
+  skills_external_dirs: [/home/agent/.agents/skills]
+  skills_create_dir: /out/skills-created
+  coding_context: "off"
+  tz: UTC
+
+prompt:
+  version: r2-1
+  sha256: efeabf2859f46f90f8f40a29bed5570d2aa79c2fe773f924a9fff2b0090d9597
+  template: "{tool}\n\n{question}\n\nОтветь коротко и назови источник: кто, когда и где это написал или сказал. Не нашёл — так и скажи."
+  hard_stop_message: "Лимит обращений к памяти исчерпан (10). Ответь по тому, что уже нашёл."
+
+rows:
+  wcat-a: {memory: wcat, skill: none, ranked: true}
+  wcat-b: {memory: wcat, skill: "wcat skill install --for all, into the session HOME template", ranked: true}
+  ceiling: {memory: raw export in archive/, ranked: never, label: "ceiling, not a tool people use"}
+  gate-key: {memory: the question's evidence records in memory/context.md, ranked: never}
+  gate-none: {memory: none, ranked: never}
+
+allowed_differences:
+  - the tool sentence of the prompt
+  - wcat rows mount /opt/wcat, /opt/node, /opt/wcat-bin, and wcat's database folder through a throwaway overlay
+  - wcat rows' HOME is a copy of the build's HOME without run logs; wcat-b's adds ~/.agents/skills/wcat, so the
+    two differ in the skill index only (wcat-a can still run `wcat skill show`, which is wcat's own behaviour)
+  - wcat rows set XDG_CONFIG_HOME, XDG_STATE_HOME, XDG_DATA_HOME and XDG_CACHE_HOME to their default places
+  - ceiling's /work/archive is one export mounted read-only; gate-key's workspace holds memory/context.md
+  - WCATBENCH_MEMORY_ROOTS names each row's memory for the shim; PATH adds /opt/node/bin in wcat rows
+  - everything else (Hermes config, toolsets, shim folder, TZ, turn cap) is the same text for every row
+  - G3 checks this per question from each session's input record (memory_r2_report.compare_inputs)
+
+budget:
+  memory_call: >-
+    One terminal command that touches memory counts 1; a command with several reads counts each read the shim saw
+    (a memory CLI exec counts unless its parent is a memory CLI, WCATBENCH_SHIM_PARENT); stdin-only filters are free.
+    The count is max(transcript count, shim count) per terminal call (pipeline/memory_r2_calls.py).
+  orientation: help, --help, skill, guide, commands, doctor, ls of the memory root, Hermes skills_list and skill_view
+  free_orientation: 4
+  hard_stop: >-
+    10. The shim refuses the read that would make it 11, counting memory reads plus terminal orientation calls over
+    the free 4. A refused read counts 0. Hermes skill calls never reach the shim, so they count toward Pass@k but
+    never put a session "over the stop"; a session is over the stop only through reads the shim could not refuse
+    (builtins, absolute paths). Ruling needed: NEED in the stage report (review NEED-1, option A built).
+  memory_roots: >-
+    wcat rows: the store folder, /opt/wcat (wcat's own code) and Hermes' saved long outputs; ceiling and gate-key:
+    their folder and the saved long outputs. Hermes keeps 50,000 characters of an output and saves the rest to
+    HERMES_HOME/cache/terminal-output, telling the model to read it; output size is Hermes' output_total_chars.
+  big_output: >-
+    Second score form: a memory call printing over 12,000 characters counts ceil(chars / 12,000); an orientation
+    call over 12,000 characters counts ceil(chars / 12,000) even when free.
+  scores: [Pass@5 (primary), Pass@2, Acc@10; each as right answer and as right with a matching source]
+
+judges:
+  text: configs/judges/memory-r2.md
+  claude: Claude Code headless (claude -p, model opus) on the owner's subscription, no tools, sheet in the prompt
+  gpt: Codex CLI 0.172.0 (npx, pinned) exec, gpt-5.6-terra, effort medium, shell off, sheet in the prompt
+  calibration: before any session is scored; every planted correct item accepted, no planted wrong item accepted
+  agreement: raw agreement at the pilots with every disagreement read; Cohen's kappa >= 0.8 at the main run
+
+stages:
+  - {stage: 1, questions: 2, rows: [wcat-a, wcat-b, ceiling, gate-key, gate-none]}
+  - {stage: 2, questions: 5, rows: same, nested: S1 in S2}
+  - {stage: 3, questions: 15, rows: same, nested: S2 in S3}
+  gates: [G1 mechanics, G2 leaks, G3 parity, G4 behaviour, G5 gates and data, G6 setup health, G7 judges, G8 review]
+
+deviations:
+  - id: DEV-1
+    what: >-
+      Calendar events, phone calls, payments and tasks go into wcat as one Markdown file per record in a files
+      folder (`records`). wcat 3.4.0 lists `events`, `payments` and `tasks` commands, but none imports an offline
+      .ics, call log, bank CSV or tracker JSON a user exports. This is the pre-registered fallback of DESIGN 4.3
+      ("goes to every row as files"); the ceiling keeps the native formats, which are files already.
+  - id: DEV-2
+    what: >-
+      WhatsApp and MAX chats (28 of 708 messages at 1x in the earlier set) go into wcat through `tg store import`
+      with the other chats, not through `wa`/`max`, which have no offline import of an export file. The ceiling
+      gets WhatsApp `.txt` and MAX as Telegram-style JSON.
+  - id: DEV-3
+    what: >-
+      wcat refuses a read-only database ("store.not-writable", step-0 item 8). Each session sees wcat's database
+      folder through a bwrap tmp-overlay: wcat may write, the writes vanish with the session, and the store's hash is
+      checked after every session.
+
+canary: >-
+  Each probe runs through Hermes' own terminal tool inside the row's session jail (memory_r2_canary.REPLAY), so it
+  meets Hermes' PATH rewrite, env scrub, kept cwd, workdir argument, saved long outputs and parallel calls. A
+  `hermes` launcher in the shim folder keeps Hermes from putting its venv (and its python3) ahead of the shims.
+
+known_risks:
+  - id: RISK-4
+    what: >-
+      The jail shares the host network, so a session can reach local services (Postgres, Redis, Qdrant, MySQL on
+      127.0.0.1). HERMES_HOME is writable and holds the Codex sign-in; SOUL.md and installs/ are not hashed per
+      session. /opt/node is the owner's live nvm folder. /out holds the shim's state, which a session could reset.
+      Blocks the main run, not the free pilots on synthetic data. Fix: a network namespace with only the model
+      endpoint, a hash of HERMES_HOME's kept files per session, a pinned node copy, a state check against the log.
+  - id: RISK-1-rest
+    what: >-
+      A copy of memory made with cp, tar or rsync and read later counts once (the copy), not per read. Symlinks are
+      followed. Fix: count the copy's target as memory for the rest of the session.
+  - id: RISK-9
+    what: >-
+      Calibration has no partial or hedged item, no item with only the person or only the date wrong, and the
+      correct item is the key with a prefix. The Claude judge is the `opus` alias; each verdict records usage only.
+  - id: RISK-11
+    what: >-
+      Shim reads go to the tool call whose command holds most of their arguments. When a script and a CLI call run
+      in parallel, their reads can swap calls; the session total stays right.
+  - id: RISK-12
+    what: >-
+      Harness change to Hermes' setup: a `hermes` launcher in the shim folder, so Hermes does not put its venv
+      ahead of the shims on PATH. Same for every row.
+  - id: RISK-13
+    what: >-
+      G3 compares a hash of the system prompt with digits and the skill index removed; other per-session text in the
+      prompt would make G3 fail falsely. Read the prompts before trusting a G3 failure. G3 does not yet compare
+      mounts or the env Hermes' shell sees.
+  - id: RISK-8-turns
+    what: turns_capped is guessed from 25 tool calls and stdout text, not from Hermes' exit reason.
+
+amendments: []
