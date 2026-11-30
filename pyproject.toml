@@ -97,6 +97,10 @@ dev = [
     "ruff>=0.15.0",
 ]
 
+[tool.uv]
+# The data checks' tests need pymorphy3 and scikit-learn, so a plain `uv sync` (CI, Taskfile) installs them too.
+default-groups = ["dev", "data"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 python_files = ["test_*.py", "*_test.py"]
