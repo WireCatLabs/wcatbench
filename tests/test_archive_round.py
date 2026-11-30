@@ -298,6 +298,7 @@ def fake_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (bin_dir / "codex.mode").write_text("ok")
     monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
     monkeypatch.setattr(llm, "EMPTY_ROOT", tmp_path / "empty")
+    monkeypatch.setattr(llm, "CODEX_CMD", ["codex"])
     return bin_dir
 
 

@@ -51,7 +51,13 @@ CODEX_FEATURES_OFF = (
     "unified_exec",
     "tool_suggest",
     "skill_mcp_dependency_install",
+    "skill_search",
+    "view_image",
+    "sleep_tool",
 )
+# The owner's installed Codex (0.134) cannot call the models his plan now offers; a pinned copy runs through npx and
+# reads the same sign-in in place. The owner's own install is left as it is.
+CODEX_CMD = ["npx", "-y", "@openai/codex@0.172.0"]
 
 CODEX_FLAGS = [
     "exec",
@@ -66,7 +72,13 @@ CODEX_FLAGS = [
     "project_doc_max_bytes=0",
     "-c",
     'web_search="disabled"',
+    "-c",
+    "skills.include_instructions=false",
+    "-c",
+    "skills.bundled.enabled=false",
     *[part for feature in CODEX_FEATURES_OFF for part in ("--disable", feature)],
+    "--enable",
+    "skip_host_skill_discovery",
 ]
 
 LIMIT_TEXT = re.compile(
@@ -210,7 +222,7 @@ def codex(
     """One isolated `codex exec` call. Returns the last agent message."""
     cwd = empty_dir("codex")
     out = cwd.parent / f"{cwd.name}.last.txt"
-    argv = ["codex", *CODEX_FLAGS, "-C", str(cwd), "-m", model, "-c", f'model_reasoning_effort="{effort}"']
+    argv = [*CODEX_CMD, *CODEX_FLAGS, "-C", str(cwd), "-m", model, "-c", f'model_reasoning_effort="{effort}"']
     if schema is not None:
         schema_path = cwd.parent / f"{cwd.name}.schema.json"
         schema_path.write_text(json.dumps(schema))
