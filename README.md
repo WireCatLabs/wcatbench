@@ -92,7 +92,7 @@ without a change here.
 
 | Kind | Built in now | Next |
 |---|---|---|
-| Stores | `fts` (SQLite full text, no model), `supermemory`, `mem0` | WireCat memo, plain files |
+| Stores | `fts` (SQLite full text, no model), `wcat` (WireCat, local), `supermemory`, `mem0` | plain files |
 | Agents | `oracle`, `noop` | Hermes, OpenClaw, a fixed model with search results |
 | Scorers | `answer` (correct, strict, sources, stale), recall@1, 5 and 10 for `store search` | a model judge |
 | Datasets | `synthetic` (2,000 records, or 3,000 and more) | LongMemEval, LoCoMo |
