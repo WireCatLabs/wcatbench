@@ -4,6 +4,12 @@
 
 ### Added
 
+- **A store for wcat (`@wirecat/wirecat`).** Chats go in through `tg <profile> store import` and `conversations
+  embed`, mail through `mail <profile> messages import` (run again until it says nothing is left: one run saves 200)
+  and `wcat sync`, notes and meetings as Markdown folders through `files`, memories through `wcat memories add`. The
+  memories are written as the owner under a pseudo terminal, since wcat files a memory from no terminal as proposed.
+  A memory record can supersede an older one or invalidate it. Exported ids are opaque. memo is deprecated, so this
+  replaces it for new rounds.
 - **Danil Pismenny's Memory Bank as a variant.** dapi/memory-bank at the pinned commit e1b428d, installed as its
   README says, in experiment 1 (his design, a whole-files control and the unrestricted row) and experiment 2 (the
   agent keeps the bank across sessions). The install refuses a clone at another commit.
