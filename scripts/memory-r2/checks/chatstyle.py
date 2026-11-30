@@ -1,6 +1,6 @@
 """How chat-like the chats are, per chat type: the share of messages under 20 characters, with digits, with links or
-media placeholders, and the median length; planted and noise side by side. Reported next to the giveaway AUC, with
-targets from the design's assumptions until the owner gives his own style profile (aggregates only)."""
+media placeholders, and the length quartiles; planted and noise side by side. Reported next to the giveaway AUC, with
+no targets until the owner gives his own style profile (aggregates only)."""
 
 from __future__ import annotations
 
@@ -31,6 +31,9 @@ def stats(texts: list[str]) -> dict[str, Any]:
         "short_share": round(sum(len(t) < 20 for t in texts) / len(texts), 2),
         "digit_share": round(sum(bool(re.search(r"\d", t)) for t in texts) / len(texts), 2),
         "media_share": round(sum(bool(MEDIA.search(t)) for t in texts) / len(texts), 2),
+        "length_quartiles": [round(q) for q in statistics.quantiles([len(t) for t in texts], n=4)]
+        if len(texts) > 1
+        else [],
         "median_length": statistics.median(len(t) for t in texts),
     }
 

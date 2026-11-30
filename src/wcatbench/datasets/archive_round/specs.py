@@ -23,10 +23,10 @@ MENTION_SHARE = 0.35
 
 # Median characters per record (design 4.2; the owner's medians where measured, else the design's assumptions).
 LENGTH = {
-    "tg_group": 45,
-    "tg_dialog": 35,
-    "whatsapp": 35,
-    "max": 40,
+    "tg_group": 90,
+    "tg_dialog": 70,
+    "whatsapp": 70,
+    "max": 80,
     "tg_channel": 700,
     "human": 600,
     "auto": 1300,
@@ -42,8 +42,8 @@ LENGTH = {
 
 # Records per spec: (low, high, typical).
 SIZE = {
-    "tg_group": (2, 30, 10),
-    "tg_dialog": (2, 16, 6),
+    "tg_group": (2, 24, 7),
+    "tg_dialog": (2, 12, 5),
     "whatsapp": (2, 8, 4),
     "max": (2, 8, 4),
     "tg_channel": (1, 1, 1),
