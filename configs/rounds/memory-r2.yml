@@ -89,9 +89,10 @@ judges:
   agreement: raw agreement at the pilots with every disagreement read; Cohen's kappa >= 0.8 at the main run
 
 stages:
-  - {stage: 1, questions: 2, rows: [wcat-a, wcat-b, ceiling, gate-key, gate-none]}
-  - {stage: 2, questions: 5, rows: same, nested: S1 in S2}
-  - {stage: 3, questions: 15, rows: same, nested: S2 in S3}
+  plan:
+    - {stage: 1, questions: 2, rows: [wcat-a, wcat-b, ceiling, gate-key, gate-none]}
+    - {stage: 2, questions: 5, rows: same, nested: S1 in S2}
+    - {stage: 3, questions: 15, rows: same, nested: S2 in S3}
   size: 1x (owner's brief 2026-11-30; DESIGN 7 runs the free pilots at 10x first)
   data: >-
     ~/.cache/wcat-bench2/data/1x as of 2026-11-30 11:36 UTC, not frozen: 1,500 records, 31 keys picked by script
@@ -175,4 +176,18 @@ known_risks:
   - id: RISK-8-turns
     what: turns_capped is guessed from 25 tool calls and stdout text, not from Hermes' exit reason.
 
-amendments: []
+amendments:
+  - id: AM-1
+    date: 2026-11-30
+    what: >-
+      After stage 2 at 1x (review reviews/stage-2-1x.md, no-go). BUG-1: judge sheets carried an empty `required`
+      (questions.json has none), so the judge demanded the whole key; `required` now comes from keys.json (total for
+      aggregation, first value form, one form per multisource component), calibration adds a required_only item, and
+      stages 1 and 2 were rejudged with no new sessions. BUG-2: payment and call notes in wcat named the owner as
+      author; they now name the counterparty or the other party, the wcat store was rebuilt, the canary rerun, and
+      wcat-a and wcat-b rerun on k01, the only question of 31 backed by such records. Sessions report web hosts.
+  - id: AM-2
+    date: 2026-11-30
+    what: >-
+      Owner ruling DESIGN A3: style.giveaway is report-only and the question count stays 31 at every size, so the
+      data checks no longer block stages; roles stays reported.
