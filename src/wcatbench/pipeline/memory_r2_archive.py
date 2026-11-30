@@ -399,7 +399,16 @@ def key_context(dataset: Path, question: str) -> str:
     keys = {k["question_id"]: k for k in json.loads((dataset / "key.json").read_text())}
     by_id = {record["id"]: record for record in load(dataset)}
     sources = keys[question]["sources"] if question in keys else []
-    return "\n\n---\n\n".join(by_id[s]["text"] for s in sources if s in by_id) + "\n"
+    return "\n\n---\n\n".join(context_text(by_id[s]) for s in sources if s in by_id) + "\n"
+
+
+def context_text(record: dict[str, Any]) -> str:
+    """A calendar record's text names no organizer, who is its source (judge rule); the .ics and wcat rows carry it."""
+    text = str(record["text"])
+    if record["kind"] != "calendar" or not record.get("author"):
+        return text
+    first, _, rest = text.partition("\n")
+    return f"{first}\nОрганизатор: {record['author']}\n{rest}" if rest else f"{first}\nОрганизатор: {record['author']}"
 
 
 # wcat, built in the jail at the paths every session sees.

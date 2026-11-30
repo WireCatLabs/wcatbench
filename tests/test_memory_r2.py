@@ -133,6 +133,11 @@ def describe_archive():
         assert "412 000" in context
         assert "Ира Ветрова" not in context
 
+    def it_names_the_organizer_of_a_calendar_record():
+        record = {r["id"]: r for r in memory_r2_archive.load(FIXTURE)}["c01"]
+        lines = memory_r2_archive.context_text(record).split("\n")
+        assert lines[1] == "Организатор: Олег Петрович Тестов"
+
 
 def describe_prompts():
     def it_is_the_frozen_text():
