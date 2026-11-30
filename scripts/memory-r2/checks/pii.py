@@ -6,13 +6,14 @@ hit is reported by record id and kind of identifier only.
 
 from __future__ import annotations
 
+import itertools
 import re
 import shutil
 import subprocess  # nosec B404
 from pathlib import Path
 from typing import Any
 
-from checks.common import Data, Result, lemmas, norm
+from checks.common import WORD, Data, Result, lemma, norm
 from wcatbench.datasets.archive_round.export import PHONE_BLOCK
 
 EMAIL = re.compile(r"[\w.+-]+@([\w-]+\.)+[a-z]{2,}", re.IGNORECASE)
@@ -35,6 +36,11 @@ Steve Jobs; Джефф Безос; Jeff Bezos; Дональд Трамп; Donald
 Лионель Месси; Криштиану Роналду; Александр Овечкин; Даниил Медведев; Алина Загитова; Евгений Плющенко;
 Сергей Галицкий; Тимур Бекмамбетов; Никита Михалков; Фёдор Бондарчук; Данила Козловский; Сергей Бурунов;
 Ольга Бузова; Егор Крид; Моргенштерн; Сергей Шнуров; Земфира; Николай Басков; Дима Билан; Полина Гагарина"""
+
+
+def public_names() -> list[tuple[str, ...]]:
+    """Each public name as its lemma sequence: a hit needs the first name and surname side by side."""
+    return [tuple(lemma(w) for w in WORD.findall(p)) for p in PUBLIC.replace("\n", " ").split(";") if p.strip()]
 
 
 def luhn(digits: str) -> bool:
@@ -140,7 +146,7 @@ def owner_identifiers(repo: Path) -> dict[str, list[str]]:
     return ids
 
 
-def scan_text(text: str, ids: dict[str, list[str]], public: list[set[str]]) -> list[str]:
+def scan_text(text: str, ids: dict[str, list[str]], public: list[tuple[str, ...]]) -> list[str]:
     """Kinds of PII hit in one text, never the values."""
     hits = []
     low = text.lower().replace("ё", "е")
@@ -167,15 +173,16 @@ def scan_text(text: str, ids: dict[str, list[str]], public: list[set[str]]) -> l
     for name in ids["name"]:
         if re.search(rf"(?<![\w]){re.escape(name.replace('ё', 'е'))}", low):
             hits.append("the owner's name")
-    have = lemmas(text)
-    if any(p <= have for p in public):
+    words = [lemma(w) for w in WORD.findall(text)]
+    pairs = {(a, b) for a, b in itertools.pairwise(words)} | {(b, a) for a, b in itertools.pairwise(words)}
+    if any(p in pairs or (len(p) == 1 and p[0] in words) for p in public):
         hits.append("a well-known public person")
     return hits
 
 
 def check(data: Data, repo: Path) -> Result:
     ids = owner_identifiers(repo)
-    public = [lemmas(p.strip()) for p in PUBLIC.replace("\n", " ").split(";") if p.strip()]
+    public = public_names()
     problems: list[str] = []
     counts: dict[str, int] = {}
     texts: list[tuple[str, str]] = [

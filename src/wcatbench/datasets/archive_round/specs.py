@@ -148,6 +148,8 @@ def build_specs(plan: dict[str, Any], keys: list[dict[str, Any]], size: str, see
             target = by_place[place]
             target["n"] = max(target["n"], len(target["plants"]) + 2 if target["sub"] != "tg_channel" else 1)
             target["plants"].append(plant)
+            if row.get("time") and row["time"] < target["start"]:
+                target["start"] = row["time"]
             continue
         people_here = sorted({*row.get("people", []), row["author"]} & set(people)) or ["owner"]
         if kind == "mail":
