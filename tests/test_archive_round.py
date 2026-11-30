@@ -145,8 +145,9 @@ def stub_reply(batch: dict[str, Any]) -> dict[str, Any]:
     threads = []
     for spec in batch["specs"]:
         records = []
+        first = spec["n"] - len(spec["plants"])
         for n in range(spec["n"]):
-            plant = spec["plants"][n] if n < len(spec["plants"]) else None
+            plant = spec["plants"][n - first] if n >= first else None
             text = plant["states"] if plant else f"запись {spec['id']} номер {n} про {spec['topic']}"
             records.append(
                 {
@@ -204,11 +205,19 @@ def built(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (plan_dir / "keys-b.json").write_text(json.dumps({"keys": small_keys()[1:]}, ensure_ascii=False))
     spec_list = specs.build(plan_dir, size_dir, "tiny", 3)
     (size_dir / "written").mkdir()
-    for batch in write.batches(spec_list, 1):
+    for batch in write.stable_batches(size_dir, spec_list):
         reply = stub_reply(batch)
         assert write.check_reply(batch, reply) == ""
         assert "spec:" in write.prompt(batch, small_plan())
         (size_dir / "written" / f"{batch['id']}.json").write_text(json.dumps(reply, ensure_ascii=False))
+    (size_dir / "batches.json").write_text(
+        json.dumps(
+            [
+                {"id": b["id"], "family": b["family"], "specs": [x["id"] for x in b["specs"]]}
+                for b in write.stable_batches(size_dir, spec_list)
+            ]
+        )
+    )
     export.build(plan_dir, size_dir, "tiny", 3)
     return size_dir
 
@@ -242,6 +251,27 @@ def describe_archive_round() -> None:
         sample = export.blind_sample(built, 3).read_text()
         ids = {r.id for r in dataset_files.records(built)}
         assert not any(i in sample for i in ids)
+
+    def it_redraws_only_the_chosen_kinds_and_keeps_the_other_batches(built: Path) -> None:
+        before = {b["id"]: b for b in json.loads((built / "batches.json").read_text())}
+        untouched = {i for i, b in before.items() if b["family"] not in ("message", "human", "auto")}
+        specs.rebuild(built.parent / "world", built, "tiny", 3, {"message", "mail"})
+        spec_list = [json.loads(line) for line in (built / "specs.jsonl").read_text().splitlines()]
+        after = {b["id"]: b for b in write.stable_batches(built, spec_list)}
+        assert all(after[i]["family"] == before[i]["family"] for i in untouched)
+        assert {p.stem for p in (built / "written").iterdir()} == untouched
+        redrawn = [s for s in spec_list if s["kind"] == "message"]
+        assert redrawn
+        assert all(s["id"].startswith("g1-") for s in redrawn)
+        assert any(s.get("detail") for s in redrawn)
+        assert any(p.get("mode") for s in redrawn for p in s["plants"])
+
+    def it_rejects_a_planted_reply_without_a_quote() -> None:
+        batch = {"specs": [{"id": "t1", "kind": "message", "n": 2, "plants": [{"plant": "a01-e1", "mode": "reply"}]}]}
+        reply = {
+            "threads": [{"spec": "t1", "records": [{"plant": "", "reply_to": -1}, {"plant": "a01-e1", "reply_to": -1}]}]
+        }
+        assert "not a reply" in write.check_reply(batch, reply)
 
     def it_rejects_a_reply_that_lost_a_plant() -> None:
         batch = {"specs": [{"id": "t1", "kind": "message", "n": 2, "plants": [{"plant": "a01-e1"}]}]}

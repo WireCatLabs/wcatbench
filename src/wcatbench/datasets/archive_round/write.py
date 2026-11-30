@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from wcatbench.datasets.archive_round import llm, world
+from wcatbench.datasets.archive_round.specs import no_numbers
 
 # Characters of output a batch aims at, and the most specs in one batch, per kind.
 BUDGET = {
@@ -48,13 +49,16 @@ STYLE = """Ты пишешь архив вымышленного человек�
   каждом сообщении. Тот, кто дробит мысль, шлёт 3–6 коротких сообщений подряд и поправляет себя следующим
   («*завтра»); тот, кто пишет длинно, пишет реже, но законченно.
 - Отвечают с цитатой: reply_to — номер (с нуля) более раннего сообщения этого же дня, на которое это ответ, иначе -1.
-  Цитатой отвечают часто, особенно в группах с длинными ветками.
+  Цитатой отвечают не часто: в личных чатах примерно одно сообщение из двенадцати, в группах одно из пяти.
 - Отдельными сообщениями бывают «[стикер]», «[фото]», «[видео]», «[голосовое 0:24]», «[файл: смета.xlsx]», «[ссылка]»,
   «[переслано от …]», «[контакт: …]», «[звонок 3:12]», «[пропущенный звонок]».
 - Планы меняются на ходу («встреча сегодня в 12?» → «я заболел» → «давай завтра»), бывают непонимания («не понял»),
   ответ на старое сообщение, сообщение поздно вечером, «желательно побыстрее».
-- Цифры, время и суммы в основном в рабочих и денежных разговорах (суммы часто как «25» или «5к»), в больших
-  группах и личных чатах цифры редки. Не добавляй цифры ради цифр.
+- Цифры, время и даты встречаются примерно в четверти сообщений, чаще в рабочих и денежных разговорах; суммы денег
+  редки (в обычной болтовне их пишут как «25» или «5к»). Не добавляй цифры ради цифр.
+- О людях пишут по имени или коротким именем, иногда именем и фамилией, если человек не из чата.
+- Если в спецификации есть «конкретика дня», в разговоре есть такая обычная деталь с точным временем, числом или
+  датой: придумай её сам, она не из задания.
 - В больших группах много авторов, шутки и эмодзи, офтоп, на практический вопрос отвечают несколько человек по-разному
   и не всегда согласно, кто-то пишет длинный полезный пост. Если в чате есть бот, он изредка пишет служебные
   сообщения (author: bot).
@@ -66,7 +70,10 @@ STYLE = """Ты пишешь архив вымышленного человек�
 Вставки (plant):
 - Вставка — это факт, а не готовая фраза. Он появляется внутри обычной болтовни: в серии сообщений подряд, в ответе с
   цитатой на чей-то вопрос, в длинном объяснении — как пишет её автор. Не копируй формулировку.
-- Значения факта (суммы, даты, числа, имена) остаются точными.
+- Значения факта (суммы, даты, числа, имена) пиши ровно как в задании, цифрами, без сокращений вроде «5к».
+- Подача вставки указана в спецификации: reply — ответ с цитатой (reply_to) на вопрос другого участника;
+  burst — 2–3 коротких сообщения автора подряд; long — одно развёрнутое сообщение; aside — мимоходом, среди другой
+  болтовни. Вопрос и болтовня вокруг — обычные, без лишних цифр.
 - Поставь id вставки в поле plant каждой записи, в которой есть часть этого факта. В остальных записях plant пустой.
 - Записи со вставкой по длине и виду такие же, как соседние. Не повторяй значения вставки в других записях.
 
@@ -182,6 +189,26 @@ def batches(specs: list[dict[str, Any]], seed: int) -> list[dict[str, Any]]:
     return out
 
 
+def stable_batches(size_dir: Path, specs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep earlier batches whose specs all still exist, so a partial rebuild rewrites only what changed; batch the
+    remaining specs under new ids."""
+    path = size_dir / "batches.json"
+    if not path.exists():
+        return batches(specs, 1)
+    by_id = {s["id"]: s for s in specs}
+    kept = [
+        {"id": b["id"], "family": b["family"], "specs": [by_id[i] for i in b["specs"]]}
+        for b in json.loads(path.read_text())
+        if all(i in by_id for i in b["specs"])
+    ]
+    covered = {s["id"] for b in kept for s in b["specs"]}
+    rest = batches([s for s in specs if s["id"] not in covered], 1)
+    start = max((int(b["id"][1:]) for b in kept), default=0)
+    for n, batch in enumerate(rest):
+        batch["id"] = f"b{start + n + 1:04d}"
+    return kept + rest
+
+
 MANNERS = [
     "дробит мысль на несколько коротких сообщений подряд, поправляет себя, вопросы без «?», вместо смайлов «)»",
     "пишет реже, но длинно и законченно: 2–4 предложения, объясняет решение, иногда целый абзац",
@@ -247,13 +274,16 @@ def describe(spec: dict[str, Any], plan: dict[str, Any]) -> str:
     lines.append(f"тема дня: {spec['topic']}")
     if spec.get("mention") and spec["mention"] in projects:
         project = projects[spec["mention"]]
-        lines.append(
-            f"проект в фоне: {project['name']} (как называют: {', '.join(project['aliases'])}): {project['summary']}"
-        )
+        summary = project["summary"] if spec["plants"] else no_numbers(project["summary"])
+        lines.append(f"проект в фоне: {project['name']} (как называют: {', '.join(project['aliases'])}): {summary}")
+    if spec.get("detail"):
+        lines.append(f"конкретика дня: {spec['detail']}")
     for plant in spec["plants"]:
         extra = f", сумма {plant['amount']} ₽ (её подставит скрипт, в тексте не нужна)" if plant.get("amount") else ""
+        at = spec["start"] if spec["kind"] in ("message", "mail") else plant.get("time") or spec["start"]
+        mode = f", подача: {plant['mode']}" if plant.get("mode") else ""
         lines.append(
-            f"вставка {plant['plant']}: автор {plant['author']}, около {plant.get('time') or spec['start']}: "
+            f"вставка {plant['plant']}: автор {plant['author']}, около {at}{mode}: "
             f"факт (перескажи своими словами): {plant['states']}{extra}"
         )
     return "\n".join(line for line in lines if line)
@@ -296,6 +326,10 @@ def check_reply(batch: dict[str, Any], reply: dict[str, Any]) -> str:
         for plant in spec["plants"]:
             if plant["plant"] not in marks:
                 problems.append(f"{spec['id']} lost plant {plant['plant']}")
+            elif plant.get("mode") == "reply" and not any(
+                r.get("plant") == plant["plant"] and r.get("reply_to", -1) >= 0 for r in records
+            ):
+                problems.append(f"{spec['id']} plant {plant['plant']} is not a reply")
     return "; ".join(problems)
 
 
@@ -315,7 +349,7 @@ def run(
 ) -> int:
     plan, _story, _keys = world.load(size_dir.parent / "world")
     specs = [json.loads(line) for line in (size_dir / "specs.jsonl").read_text().splitlines()]
-    all_batches = batches(specs, 1)
+    all_batches = stable_batches(size_dir, specs)
     (size_dir / "batches.json").write_text(
         json.dumps(
             [{"id": b["id"], "family": b["family"], "specs": [s["id"] for s in b["specs"]]} for b in all_batches]

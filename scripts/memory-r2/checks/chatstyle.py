@@ -63,6 +63,7 @@ PROFILE: dict[str, dict[str, Any]] = {
 }
 ACTIVITY = {"day_10_19": None, "night_01_07": None, "sat": 0.11, "sun": 0.10}
 OFF = 1.5
+CHANNEL_SKIP = {"reply", "emoji", "single_runs", "authors_long", "authors_short", "forward", "short"}
 
 ENTRY = re.compile(r"\[[^\]]*\]")
 MEDIA = re.compile(r"\[(стикер|фото|видео|голосовое|файл|gif|кружок|контакт|документ)[^\]]*\]", re.I)
@@ -183,8 +184,13 @@ def check(data: Data) -> Result:
         ours["planted_median_length"] = statistics.median(
             [len(message_text(r["text"])) for r in rows if data.planted(r)] or [0]
         )
-        numbers[kind] = {"ours": ours, "profile": PROFILE[kind]}
-        problems += off(ours, PROFILE[kind], kind)
+        target = PROFILE[kind]
+        if kind == "large_group_channel":
+            # Our large type holds only admin channels; the profile row is mostly a 2,000-member group, so its
+            # reply, emoji, run and author shares are no target for one-author posts.
+            target = {k: v for k, v in target.items() if k not in CHANNEL_SKIP}
+        numbers[kind] = {"ours": ours, "profile": PROFILE[kind], "compared": sorted(target)}
+        problems += off(ours, target, kind)
     numbers["activity"] = {"ours": activity(every), "profile": ACTIVITY}
     problems += off(numbers["activity"]["ours"], ACTIVITY, "activity")
     summary = f"{len(problems)} shares more than {OFF}x off the owner's profile" if problems else "within 1.5x"

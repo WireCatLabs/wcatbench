@@ -200,7 +200,7 @@ def render(
     if kind == "message":
         chat = world_.chats[spec["where"]]
         clock = times(spec["start"], len(records), [r.get("time", "") for r in records], rng)
-        names = []
+        said_by: list[str] = []
         for index, (record, at) in enumerate(zip(records, clock, strict=True)):
             if record.get("author") == "bot":
                 name = f"Бот «{chat['title']}»"
@@ -208,7 +208,7 @@ def render(
                 name = world_.name(
                     str(record.get("author") if record.get("author") in world_.people else spec["people"][0])
                 )
-            names.append(name)
+            said_by.append(name)
             target = record.get("reply_to", -1)
             quote = ""
             if isinstance(target, int) and 0 <= target < index:
@@ -217,7 +217,7 @@ def render(
                 snippet = (
                     "" if quoted.get("plant") else f": «{quoted['text'][:60]}{'…' if len(quoted['text']) > 60 else ''}»"
                 )
-                quote = f"↪ в ответ {names[target]}{snippet}\n"
+                quote = f"↪ в ответ {said_by[target]}{snippet}\n"
             text = f"{day} · {APP[chat['app']]}, чат «{chat['title']}»\n{name} ({at}): {quote}{record['text']}"
             rows.append(
                 {
@@ -344,7 +344,7 @@ def trim(
     rows: list[dict[str, Any]], spec_of: dict[str, dict[str, Any]], size: str, rng: random.Random
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
     """Drop noise rows until each bucket meets its target. Planted rows stay; whole noise threads go first, then
-    the tail of a thread, so a chat-day never loses its middle."""
+    the tail of a thread, then the head, so a chat-day never loses its middle."""
     want = targets(size)
     keep = list(rows)
     short: dict[str, int] = {}
@@ -376,6 +376,14 @@ def trim(
                     break
                 drop.add(id(row))
                 excess -= 1
+        # Days whose tail is planted can still lose noise from their head.
+        for spec_id in order:
+            for row in threads[spec_id]:
+                if excess <= 0 or row["plant"] or len([r for r in threads[spec_id] if id(r) not in drop]) <= 1:
+                    break
+                if id(row) not in drop:
+                    drop.add(id(row))
+                    excess -= 1
         keep = [r for r in keep if id(r) not in drop]
     return keep, short
 

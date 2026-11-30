@@ -8,8 +8,11 @@ over-provisioned by about 4 % so the export can trim to the exact count per kind
 
 from __future__ import annotations
 
+import hashlib
 import json
 import random
+import re
+import shutil
 from collections import defaultdict
 from datetime import date, timedelta
 from pathlib import Path
@@ -54,6 +57,7 @@ SIZE = {
 class Draw:
     def __init__(self, seed: int) -> None:
         self.recent = 0.9
+        self.seed = seed
         self.rng = random.Random(seed)  # noqa: S311  # nosec B311  # data generation, not security
 
     def day(self, work: bool = True) -> date:
@@ -64,7 +68,8 @@ class Draw:
                 start, end = world.START, RECENT - timedelta(days=1)
             value = start + timedelta(days=self.rng.randrange((end - start).days + 1))
             weekend = value.weekday() >= 5
-            if not work or not weekend or self.rng.random() < 0.12:
+            # The owner's chats: Saturday and Sunday about 0.10-0.11 of messages each, weekdays 0.15-0.18.
+            if not work or not weekend or self.rng.random() < 0.35:
                 return value
 
     def time(self, work: bool = True) -> str:
@@ -74,6 +79,16 @@ class Draw:
             else [8, 9, 12, 18, 19, 20, 20, 21, 21, 22]
         )
         return f"{hour:02d}:{self.rng.randrange(60):02d}"
+
+    def time_at(self, key: str, work: bool = True) -> str:
+        """A time drawn like noise but from its own stream, so planted records keep the noise hour profile without
+        shifting the shared draws."""
+        saved = self.rng
+        self.rng = random.Random(f"{key}-{self.seed}")  # noqa: S311  # nosec B311
+        try:
+            return self.time(work)
+        finally:
+            self.rng = saved
 
     def size(self, sub: str) -> int:
         low, high, typical = SIZE[sub]
@@ -97,6 +112,48 @@ def chat_sub(chat: dict[str, Any]) -> str:
 
 def spec(kind: str, sub: str, when: date, start: str, **rest: Any) -> dict[str, Any]:
     return {"kind": kind, "sub": sub, "date": when.isoformat(), "start": start, "plants": [], **rest}
+
+
+def pick(key: str, n: int) -> int:
+    return int(hashlib.sha256(key.encode()).hexdigest(), 16) % n
+
+
+def no_numbers(text: str) -> str:
+    """Background text without its numbered clauses: a summary's figures are often key values, and the writer copies
+    them into noise."""
+    parts = re.split(r"(?<=[.;,])\s+", text)
+    return " ".join(p for p in parts if not re.search(r"\d", p)).strip(" ,;") or text.split(",")[0]
+
+
+# How a planted fact enters the chat-day, picked per plant so the writer spreads them like ordinary talk.
+MODES = ["reply", "burst", "long", "aside"]
+# Ordinary specifics for noise days, so planted days are not the only ones with times, counts and dates. Money is
+# rare, as in the owner's chats (2-8 % of messages carry an amount).
+DETAILS = [
+    "перенос встречи или созвона на другое время",
+    "количество: заказов, штук, человек, мест",
+    "срок: до какого числа что сделать",
+    "решение, которое кто-то объявляет всем",
+    "напоминание с датой или временем",
+    "кто что сделал и когда",
+    "небольшая сумма",
+]
+DECOY_SHARE = 0.6
+
+
+def season(out: list[dict[str, Any]]) -> None:
+    for item in out:
+        if item["kind"] == "message" and item["sub"] != "tg_channel":
+            for plant in item["plants"]:
+                plant["mode"] = MODES[pick(plant["plant"], len(MODES))]
+            if not item["plants"] and pick(f"{item['id']}-decoy", 100) < DECOY_SHARE * 100:
+                item["detail"] = DETAILS[pick(f"{item['id']}-detail", len(DETAILS))]
+                item["n"] = max(item["n"], 4)
+        elif item["kind"] == "mail" and item["sub"] == "human" and not item["plants"]:
+            if pick(f"{item['id']}-decoy", 100) < DECOY_SHARE * 100:
+                item["detail"] = DETAILS[pick(f"{item['id']}-detail", len(DETAILS))]
+        if isinstance(item.get("topic"), str):
+            item["topic"] = no_numbers(item["topic"]) if not item["plants"] else item["topic"]
 
 
 def planted(keys: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -138,7 +195,9 @@ def build_specs(plan: dict[str, Any], keys: list[dict[str, Any]], size: str, see
                     "message",
                     sub,
                     when,
-                    row.get("time") or draw.time(),
+                    draw.time_at(row["plant"], str(chat.get("kind", "")).startswith("work"))
+                    if row.get("time")
+                    else draw.time(),
                     where=chat["key"],
                     people=chat["members"],
                     n=draw.size(sub),
@@ -150,8 +209,6 @@ def build_specs(plan: dict[str, Any], keys: list[dict[str, Any]], size: str, see
             # A planted fact may take 2-3 short messages, said inside ordinary chatter.
             target["plants"].append(plant)
             target["n"] = max(target["n"], 2 * len(target["plants"]) + 2 if target["sub"] != "tg_channel" else 1)
-            if row.get("time") and row["time"] < target["start"]:
-                target["start"] = row["time"]
             continue
         people_here = sorted({*row.get("people", []), row["author"]} & set(people)) or ["owner"]
         if kind == "mail":
@@ -161,7 +218,7 @@ def build_specs(plan: dict[str, Any], keys: list[dict[str, Any]], size: str, see
                     "mail",
                     sub,
                     when,
-                    row.get("time") or draw.time(),
+                    draw.time_at(row["plant"]) if row.get("time") else draw.time(),
                     where=row["where"],
                     people=people_here,
                     n=1 if sub == "auto" else max(1, draw.size("human")),
@@ -319,6 +376,7 @@ def build_specs(plan: dict[str, Any], keys: list[dict[str, Any]], size: str, see
     for n, item in enumerate(out):
         item["id"] = f"t{n + 1:05d}"
         item["length"] = LENGTH[item["sub"]]
+    season(out)
     return out
 
 
@@ -331,4 +389,41 @@ def build(world_dir: Path, out: Path, size: str, seed: int) -> list[dict[str, An
     for item in specs:
         counts[item["kind"]] += item["n"]
     print(json.dumps({"specs": len(specs), "records": dict(counts)}, ensure_ascii=False))  # noqa: T201
+    return specs
+
+
+def rebuild(world_dir: Path, size_dir: Path, size: str, seed: int, kinds: set[str]) -> list[dict[str, Any]]:
+    """Redraw the specs of some kinds and keep every other spec, its batch and its written text as they are. Any
+    change to the shared draws moves every later spec, so a full build would rewrite the whole set. The batches of the
+    redrawn kinds move to superseded-<n>/ with their status rows."""
+    plan, _story, keys = world.load(world_dir)
+    old = [json.loads(line) for line in (size_dir / "specs.jsonl").read_text().splitlines()]
+    generation = 1 + max(int(s["id"].split("-")[0][1:]) if "-" in s["id"] else 0 for s in old)
+    fresh = [s for s in build_specs(plan, keys, size, seed) if s["kind"] in kinds]
+    for n, item in enumerate(fresh):
+        item["id"] = f"g{generation}-{n + 1:05d}"
+    kept = [s for s in old if s["kind"] not in kinds]
+    gone = {s["id"] for s in old if s["kind"] in kinds}
+    aside = size_dir / f"superseded-{generation}"
+    aside.mkdir(exist_ok=True)
+    batches_path = size_dir / "batches.json"
+    if batches_path.exists():
+        stale = {b["id"] for b in json.loads(batches_path.read_text()) if set(b["specs"]) & gone}
+        for batch_id in sorted(stale):
+            written = size_dir / "written" / f"{batch_id}.json"
+            if written.exists():
+                shutil.move(written, aside / written.name)
+        status = size_dir / "batches.csv"
+        if status.exists():
+            lines = status.read_text().splitlines(keepends=True)
+            (aside / "batches.csv").write_text("".join(lines))
+            status.write_text("".join(line for line in lines if line.split(",")[0] not in stale))
+        shutil.copy(batches_path, aside / "batches.json")
+    shutil.copy(size_dir / "specs.jsonl", aside / "specs.jsonl")
+    specs = kept + fresh
+    (size_dir / "specs.jsonl").write_text("".join(json.dumps(s, ensure_ascii=False) + "\n" for s in specs))
+    counts: dict[str, int] = defaultdict(int)
+    for item in fresh:
+        counts[item["kind"]] += item["n"]
+    print(json.dumps({"kept": len(kept), "redrawn": len(fresh), "records": dict(counts)}))  # noqa: T201
     return specs

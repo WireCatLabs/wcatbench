@@ -37,6 +37,126 @@ def norm(text: str) -> str:
     return re.sub(r"(?<=\d)[ .](?=\d{3}\b)", "", text)
 
 
+NUMBER_WORDS = {
+    "ноль": 0,
+    "один": 1,
+    "два": 2,
+    "три": 3,
+    "четыре": 4,
+    "пять": 5,
+    "шесть": 6,
+    "семь": 7,
+    "восемь": 8,
+    "девять": 9,
+    "десять": 10,
+    "одиннадцать": 11,
+    "двенадцать": 12,
+    "тринадцать": 13,
+    "четырнадцать": 14,
+    "пятнадцать": 15,
+    "шестнадцать": 16,
+    "семнадцать": 17,
+    "восемнадцать": 18,
+    "девятнадцать": 19,
+    "двадцать": 20,
+    "тридцать": 30,
+    "сорок": 40,
+    "пятьдесят": 50,
+    "шестьдесят": 60,
+    "семьдесят": 70,
+    "восемьдесят": 80,
+    "девяносто": 90,
+    "сто": 100,
+    "двести": 200,
+    "триста": 300,
+    "четыреста": 400,
+    "пятьсот": 500,
+    "шестьсот": 600,
+    "семьсот": 700,
+    "восемьсот": 800,
+    "девятьсот": 900,
+    "первый": 1,
+    "второй": 2,
+    "третий": 3,
+    "четвёртый": 4,
+    "пятый": 5,
+    "шестой": 6,
+    "седьмой": 7,
+    "восьмой": 8,
+    "девятый": 9,
+    "десятый": 10,
+    "одиннадцатый": 11,
+    "двенадцатый": 12,
+    "тринадцатый": 13,
+    "четырнадцатый": 14,
+    "пятнадцатый": 15,
+    "шестнадцатый": 16,
+    "семнадцатый": 17,
+    "восемнадцатый": 18,
+    "девятнадцатый": 19,
+    "двадцатый": 20,
+    "тридцатый": 30,
+    "сороковой": 40,
+    "пятидесятый": 50,
+    "сотый": 100,
+}
+SCALES = {"тысяча": 1000, "миллион": 1_000_000}
+
+
+def place(value: int) -> int:
+    return 10 ** (len(str(value)) - 1)
+
+
+def spoken_numbers(text: str) -> str:
+    """Speech-to-text writes numbers as words («семь миллионов девятьсот сорок тысяч»); turn them into digits so a
+    value form can match a transcript."""
+    out: list[str] = []
+    total = current = 0
+    smallest = 0
+    started = False
+
+    def flush() -> None:
+        nonlocal total, current, smallest, started
+        if started:
+            out.append(str(total + current))
+        total = current = smallest = 0
+        started = False
+
+    gap = ""
+    for token in re.split(r"(\w+)", text):
+        if started and token and not token.strip():
+            gap = token
+            continue
+        lemma = morph().parse(token)[0].normal_form if token.isalpha() else ""
+        value = NUMBER_WORDS.get(lemma) if lemma else None
+        scale = SCALES.get(lemma) if lemma else None
+        if value is not None:
+            if started and current and not (place(smallest) > place(value)):
+                flush()
+            if not started:
+                out.append(gap)
+            gap = ""
+            current += value
+            smallest = value
+            started = True
+            continue
+        if scale:
+            if not started:
+                out.append(gap)
+            total += (current or 1) * scale
+            current = smallest = 0
+            started = True
+            gap = ""
+            continue
+        flush()
+        out.append(gap)
+        gap = ""
+        out.append(token)
+    flush()
+    out.append(gap)
+    return "".join(out)
+
+
 def has_form(text_norm: str, form: str) -> bool:
     form_norm = norm(form).strip()
     if not form_norm:
@@ -91,7 +211,8 @@ class Data:
 
     def norm_of(self, record: dict[str, Any]) -> str:
         if record["id"] not in self._norm:
-            self._norm[record["id"]] = norm(record["text"])
+            text = record["text"]
+            self._norm[record["id"]] = norm(spoken_numbers(text) if record["kind"] in ("transcript", "video") else text)
         return self._norm[record["id"]]
 
     def planned_text(self, record: dict[str, Any]) -> str:

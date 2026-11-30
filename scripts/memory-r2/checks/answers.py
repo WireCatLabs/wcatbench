@@ -77,7 +77,7 @@ def answers(data: Data) -> Result:
         stale = [f for f in key.get("stale_forms") or [] if f and distinctive(f)]
         outside = [f for f in forms if distinctive(f)]
         if (
-            key["type"] not in ("aggregation", "temporal")
+            key["type"] not in ("aggregation", "temporal", "multisource")
             and evidence
             and forms
             and not any(any(has_form(data.norm_of(by_id[e]), f) for f in forms + iso_forms(forms)) for e in evidence)
