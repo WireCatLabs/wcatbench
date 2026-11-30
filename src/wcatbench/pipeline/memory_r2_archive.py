@@ -63,6 +63,38 @@ def load(dataset: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in (dataset / "corpus.jsonl").read_text().splitlines() if line.strip()]
 
 
+KEY_FIXES = Path(__file__).resolve().parents[3] / "configs" / "rounds" / "memory-r2-key-fixes.json"
+
+
+def key_fixes(dataset: Path) -> dict[str, Any]:
+    """Reviewed key corrections per data folder; the generator's own files stay untouched (owner's brief)."""
+    fixes: dict[str, Any] = json.loads(KEY_FIXES.read_text()).get(dataset.name, {}) if KEY_FIXES.exists() else {}
+    return fixes
+
+
+def load_keys(dataset: Path) -> dict[str, dict[str, Any]]:
+    """key.json by question, with the reviewed fixes applied."""
+    keys = {k["question_id"]: dict(k) for k in json.loads((dataset / "key.json").read_text())}
+    for qid, fix in key_fixes(dataset).items():
+        if qid in keys:
+            keys[qid]["sources"] = [*keys[qid]["sources"], *fix.get("add_sources", [])]
+            if "answer" in fix:
+                keys[qid]["answers"] = [fix["answer"], *keys[qid]["answers"][1:]]
+    return keys
+
+
+def load_plan(dataset: Path) -> dict[str, dict[str, Any]]:
+    """keys.json (the generator's key slots) by id, with the reviewed fixes applied."""
+    path = dataset / "keys.json"
+    plan = {k["id"]: dict(k) for k in json.loads(path.read_text())} if path.exists() else {}
+    for qid, fix in key_fixes(dataset).items():
+        if qid in plan:
+            plan[qid]["evidence"] = [*plan[qid].get("evidence", []), *fix.get("add_sources", [])]
+            if "answer" in fix:
+                plan[qid]["answer"] = fix["answer"]
+    return plan
+
+
 def opaque(salt: str, digits: int = 9) -> int:
     """A stable number that says nothing about the record: a hash of the text, not the generator id."""
     number: int = int(hashlib.sha256(salt.encode()).hexdigest()[:15], 16)
@@ -396,7 +428,7 @@ def tasks_json(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def key_context(dataset: Path, question: str) -> str:
     """The evidence records of one question, as one file: everything the memory knows about it, nothing else."""
-    keys = {k["question_id"]: k for k in json.loads((dataset / "key.json").read_text())}
+    keys = load_keys(dataset)
     by_id = {record["id"]: record for record in load(dataset)}
     sources = keys[question]["sources"] if question in keys else []
     return "\n\n---\n\n".join(context_text(by_id[s]) for s in sources if s in by_id) + "\n"

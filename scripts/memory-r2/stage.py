@@ -200,7 +200,7 @@ def gate_files(runs: Path, number: int, questions: list[str]) -> list[str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("step", choices=["build", "canary", "calibrate", "stage"])
+    parser.add_argument("step", choices=["build", "canary", "calibrate", "keycheck", "stage"])
     parser.add_argument("--dataset", required=True)
     parser.add_argument("--size", required=True)
     parser.add_argument("--stage", type=int, default=1)
@@ -213,6 +213,10 @@ def main() -> int:
         return 0 if canary(args)["passed"] else 1
     if args.step == "calibrate":
         return 0 if calibrate(args)["passed"] else 1
+    if args.step == "keycheck":
+        found = judge.split_evidence(judge.Bank(Path(args.dataset)))
+        print(json.dumps(found, ensure_ascii=False, indent=1))
+        return 1 if any(f["carries"] for f in found) else 0
     return stage(args)
 
 

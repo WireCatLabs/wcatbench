@@ -209,6 +209,49 @@ def describe_judge():
         kinds = {i["kind"] for i in memory_r2_judge.calibration_items(bank, ["q1"])}
         assert "required_only" in kinds
 
+    def it_counts_the_writer_a_document_names_as_a_source():
+        text = "2026-02-08 · документ «План» · Игорь Рябов\n\nУчастники: Василий Киселёв\nправки вносит Василий"
+        assert memory_r2_judge.writers(text) == ["Василий Киселёв"]
+        assert memory_r2_judge.writers("Решили. Ольга Титова записала итог.") == ["Ольга Титова"]
+
+    def it_flags_a_left_out_message_and_applies_the_key_fix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        import shutil
+
+        data = tmp_path / "1x"
+        shutil.copytree(FIXTURE, data)
+        late = {
+            "id": "m07",
+            "kind": "message",
+            "timestamp": "2025-04-01T09:01:00+03:00",
+            "text": "2025-04-01 · Telegram, чат «Лодка | склад»\nСергей Котов (09:01): крепим анкерами",
+            "source": "Лодка | склад",
+            "thread": "wg1",
+            "author": "Сергей Котов",
+            "metadata": {"app": "telegram", "chat_type": "group", "chat": "Лодка | склад"},
+        }
+        with (data / "corpus.jsonl").open("a") as out:
+            out.write(json.dumps(late, ensure_ascii=False) + "\n")
+        plan = [
+            {
+                "id": "q1",
+                "type": "multisource",
+                "answer": "16 секций",
+                "components": [{"forms": ["16 секций"]}, {"forms": ["анкерами"]}],
+            }
+        ]
+        (data / "keys.json").write_text(json.dumps(plan, ensure_ascii=False))
+        fixes = tmp_path / "fixes.json"
+        fixes.write_text("{}")
+        monkeypatch.setattr(memory_r2_archive, "KEY_FIXES", fixes)
+        flagged = memory_r2_judge.split_evidence(memory_r2_judge.Bank(data))
+        assert [(f["neighbour"], f["parts"]) for f in flagged if f["carries"]] == [("m07", ["анкерами"])]
+        fixes.write_text(json.dumps({"1x": {"q1": {"add_sources": ["m07"], "answer": "16 секций, на анкерах"}}}))
+        bank = memory_r2_judge.Bank(data)
+        assert bank.keys["q1"]["sources"][-1] == "m07"
+        assert bank.keys["q1"]["answers"][0] == "16 секций, на анкерах"
+        assert "анкерами" in memory_r2_archive.key_context(data, "q1")
+        assert not [f for f in memory_r2_judge.split_evidence(bank) if f["carries"]]
+
     def it_plants_calibration_items_and_scores_them():
         bank = memory_r2_judge.Bank(FIXTURE)
         items = memory_r2_judge.calibration_items(bank, ["q1"])

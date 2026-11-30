@@ -56,7 +56,8 @@ For each answer decide:
 
 The source rule, fixed per kind before any data: message → its sender; channel post → the channel or its author;
 mail → From; calendar event → its organizer; phone call → the other party; call transcript or video meeting → any
-speaker; document → its author; note → its author; payment → the counterparty; task → its assignee or its creator.
+speaker; document → its author or the person its own text names as its writer; note → its author; payment → the
+counterparty; task → its assignee or its creator.
 `key_sources[].who` already lists these people.
 
 ## Output
