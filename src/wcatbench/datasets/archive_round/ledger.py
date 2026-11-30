@@ -296,8 +296,18 @@ class Assign:
         self.pairs()
         self.rest()
         for event in self.events:
-            event.setdefault("entity", event["project"] or (event["author"] if event["author"] != "owner" else None))
+            event.setdefault("entity", entity_of(event))
         return self.events
+
+
+def entity_of(event: dict[str, Any]) -> str | None:
+    """What a question about the event names: its project, else its author, else (the owner's own event) the other
+    person in it."""
+    if event.get("project"):
+        return str(event["project"])
+    if event["author"] != "owner":
+        return str(event["author"])
+    return next((str(p) for p in event.get("people") or [] if p != "owner"), None)
 
 
 def assign(plan: dict[str, Any], specs: list[dict[str, Any]], seed: int) -> list[dict[str, Any]]:

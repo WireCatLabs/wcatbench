@@ -34,6 +34,7 @@ from checks.common import Data, has_form, lemmas
 
 from wcatbench.core import dataset_files
 from wcatbench.core.types import AnswerKey, DatasetManifest, Privacy
+from wcatbench.datasets.archive_round.ledger import entity_of
 
 QUOTA = {
     "single": 7,
@@ -108,7 +109,7 @@ class Picker:
     def mentions(self, rid: str, entity: str | None) -> bool:
         if not entity:
             return False
-        if entity in self.people or entity in self.projects:
+        if self.data.entity_terms(entity):
             return self.data.mentions(self.by_id[rid], entity)
         want = lemmas(entity) - STOP
         return bool(want) and want <= self.data.lemmas_of(self.by_id[rid])
@@ -136,7 +137,7 @@ class Picker:
     def entity(self, event: dict[str, Any]) -> str | None:
         if event["rel"] == "payment":
             return str(event["counterparty"])
-        return event.get("entity")
+        return event.get("entity") or entity_of(event)
 
     def candidates(self) -> dict[str, list[dict[str, Any]]]:
         out: dict[str, list[dict[str, Any]]] = defaultdict(list)

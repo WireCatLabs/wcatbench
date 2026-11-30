@@ -86,13 +86,14 @@ def share(rows: list[Any], test: Any) -> float:
 def stats(rows: list[dict[str, Any]]) -> dict[str, Any]:
     texts = [message_text(r["text"]) for r in rows]
     plain = [ENTRY.sub("", t).strip() for t in texts]
-    lengths = sorted(len(t) for t in texts)
+    # The profile's quartiles are over messages with text, so media-only entries stay out of lengths and "short".
+    lengths = sorted(len(t) for t, p in zip(texts, plain, strict=True) if p)
     out: dict[str, Any] = {"n": len(rows)}
     if len(lengths) > 1:
         deciles = statistics.quantiles(lengths, n=20)
         out["length"] = [round(deciles[i]) for i in (1, 4, 9, 14, 17)]
     out |= {
-        "short": share(texts, lambda t: len(t) < 20),
+        "short": share([t if p else "x" * 20 for t, p in zip(texts, plain, strict=True)], lambda t: len(t) < 20),
         "digits": share(plain, lambda t: re.search(r"\d", t)),
         "money": share(plain, MONEY.search),
         "link": share(texts, LINK.search),

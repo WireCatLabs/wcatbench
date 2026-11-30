@@ -230,13 +230,11 @@ def render(
             said_by.append(name)
             target = record.get("reply_to", -1)
             quote = ""
-            events = list(tags[index])
+            # A real export keeps only the id of the message replied to, not a copy of its text, so a reply carries
+            # the events it says itself and no others.
             if isinstance(target, int) and 0 <= target < index:
-                quoted = records[target]
-                snippet = f"{quoted['text'][:60]}{'…' if len(quoted['text']) > 60 else ''}"
-                quote = f"↪ в ответ {said_by[target]}: «{snippet}»\n"
-                # A quote copies the earlier text, and with it whatever event that text carries.
-                events += [t for t in tags[target] if t not in events]
+                quote = f"↪ в ответ {said_by[target]}\n"
+            events = list(tags[index])
             rows.append(message_row(world_, spec, chat, name, at, quote + record["text"], events))
         return rows
     if kind == "mail":

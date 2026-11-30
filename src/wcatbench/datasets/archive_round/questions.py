@@ -70,7 +70,7 @@ def draw_flags(ids: list[str], seed: int) -> dict[str, dict[str, Any]]:
 def write(size_dir: Path, model: str, ledger: llm.Ledger, seed: int) -> list[dict[str, Any]]:
     plan = json.loads((size_dir.parent / "world" / "world-a1.json").read_text())
     people = people_index(plan)
-    projects = {p["key"]: p["name"] for p in plan["projects"]}
+    projects = {p["key"]: p["name"] for p in plan["projects"]} | {m["key"]: m["name"] for m in plan["mail_auto"]}
     keys = json.loads((size_dir / "keys.json").read_text())
     flags = draw_flags([k["id"] for k in keys], seed)
     lines = []

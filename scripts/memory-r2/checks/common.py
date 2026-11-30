@@ -247,6 +247,9 @@ class Data:
             shorts = [p.get("short", "") for p in people.values()]
             short = person.get("short", "")
             terms += [person["name"], person["name"].split()[-1], short if shorts.count(short) == 1 else ""]
+        for sender in self.world.get("mail_auto", []):
+            if sender["key"] == key:
+                terms.append(sender["name"])
         mine = [lemmas(t) for t in terms if t and lemmas(t)]
         # An alias that is part of another project's name («логист» inside «Логист-Плюс») names neither: drop it, so a
         # look-alike's record does not count as this project's.
