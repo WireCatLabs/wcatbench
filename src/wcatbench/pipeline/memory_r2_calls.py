@@ -27,7 +27,7 @@ STOP_MESSAGE = "Лимит обращений к памяти исчерпан (
 
 MEMORY_CLIS = frozenset(
     {"wcat", "wcat-wirecat", "wcat-tg", "wcat-mail", "wcat-files", "wcat-wa", "wcat-max", "tg", "mail", "files", "wa"}
-    | {"max", "cli-dev"}
+    | {"max", "cli-dev", "mem0", "ov"}
 )
 READERS = frozenset(
     {"rg", "grep", "egrep", "fgrep", "jq", "python3", "python", "node", "awk", "gawk", "mawk", "perl", "sqlite3"}

@@ -35,6 +35,7 @@ from loguru import logger
 from wcatbench.agents.hermes import HERMES_HOME, HERMES_ROOT, Tools
 from wcatbench.core.errors import PermanentError
 from wcatbench.core.jail import INSIDE_HOME, Jail
+from wcatbench.core.relay import Relay
 from wcatbench.core.secrets import redact_tree
 from wcatbench.core.types import Outcome
 from wcatbench.pipeline import memory_r2_archive as archive
@@ -58,6 +59,12 @@ DB_INSIDE = f"{INSIDE_HOME}/.local/share/WireCat"
 # file: a read of it is a memory read. The session cache is mounted at HERMES_HOME/cache and also sits in /out.
 SPILL = (f"{HERMES_HOME}/cache/terminal-output", "/out/hermes-cache/terminal-output")
 ARCHIVE_INSIDE = "/work/archive"
+RELAY_INSIDE = "/run/relay"
+RIVALS = TOOLS / "rivals"
+# Pinned agent instructions: mem0ai/mem0 skills/mem0-cli at cae3d8c; volcengine/OpenViking agent-plugins/skills/
+# ov-resources at v0.5.6, the skill for documents added as resources, which is how the archive goes in. OpenViking's
+# skills name its MCP tools; the session has the terminal, where `ov` has the same verbs (deviation in the config).
+RIVAL_SKILLS = {"mem0": RIVALS / "skills" / "mem0-cli", "openviking": RIVALS / "skills" / "ov-resources"}
 # wcat's argv logs hold earlier commands, so a session's HOME copy leaves them out (DESIGN 3.2).
 HOME_SKIP: tuple[str, ...] = (".local/share/WireCat", ".local/share/wcat/runs", ".local/share/tg-cli/runs")
 HOME_SKIP += (".local/share/mail-cli/runs", ".local/share/files-cli/runs")
@@ -80,6 +87,9 @@ TOOL_SENTENCE = {
     ),
     "key": "Всё, что про это известно, — в файле `memory/context.md`.",
     "none": "Никакой памяти и архива у тебя нет.",
+    # DESIGN 5.1 named Mem0's MCP tools; the session has the terminal only, so Mem0's own CLI is the tool.
+    "mem0": f"Мои {KINDS_LIST} — в памяти Mem0 (команда `mem0`).",
+    "openviking": f"Мои {KINDS_LIST} — в OpenViking (команда `ov`).",
 }
 
 
@@ -99,13 +109,19 @@ ROWS = {
     "ceiling": Row("ceiling", "archive", ranked=False),
     "gate-key": Row("gate-key", "key", ranked=False),
     "gate-none": Row("gate-none", "none", ranked=False),
+    # Rivals: their real CLI runs on the host behind the relay (core/relay.py), so `hosts` stays empty.
+    "mem0-b": Row("mem0-b", "mem0", skill=True),
+    "openviking-b": Row("openviking-b", "openviking", skill=True),
 }
+RELAYED = {"mem0": "mem0", "openviking": "ov"}
 # wcat's store is also read by its own code: a direct `node /opt/wcat/...` run is a memory read like `wcat`.
 VIEWS = {
     "wcat": MemoryView(roots=(DB_INSIDE, "/opt/wcat", *SPILL)),
     "archive": MemoryView(roots=(ARCHIVE_INSIDE, *SPILL), relative=("archive",), in_workspace=True),
     "key": MemoryView(roots=("/work/memory", *SPILL), relative=("memory",), in_workspace=True),
     "none": MemoryView(),
+    "mem0": MemoryView(roots=(RELAY_INSIDE,)),
+    "openviking": MemoryView(roots=(RELAY_INSIDE,)),
 }
 
 # One Hermes config for every row (DESIGN 5.1, 5.2): the skills toolset reads the session HOME's .agents/skills,
@@ -168,7 +184,14 @@ def install_tools() -> list[str]:
     relocate_wrappers(WCAT_PREFIX / "node_modules" / ".bin")
     # node is wcat's runtime: the shim must reach the pinned one, which only wcat rows mount.
     names = install_shims(
-        SHIMS, "/opt/wcat/node_modules/.bin", real={"wcat": f"{LAUNCHER_INSIDE}/wcat", "node": "/opt/node/bin/node"}
+        SHIMS,
+        "/opt/wcat/node_modules/.bin",
+        real={
+            "wcat": f"{LAUNCHER_INSIDE}/wcat",
+            "node": "/opt/node/bin/node",
+            "mem0": f"{RELAY_INSIDE}/mem0",
+            "ov": f"{RELAY_INSIDE}/ov",
+        },
     )
     write_executable(SHIMS / "hermes", HERMES_LAUNCHER)
     return [*names, "hermes"]
@@ -232,6 +255,8 @@ class R2Round:
     # Sessions side by side (owner, 2026-12-01: at least 5; fewer only on a 429 or under ~8 GB of free memory).
     workers: int = 5
     backoffs: list[str] = field(default_factory=list)
+    # The host side of the rivals' CLIs; started by whoever runs their rows, stopped after.
+    relay: Relay | None = None
 
     def __post_init__(self) -> None:
         self.run = self.run or RUNS / self.size
@@ -320,6 +345,10 @@ class R2Round:
         else:
             home.mkdir(parents=True)
         (home / ".agents" / "skills").mkdir(parents=True, exist_ok=True)
+        if row.skill and row.kind in RIVAL_SKILLS:
+            # Each rival's own skill folder, byte for byte at its pin, where Hermes reads skills.
+            source = RIVAL_SKILLS[row.kind]
+            shutil.copytree(source, home / ".agents" / "skills" / source.name)
         return home
 
     def tools(self, row: Row, trial: Path) -> Tools:
@@ -336,6 +365,10 @@ class R2Round:
         if row.kind == "archive":
             # Read-only over the workspace: a session's write would change the one export every later session reads.
             read_only_at += ((self.stores / "ceiling" / "archive", ARCHIVE_INSIDE),)
+        if row.kind in RELAYED:
+            if self.relay is None:
+                raise PermanentError(f"{row.name}: start the relay (R2Round.relay) before its sessions")
+            read_only_at += ((self.relay.folder, RELAY_INSIDE),)
         if row.kind == "wcat":
             env |= wcat_env()
             read_only_at += ((WCAT_PREFIX, "/opt/wcat"), (NODE, "/opt/node"), (LAUNCHER, LAUNCHER_INSIDE))

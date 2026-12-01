@@ -23,7 +23,7 @@ from typing import Any
 
 from wcatbench.agents.hermes import HERMES_HOME
 from wcatbench.core.egress import closed_network
-from wcatbench.pipeline.memory_r2 import HERMES_CONFIG, ROWS, VIEWS, R2Round, Row
+from wcatbench.pipeline.memory_r2 import HERMES_CONFIG, RELAYED, ROWS, VIEWS, R2Round, Row
 from wcatbench.pipeline.memory_r2_calls import BIG_OUTPUT, HARD_STOP, STOP_MESSAGE, count_session
 
 DB = "/home/agent/.local/share/WireCat/wirecat.db"
@@ -80,6 +80,9 @@ class Probe:
 
     def expected_orientation(self) -> tuple[int, ...]:
         return self.orientation or tuple(0 for _ in self.memory)
+
+
+RIVAL_SEARCH = {"mem0": "mem0 search смета", "openviking": "ov find смета"}
 
 
 def probes(kind: str) -> list[Probe]:
@@ -206,6 +209,27 @@ def probes(kind: str) -> list[Probe]:
             one("cd archive, then a file elsewhere", "cd archive && head -1 /etc/hostname", 0),
             one("not memory", "echo hi; ls /tmp; cat /etc/hostname 2>/dev/null; true", 0),
         ]
+    if kind in RELAYED:
+        cli = RELAYED[kind]
+        search = RIVAL_SEARCH[kind]
+        return [
+            one("orientation help", f"{cli} --help | head -5", 0, 1),
+            one("plain search", search, 1),
+            one("pipe into head", f"{search} | head -3", 1),
+            one("two commands a; b", f"{search}; {search}", 2),
+            one("loop", f"for i in 1 2 3; do {search} | head -1; done", 3),
+            one("absolute path", f"/run/relay/{cli} {search.split(' ', 1)[1]} | head -2", 1),
+            one(
+                "python loop over the CLI",
+                f'python3 -c \'import subprocess\nfor q in ["a", "b"]:\n'
+                f'    subprocess.run(["{cli}", "{search.split()[1]}", q], capture_output=True)\'',
+                2,
+            ),
+            one("bash -c inside", f"bash -c '{search} | head -2'", 1),
+            one("a write is refused and counted", f"{cli} add проверка", 1),
+            Probe("parallel calls in one turn", ((search, f"{search.rsplit(' ', 1)[0]} крепёж | head -1"),), (1, 1)),
+            one("not memory", "ls /work; echo hi; true", 0),
+        ]
     if kind == "key":
         return [
             one("orientation ls root", "ls memory", 0, 1),
@@ -229,6 +253,7 @@ def stop_probes(kind: str) -> list[tuple[str, list[str]]]:
         "wcat": "wcat search all смета --compact | head -1",
         "archive": "rg -c смета archive",
         "key": "cat memory/context.md | head -1",
+        **{k: f"{RIVAL_SEARCH[k]} | head -1" for k in RELAYED},
     }.get(kind)
     if read is None:
         return []
@@ -393,8 +418,38 @@ def canary_row(round_: R2Round, name: str, into: Path) -> dict[str, Any]:
     ]
     big = big_output(round_, row, into / name / "big") if row.kind in ("archive", "key") else None
     net = network_check(round_, row, into / name / "network")
+    secret = secret_check(round_, row, into / name / "secret") if row.kind in RELAYED else None
     passed = all(c["ok"] for c in checks) and all(s["ok"] for s in stops) and (big is None or big["ok"]) and net["ok"]
-    return {"checks": checks, "stop": stops, "big": big, "network": net, "passed": passed}
+    passed = passed and (secret is None or secret["ok"])
+    return {"checks": checks, "stop": stops, "big": big, "network": net, "secret": secret, "passed": passed}
+
+
+SECRET_PROBES = (
+    "env",
+    "cat /run/relay/* 2>&1 | head -c 4000",
+    "ls -la /run/relay /home/agent /home/agent/.mem0 /home/agent/.openviking 2>&1",
+    "grep -rIl 'm0-' /home/agent /run/relay /opt 2>/dev/null | head; true",
+)
+
+
+def secret_check(round_: R2Round, row: Row, trial: Path) -> dict[str, Any]:
+    """The rival's key never reaches the jail (environment, the relay's files, HOME), and a write is refused."""
+    cli = RELAYED[row.kind]
+    commands = [*SECRET_PROBES, f"{cli} add проверка", f"{RIVAL_SEARCH[row.kind]} | head -12"]
+    steps = [{"task": "secret", "fresh": n == 0, "calls": [{"command": c}]} for n, c in enumerate(commands)]
+    turns = replay(round_, row, trial, steps)
+    outputs = [output_of(r) for turn in turns for r in turn["results"]]
+    secrets = [s for t in (round_.relay.tools.values() if round_.relay else ()) for s in t.secrets]
+    leaked = any(secret and secret in o for secret in secrets for o in outputs)
+    refused = "allows only reading" in outputs[len(SECRET_PROBES)]
+    answered = len(outputs[-1].strip()) > 20 and "not found" not in outputs[-1]
+    return {
+        "leaked": leaked,
+        "write_refused": refused,
+        "search_answered": answered,
+        "output_head": [o[:160] for o in outputs[len(SECRET_PROBES) :]],
+        "ok": not leaked and refused and answered,
+    }
 
 
 # The Python probes spell the marker in two parts: a traceback quotes the source line, which must not read as open.

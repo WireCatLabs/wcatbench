@@ -1,0 +1,192 @@
+"""OpenViking 0.5.6 for round 2: its own server on this machine, the archive added with `ov add-resource`.
+
+Models as its own setup wizard offers them at no API cost (read in 0.5.6's setup_wizard.py on 2026-12-01): the VLM
+(the model that writes each file's summaries) is `openai-codex` with the wizard's default model, on the Codex
+subscription; embeddings are the wizard's Ollama preset for this machine's RAM tier (32–64 GB: qwen3-embedding:8b,
+1024 dimensions), served by a private Ollama. OpenViking's default is Volcengine for both: a named deviation.
+
+The Codex sign-in is imported from the Codex CLI's own file as "external": OpenViking re-reads that file and never
+refreshes its token (codex_auth.py), so the Codex CLI keeps its sign-in. The import lands in a 0600 file in the
+store's own config folder, never in ~/.openviking.
+
+The archive goes in as one Markdown file per conversation unit (the units Mem0 gets), under viking://resources/archive.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess  # nosec B404
+import time
+from contextlib import suppress
+from pathlib import Path
+from typing import Any
+
+import httpx
+from loguru import logger
+
+from wcatbench.core.errors import PermanentError
+from wcatbench.core.relay import Tool
+from wcatbench.pipeline import memory_r2_archive as archive
+from wcatbench.pipeline.memory_r2_mem0 import units
+
+VENV = Path("/var/tmp/wcat-r2-rivals/openviking-0.5.6")
+OV = VENV / "bin" / "ov"
+PORT = 19433
+OLLAMA = "http://127.0.0.1:11535"
+EMBEDDING = {"model": "qwen3-embedding:8b", "dimension": 1024}
+VLM = {"provider": "openai-codex", "model": "gpt-5.6-terra", "api_base": "https://chatgpt.com/backend-api/codex"}
+TARGET = "viking://resources/archive"
+READS = frozenset(
+    {"find", "search", "grep", "glob", "abstract", "overview", "read", "ls", "list", "tree", "stat", "attrs"}
+    | {"health", "status", "version", "help"}
+)
+
+
+def paths(root: Path) -> dict[str, Path]:
+    return {
+        "conf": root / "conf" / "ov.conf",
+        "cli": root / "conf" / "ovcli.conf",
+        "auth": root / "conf" / "codex_auth.json",
+        "home": root / "home",
+        "data": root / "data",
+        "files": root / "files",
+        "pid": root / "server.pid",
+        "log": root / "server.log",
+    }
+
+
+def config(root: Path) -> dict[str, Any]:
+    return {
+        "server": {"host": "127.0.0.1", "port": PORT},
+        "storage": {"workspace": str(paths(root)["data"])},
+        "embedding": {
+            "dense": {"provider": "ollama", "api_base": f"{OLLAMA}/v1", "input": "text", **EMBEDDING},
+        },
+        "vlm": VLM,
+    }
+
+
+def env(root: Path) -> dict[str, str]:
+    p = paths(root)
+    return {
+        "PATH": f"{VENV / 'bin'}:/usr/bin:/bin",
+        "HOME": str(p["home"]),
+        "TZ": "UTC",
+        "DBUS_SESSION_BUS_ADDRESS": "disabled:",
+        "OPENVIKING_CONFIG_FILE": str(p["conf"]),
+        "OPENVIKING_CLI_CONFIG_FILE": str(p["cli"]),
+        "OPENVIKING_CODEX_AUTH_PATH": str(p["auth"]),
+        "OPENVIKING_CODEX_BOOTSTRAP_PATH": str(Path.home() / ".codex" / "auth.json"),
+    }
+
+
+def live() -> bool:
+    try:
+        return httpx.get(f"http://127.0.0.1:{PORT}/health", timeout=2).status_code == 200
+    except httpx.HTTPError:
+        return False
+
+
+def prepare(root: Path) -> None:
+    p = paths(root)
+    for folder in (p["conf"].parent, p["home"], p["data"], p["files"]):
+        folder.mkdir(parents=True, exist_ok=True)
+    p["conf"].parent.chmod(0o700)
+    p["conf"].write_text(json.dumps(config(root), indent=2))
+    p["cli"].write_text(json.dumps({"url": f"http://127.0.0.1:{PORT}", "timeout": 600.0}, indent=2))
+    # The CLI refuses every command until a display language is chosen, as a user does once after install.
+    subprocess.run([str(OV), "language", "en"], env=env(root), capture_output=True, check=True, timeout=60)  # noqa: S603  # nosec B603
+
+
+def start(root: Path) -> None:
+    if live():
+        return
+    p = paths(root)
+    with p["log"].open("ab") as log:
+        process = subprocess.Popen(  # noqa: S603  # nosec B603
+            [str(VENV / "bin" / "openviking-server"), "--config", str(p["conf"])],
+            env=env(root),
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=log,
+            cwd=p["home"],
+            start_new_session=True,
+        )
+    p["pid"].write_text(str(process.pid))
+    for _ in range(120):
+        if live():
+            return
+        time.sleep(2)
+    raise PermanentError(f"OpenViking did not start; see {p['log']}")
+
+
+def stop(root: Path) -> None:
+    pid_file = paths(root)["pid"]
+    if pid_file.exists():
+        with suppress(ProcessLookupError):
+            os.kill(int(pid_file.read_text()), signal.SIGTERM)
+        pid_file.unlink()
+
+
+def write_files(dataset: Path, folder: Path) -> int:
+    taken: set[str] = set()
+    for unit in units(archive.load(dataset)):
+        first_line = unit["messages"][0]["content"].split("\n", 1)[0]
+        name = archive.safe_name(first_line, taken, ".md")
+        (folder / name).write_text("\n\n".join(m["content"] for m in unit["messages"]) + "\n")
+    return len(taken)
+
+
+def disk(path: Path) -> int:
+    return sum(f.stat().st_size for f in path.rglob("*") if f.is_file())
+
+
+def build(dataset: Path, root: Path, limit: int = 0) -> dict[str, Any]:
+    """Write the unit files, start the server and add the folder; `limit` adds only the first files (a pilot)."""
+    prepare(root)
+    p = paths(root)
+    files = write_files(dataset, p["files"])
+    source = p["files"]
+    if limit:
+        source = root / "pilot-files"
+        source.mkdir(exist_ok=True)
+        for f in sorted(p["files"].iterdir())[:limit]:
+            (source / f.name).write_text(f.read_text())
+    start(root)
+    started = time.monotonic()
+    target = f"{TARGET}-pilot" if limit else TARGET
+    done = subprocess.run(  # noqa: S603  # nosec B603
+        [str(OV), "add-resource", str(source), "--to", target, "--wait", "--no-progress", "-o", "json"],
+        env=env(root),
+        capture_output=True,
+        text=True,
+        timeout=6 * 3600,
+        check=False,
+    )
+    seconds = round(time.monotonic() - started)
+    (root / ("add-pilot.log" if limit else "add.log")).write_text(done.stdout[-20000:] + "\n" + done.stderr[-20000:])
+    result = {
+        "files": limit or files,
+        "target": target,
+        "exit": done.returncode,
+        "seconds": seconds,
+        "data_bytes": disk(p["data"]),
+        "embedding": EMBEDDING,
+        "vlm": {k: v for k, v in VLM.items() if k != "api_base"},
+    }
+    (root / ("build-pilot.json" if limit else "build.json")).write_text(json.dumps(result, indent=1))
+    logger.info("OpenViking add: {}", result)
+    return result
+
+
+def relay_tool(root: Path) -> Tool:
+    """`ov` on the host against the local server; it holds no secret, the jail only lacks the network."""
+    start(root)
+    environment = env(root)
+    for name in ("OPENVIKING_CODEX_AUTH_PATH", "OPENVIKING_CODEX_BOOTSTRAP_PATH", "OPENVIKING_CONFIG_FILE"):
+        environment.pop(name)
+    environment["COLUMNS"] = "160"
+    environment["NO_COLOR"] = "1"
+    return Tool(argv=(str(OV),), reads=READS, env=environment, cwd=paths(root)["home"])

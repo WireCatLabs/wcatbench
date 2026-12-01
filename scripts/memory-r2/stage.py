@@ -21,13 +21,38 @@ from typing import Any
 
 from wcatbench.agents.hermes import HermesAgent
 from wcatbench.core.errors import PermanentError
+from wcatbench.core.relay import Relay
 from wcatbench.pipeline import memory_r2_canary as canary_
 from wcatbench.pipeline import memory_r2_judge as judge
+from wcatbench.pipeline import memory_r2_mem0 as mem0_
+from wcatbench.pipeline import memory_r2_openviking as viking
 from wcatbench.pipeline import memory_r2_report as report
-from wcatbench.pipeline.memory_r2 import HERMES_CONFIG, ROOT, R2Round
+from wcatbench.pipeline.memory_r2 import HERMES_CONFIG, ROOT, ROWS, STORES, R2Round
 
 MODEL = "gpt-5.6-terra"
 FREE_ROWS = ["wcat-a", "wcat-b", "ceiling", "gate-key", "gate-none"]
+RIVAL_ROWS = ["mem0-b", "openviking-b"]
+
+
+def rows_of(args: argparse.Namespace) -> list[str]:
+    return args.rows.split(",") if args.rows else FREE_ROWS
+
+
+def tag(rows: list[str]) -> str:
+    """Rival rows keep their own canary and stage folders; the free rows' stage-3 stays as it ran."""
+    return "" if rows == FREE_ROWS else "-rivals"
+
+
+def start_relay(round_: R2Round, rows: list[str], dataset: Path) -> None:
+    kinds = {ROWS[r].kind for r in rows}
+    tools = {}
+    if "mem0" in kinds:
+        tools["mem0"] = mem0_.relay_tool(mem0_.user_for(dataset) + "-raw")
+    if "openviking" in kinds:
+        tools["ov"] = viking.relay_tool(STORES / round_.size / "openviking")
+    if tools:
+        round_.relay = Relay(tools)
+        round_.relay.start()
 
 
 def agent() -> HermesAgent:
@@ -43,11 +68,18 @@ def build(args: argparse.Namespace) -> R2Round:
 
 def canary(args: argparse.Namespace) -> dict[str, Any]:
     round_ = build(args)
-    result = canary_.canary(round_, FREE_ROWS, ROOT / "runs" / args.size / "canary")
+    rows = rows_of(args)
+    start_relay(round_, rows, Path(args.dataset))
+    try:
+        result = canary_.canary(round_, rows, ROOT / "runs" / args.size / f"canary{tag(rows)}")
+    finally:
+        if round_.relay:
+            round_.relay.stop()
+        viking.stop(STORES / args.size / "openviking")
     for name, row in result["rows"].items():
         failed = [c["probe"] for c in row["checks"] if not c["ok"]]
         print(name, "pass" if row["passed"] else f"FAIL {failed} stop={row['stop']} big={row['big']}")
-    print("canary", "PASSED" if result["passed"] else "FAILED", round_.run / "canary" / "canary.json")
+    print("canary", "PASSED" if result["passed"] else "FAILED", round_.run / f"canary{tag(rows)}" / "canary.json")
     return result
 
 
@@ -80,9 +112,9 @@ def calibrate(args: argparse.Namespace) -> dict[str, Any]:
 def stage(args: argparse.Namespace) -> int:
     questions = args.questions.split(",")
     runs = ROOT / "runs" / args.size
-    folder = runs / f"stage-{args.stage}"
+    folder = runs / f"stage-{args.stage}{tag(rows_of(args))}"
     folder.mkdir(parents=True, exist_ok=True)
-    checks = gate_files(runs, args.stage, questions)
+    checks = gate_files(runs, args.stage, questions, tag(rows_of(args)))
     if checks:
         (folder / "BLOCKED.md").write_text(
             "# Stage blocked before any session\n\n" + "\n".join(f"- {c}" for c in checks)
@@ -97,7 +129,14 @@ def stage(args: argparse.Namespace) -> int:
         return 2
     round_ = build(args)
     started = time.monotonic()
-    results = round_.go(FREE_ROWS, questions)
+    row_names = rows_of(args)
+    start_relay(round_, row_names, Path(args.dataset))
+    try:
+        results = round_.go(row_names, questions)
+    finally:
+        if round_.relay:
+            round_.relay.stop()
+        viking.stop(STORES / args.size / "openviking")
     session_seconds = time.monotonic() - started
     bank = judge.Bank(Path(args.dataset))
     rng = random.Random(f"stage-{args.stage}")  # noqa: S311  # nosec B311
@@ -121,8 +160,8 @@ def stage(args: argparse.Namespace) -> int:
         }
         for name, rows in raw.items()
     }
-    stats = report.behaviour(results, FREE_ROWS)
-    score = report.scores(results, verdicts, FREE_ROWS)
+    stats = report.behaviour(results, row_names)
+    score = report.scores(results, verdicts, row_names)
     unanswerable = {q for q in questions if bank.slot(q).get("type") == "unanswerable"}
     sheets_text = "\n".join(a["text"] for s in sheets for a in s["answers"])
     gates = report.gates(results, verdicts, stats, unanswerable, sheets_text, None)
@@ -138,7 +177,7 @@ def stage(args: argparse.Namespace) -> int:
         f"Agent: Hermes, {MODEL}, provider {results[0]['provider'] if results else '?'}. One session per row and "
         "question. Pilot numbers decide nothing (DESIGN 2).",
         "",
-        *inputs_state(runs, Path(args.dataset)),
+        *inputs_state(runs, Path(args.dataset), tag(rows_of(args))),
         "",
         "Finished sessions are recounted under the current counting rule whenever a report is written "
         "(memory_r2.recount), so a stage's numbers can differ from a report written under an older rule.",
@@ -163,9 +202,9 @@ def stage(args: argparse.Namespace) -> int:
     return 0
 
 
-def inputs_state(runs: Path, dataset: Path) -> list[str]:
+def inputs_state(runs: Path, dataset: Path, suffix: str = "") -> list[str]:
     """The canary, calibration and data checks this stage stands on, as lines for the report."""
-    canary_file = runs / "canary" / "canary.json"
+    canary_file = runs / f"canary{suffix}" / "canary.json"
     canary_rows = json.loads(canary_file.read_text())["rows"] if canary_file.exists() else {}
     probes = ", ".join(
         f"{name} {sum(c['ok'] for c in row['checks'])}/{len(row['checks'])}" for name, row in canary_rows.items()
@@ -194,9 +233,9 @@ def inputs_state(runs: Path, dataset: Path) -> list[str]:
     ]
 
 
-def gate_files(runs: Path, number: int, questions: list[str]) -> list[str]:
+def gate_files(runs: Path, number: int, questions: list[str], suffix: str = "") -> list[str]:
     problems = []
-    canary_file = runs / "canary" / "canary.json"
+    canary_file = runs / f"canary{suffix}" / "canary.json"
     if not canary_file.exists() or not json.loads(canary_file.read_text()).get("passed"):
         problems.append(f"canary not passed: {canary_file}")
     calibration = runs / "calibration" / "result.json"
@@ -215,7 +254,12 @@ def gate_files(runs: Path, number: int, questions: list[str]) -> list[str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("step", choices=["build", "canary", "calibrate", "keycheck", "stage"])
+    parser.add_argument(
+        "step", choices=["build", "mem0-build", "openviking-build", "canary", "calibrate", "keycheck", "stage"]
+    )
+    parser.add_argument("--limit", type=int, default=0, help="openviking-build: add only this many files (a pilot)")
+    parser.add_argument("--pilot", action="store_true", help="mem0-build: only the pilot units")
+    parser.add_argument("--rows", default="", help="canary, stage: rows (default the free rows)")
     parser.add_argument("--dataset", required=True)
     parser.add_argument("--size", required=True)
     parser.add_argument("--stage", type=int, default=1)
@@ -223,6 +267,14 @@ def main() -> int:
     args = parser.parse_args()
     if args.step == "build":
         build(args)
+        return 0
+    if args.step == "mem0-build":
+        user = mem0_.user_for(Path(args.dataset)) + "-raw"
+        built = mem0_.Mem0Build(Path(args.dataset), STORES / args.size / "mem0-raw", user)
+        print(json.dumps(built.build(pilot_only=args.pilot), ensure_ascii=False))
+        return 0
+    if args.step == "openviking-build":
+        print(json.dumps(viking.build(Path(args.dataset), STORES / args.size / "openviking", args.limit)))
         return 0
     if args.step == "canary":
         return 0 if canary(args)["passed"] else 1
