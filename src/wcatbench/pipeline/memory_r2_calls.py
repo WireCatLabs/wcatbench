@@ -476,6 +476,15 @@ def classify_piece(piece: str, view: MemoryView, depth: int = 0, cwd: str = WORK
     return "free"
 
 
+def reads_stdin(piece: str) -> bool:
+    """After a pipe, `rg` with no path reads its input, not the folder (review full31-run-1 FIND-1)."""
+    words = words_of(piece)
+    if not words or Path(words[0]).name != "rg":
+        return False
+    plain = [w for w in words[1:] if not w.startswith("-")]
+    return len(plain) <= 1 and "--files" not in words
+
+
 def next_cwd(piece: str, cwd: str) -> str:
     """The shell's folder after `cd X` or `pushd X`; Hermes keeps it from one call to the next."""
     words = words_of(piece)
@@ -561,7 +570,7 @@ def attribute(calls: list[Call], rows: list[dict[str, Any]]) -> list[dict[str, A
         if not window:
             unmatched.append(row)
             continue
-        call = max(window, key=lambda c: (overlap(row, c), c.started))
+        call = max(window, key=lambda c: (has_room(row, c), runs_exactly(row, c), overlap(row, c), c.started))
         if row.get("stopped"):
             call.stopped = True
             continue
@@ -570,6 +579,31 @@ def attribute(calls: list[Call], rows: list[dict[str, Any]]) -> list[dict[str, A
         elif row["kind"] == "orientation":
             call.shim_orientation += 1
     return unmatched
+
+
+def has_room(row: dict[str, Any], call: Call) -> bool:
+    """A call takes no more shim execs of a kind than it has pieces of that kind: with parallel calls whose queries
+    contain one another, word overlap alone gave both execs to one call and counted it twice (review full31-run-1
+    BUG-1, openviking-b/k26)."""
+    if row.get("kind") == "memory":
+        return call.shim_memory < max(call.static_memory, 1)
+    return call.shim_orientation < max(call.static_orientation, 1)
+
+
+def runs_exactly(row: dict[str, Any], call: Call) -> bool:
+    """Some piece of the call is this exec: the same program and the same arguments, up to the first pipe."""
+    tool, args = str(row.get("tool") or ""), [str(a) for a in row.get("args") or []]
+    for piece in call.pieces or [Piece(call.command, "")]:
+        try:
+            words = shlex.split(piece.text)
+        except ValueError:
+            continue
+        for stop in ("|", "&&", "||", ";"):
+            if stop in words:
+                words = words[: words.index(stop)]
+        if words and posixpath.basename(words[0]) == tool and words[1:] == args:
+            return True
+    return False
 
 
 def overlap(row: dict[str, Any], call: Call) -> int:
@@ -600,8 +634,13 @@ def count_session(state_db: Path, shim_log: Path, view: MemoryView) -> Count:
         if call.tool != "terminal":
             continue
         cwd = call.workdir or session_cwd
+        end = 0
         for piece in split_top(call.command):
-            call.pieces.append(Piece(piece, classify_piece(piece, view, cwd=cwd)))
+            start = call.command.find(piece, end)
+            piped = start > 0 and call.command[end:start].strip() == "|"
+            end = start + len(piece) if start >= 0 else end
+            kind = "free" if piped and reads_stdin(piece) else classify_piece(piece, view, cwd=cwd)
+            call.pieces.append(Piece(piece, kind))
             cwd = next_cwd(piece, cwd)
         if not call.workdir:
             session_cwd = cwd

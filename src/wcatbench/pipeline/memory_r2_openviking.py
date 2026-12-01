@@ -36,6 +36,8 @@ VENV = Path("/var/tmp/wcat-r2-rivals/openviking-0.5.6")  # nosec B108
 OV = VENV / "bin" / "ov"
 PORT = 19433
 OLLAMA = "http://127.0.0.1:11535"
+OLLAMA_MODELS = Path("/var/tmp/wcat-r2-rivals/ollama-models")  # nosec B108
+OLLAMA_PID = Path("/var/tmp/wcat-r2-rivals/ollama.pid")  # nosec B108
 EMBEDDING = {"model": "qwen3-embedding:0.6b", "dimension": 1024}
 VLM = {"provider": "openai-codex", "model": "gpt-5.6-terra", "api_base": "https://chatgpt.com/backend-api/codex"}
 TARGET = "viking://resources/archive"
@@ -114,7 +116,42 @@ def prepare(root: Path) -> None:
     subprocess.run([str(OV), "language", "en"], env=env(root), capture_output=True, check=True, timeout=60)  # noqa: S603  # nosec B603
 
 
+def embeds() -> bool:
+    try:
+        reply = httpx.post(
+            f"{OLLAMA}/v1/embeddings", json={"model": EMBEDDING["model"], "input": "проверка"}, timeout=120
+        )
+    except httpx.HTTPError:
+        return False
+    return reply.status_code == 200
+
+
+def start_ollama() -> None:
+    """The private Ollama that embeds OpenViking's queries. Without it `ov find` and `ov search` fail with
+    UNAVAILABLE and the agent falls back to grep: full31 runs 2 and 3 lost OpenViking's semantic search that way."""
+    if embeds():
+        return
+    environment = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(OLLAMA_MODELS.parent), "TZ": "UTC"}
+    environment |= {"OLLAMA_HOST": OLLAMA.removeprefix("http://"), "OLLAMA_MODELS": str(OLLAMA_MODELS)}
+    with (OLLAMA_MODELS.parent / "ollama.log").open("ab") as log:
+        process = subprocess.Popen(  # nosec B603
+            ["/usr/local/bin/ollama", "serve"],
+            env=environment,
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=log,
+            start_new_session=True,
+        )
+    OLLAMA_PID.write_text(str(process.pid))
+    for _ in range(60):
+        if embeds():
+            return
+        time.sleep(2)
+    raise PermanentError(f"Ollama does not embed with {EMBEDDING['model']}; see {OLLAMA_MODELS.parent / 'ollama.log'}")
+
+
 def start(root: Path) -> None:
+    start_ollama()
     if live():
         return
     p = paths(root)

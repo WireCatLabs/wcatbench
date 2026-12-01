@@ -42,3 +42,9 @@ Things to remove later, one per line: the path, why, the date. Removals happen i
 - The two OpenViking aside stores above each hold `conf/codex_auth.json` (a copy of the Codex sign-in, mode 600): remove them with their folders (review stage-3-joint-1x). 2026-12-01
 - When round 2 ends: /var/tmp/wcat-r2-rivals/stores/1x/openviking (the live OpenViking store, 58 MB, holds `conf/codex_auth.json`), /var/tmp/wcat-r2-rivals/openviking-0.5.6, /var/tmp/wcat-r2-rivals/mem0-cli and /var/tmp/wcat-r2-rivals/ollama-models (the rivals' installs and the 0.6B and 8B embedding models). 2026-12-01
 - When round 2 ends: Mem0 hosted user r2-1x-d49a1cda-raw (1,498 memories, the mem0-b store), in the Mem0 dashboard. 2026-12-01
+- /home/leemour/.cache/wcat-bench2/runs/1x/aside-2026-12-01-calibration-15q: judge calibration of the first 15 questions, superseded by the 31-question calibration. 2026-12-01
+- /home/leemour/.cache/wcat-bench2/runs/1x/aside-2026-12-01-verdicts-k18-k22-before-overlay and aside-2026-12-01-verdicts-k18-two-answer-key: k18/k22 verdicts before the k22 overlay and with the reverted two-answer k18 key. 2026-12-01
+- /home/leemour/.cache/wcat-bench2/runs/1x/aside-2026-12-01-openviking-without-ollama (416 MB): 79 openviking-b sessions that ran with the embedder down, their verdicts and the runs' old reports; rerun in FULL-31. 2026-12-01
+- /var/tmp/wcat-r2-rivals/run1-results-before-fixes.jsonl, /var/tmp/wcat-r2-rivals/ov-broken.txt, /var/tmp/wcat-r2-rivals/full31-tables.md and /var/tmp/wcat-r2-rivals/full31.py: FULL-31 working files (the tables are copied into FULL-31.md). 2026-12-01
+- When round 2 ends: /home/leemour/.cache/wcat-bench2/runs/1x/repeat-1 and repeat-2 (runs 2 and 3 of FULL-31; keep while FULL-31 is in use). 2026-12-01
+- After PR feat/r2-full31 merges: the worktree /var/tmp/wcat-r2-rivals/wt-full31 and its local branch. 2026-12-01
