@@ -24,3 +24,5 @@ Things to remove later, one per line: the path, why, the date. Removals happen i
 - /home/leemour/.cache/wcat-bench2/runs/1x/aside-2026-11-30-owner-author: 1x canary output on the store above, and the wcat-a/wcat-b k01 sessions that ran on it. 2026-11-30
 - /home/leemour/.cache/wcat-bench2/runs/1x/aside-2026-11-30-calendar-organizer: gate-key k13 session and its stage-3 verdicts from before the organizer line in gate-key context. 2026-11-30
 - /home/leemour/.cache/wcat-bench2/runs/1x/aside-2026-11-30-key-fixes: stage-3 verdicts on k09, k24, k28, gate-key k28 session and calibration from before the key fixes and the document-writer rule. 2026-11-30
+- /home/leemour/.cache/wcat-bench2/runs/net-check: two real sessions (gate-none, gate-key on k14) that checked the closed network reaches the model. 2026-12-01
+- /home/leemour/.cache/wcat-bench2/runs/1x/aside-2026-12-01-open-network: canary outputs from before the closed network, and one with the probe-marker bug. 2026-12-01
