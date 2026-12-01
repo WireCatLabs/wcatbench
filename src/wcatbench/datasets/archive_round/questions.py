@@ -12,7 +12,7 @@ from typing import Any
 
 from wcatbench.core import dataset_files
 from wcatbench.core.types import Question
-from wcatbench.datasets.archive_round import llm, world
+from wcatbench.datasets.archive_round import llm, usage_prefix, world
 from wcatbench.datasets.archive_round.specs import people_index
 
 FORMS = ["keywords"] * 8 + ["dictation"] * 8 + ["mixed"] * 4 + ["sentence"] * 20
@@ -101,7 +101,7 @@ def write(
         text = raw.read_text()
     else:
         prompt = PROMPT.format(owner=plan["owner"]["name"], keys="\n".join(lines))
-        text = llm.claude(prompt, SYSTEM, model, ledger, "a1-questions", timeout=2400)
+        text = llm.claude(prompt, SYSTEM, model, ledger, f"{usage_prefix(size_dir.name)}questions", timeout=2400)
         raw.write_text(text)
     got = {q["id"]: q for q in world.parse(text).get("questions", [])}
     if only is not None:

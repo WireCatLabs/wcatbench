@@ -61,7 +61,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.step == "specs":
         specs.build(world_dir, size_dir, args.size, args.seed)
     elif args.step == "ledger":
-        problems = events.build(world_dir, size_dir, args.seed, args.claude_model, ledger)
+        problems = events.build(world_dir, size_dir, args.seed, args.claude_model, ledger, args.workers)
         print(f"{len(problems)} ledger problems; {size_dir / 'ledger-problems.json'}")  # noqa: T201
     elif args.step == "write":
         model = args.claude_model if args.writer == "claude" else args.codex_model

@@ -29,6 +29,10 @@ def check(data: Data) -> Result:
     if not 0.87 <= recent <= 0.93:
         problems.append(f"last-12-months share {recent:.1%}, want 87–93 %")
     shares = {kind: kinds.get(kind, 0) / total for kind in OWNER_SHARE}
+    if data.size != "1x":
+        for kind, share in OWNER_SHARE.items():
+            if share >= 0.01 and abs(shares[kind] / share - 1) > 0.03:
+                problems.append(f"kind {kind}: share {shares[kind]:.1%}, owner {share:.1%}, more than 3 % relative off")
     inflation = {k: f"{shares[k]:.1%} vs owner {v:.1%}" for k, v in OWNER_SHARE.items()}
     medians = {
         name: statistics.median(len(body(r["text"])) for r in data.corpus if data.bucket(r) == name) for name in buckets
@@ -36,7 +40,7 @@ def check(data: Data) -> Result:
     return Result(
         "distribution",
         not problems,
-        "counts match the 1x table" if not problems else f"{len(problems)} count problems",
+        f"counts match the {data.size} table" if not problems else f"{len(problems)} count problems",
         problems,
         {
             "kinds": dict(kinds),

@@ -20,7 +20,7 @@ from checks.common import Data, Result
 REPO = Path(__file__).resolve().parents[2]
 
 NOT_RUN = {
-    "nested": "needs 10x and 100x; only 1x exists",
+    "nested": "10x is written fresh with its own ledger and keys, not 1x plus noise (a deviation from design 4.1)",
     "paraphrase": "an agent check; runs before the stages, after the owner's review",
     "realism": "people: the owner and a reviewer read blind-sample.md",
 }

@@ -47,6 +47,18 @@ QUOTA = {
     "multisource": 5,
     "unanswerable": 5,
 }
+# The bank at 10x and 100x: the 31 questions 1x picked, by type (DESIGN A3: the count is fixed across sizes).
+QUOTA_A3 = {
+    "single": 7,
+    "update": 3,
+    "cancel": 3,
+    "lookalike": 4,
+    "nearname": 3,
+    "temporal": 3,
+    "aggregation": 1,
+    "multisource": 2,
+    "unanswerable": 5,
+}
 # Evidence records per kind the design aims at (4.4), used only to order candidates: a kind under its aim goes first.
 AIM = {
     "message": 13,
@@ -61,6 +73,8 @@ AIM = {
     "task": 3,
 }
 KIND_CAP = 0.20
+# Evidence plus traps per month above 10x (the roles check, design review M6).
+MONTH_CAP = 0.05
 STOP = {"и", "в", "на", "с", "по", "за", "не", "до", "от", "для", "у", "к", "о"}
 
 
@@ -86,6 +100,9 @@ class Picker:
         self.people = {p["key"]: p for p in world["people"]} | {"owner": world["owner"]}
         self.projects = {p["key"]: p for p in world["projects"]}
         self.kind_count = Counter(r["kind"] for r in corpus)
+        self.month_count = Counter(r["timestamp"][:7] for r in corpus)
+        self.large = folder.name in ("10x", "100x")
+        self.quota = QUOTA_A3 if self.large else QUOTA
         self.rejected: Counter[str] = Counter()
 
     def forms(self, event: dict[str, Any]) -> list[str]:
@@ -314,16 +331,24 @@ class Picker:
                         out.append(same[n]["id"])
         return out
 
+    def months(self, cand: dict[str, Any]) -> Counter[str]:
+        """Months of the records a key would mark: evidence with its burst neighbours, and traps."""
+        evidence = [rid for i in cand["evidence"] for rid in self.records[i]]
+        rids = set(evidence) | set(self.burst_of(evidence))
+        rids |= {rid for i, _ in cand["traps"] for rid in self.records[i]}
+        return Counter(self.by_id[rid]["timestamp"][:7] for rid in rids)
+
     def kinds(self, ids: list[str]) -> Counter[str]:
         return Counter(self.by_id[rid]["kind"] for event_id in ids for rid in self.records[event_id])
 
     def pick(self, scale: float) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         pools = self.candidates()
-        quota = {t: max(1, round(n * scale)) for t, n in QUOTA.items()}
+        quota = {t: max(1, round(n * scale)) for t, n in self.quota.items()}
         picked: list[dict[str, Any]] = []
         used_events: set[str] = set()
         used_records: set[str] = set()
         role_kinds: Counter[str] = Counter()
+        role_months: Counter[str] = Counter()
         evidence_kinds: Counter[str] = Counter()
         report: dict[str, Any] = {"pool": {t: len(v) for t, v in pools.items()}, "quota": quota}
         eligible = {
@@ -331,7 +356,7 @@ class Picker:
             for t, v in pools.items()
         }
         report["written pool"] = eligible
-        order = sorted(QUOTA, key=lambda t: eligible.get(t, 0) / max(1, quota[t]))
+        order = sorted(self.quota, key=lambda t: eligible.get(t, 0) / max(1, quota[t]))
         rejected: dict[str, Counter[str]] = defaultdict(Counter)
         for kind in order:
             pool = list(pools.get(kind, []))
@@ -355,6 +380,12 @@ class Picker:
                     after = role_kinds + self.kinds(ids)
                     if any(after[k] > KIND_CAP * self.kind_count[k] for k in after):
                         why = "kind cap"
+                months: Counter[str] = Counter()
+                if not why and self.large:
+                    months = self.months(cand)
+                    later = role_months + months
+                    if any(later[m] > MONTH_CAP * self.month_count[m] for m in months):
+                        why = "month cap"
                 if why:
                     rejected[kind][why] += 1
                     continue
@@ -363,6 +394,7 @@ class Picker:
                 used_events |= set(ids)
                 used_records |= {rid for i in ids for rid in self.records[i]}
                 role_kinds += self.kinds(ids)
+                role_months += months
                 evidence_kinds += self.kinds(cand["evidence"])
         report["rejected"] = {k: dict(v) for k, v in rejected.items()}
         report["picked"] = dict(Counter(c["type"] for c in picked))

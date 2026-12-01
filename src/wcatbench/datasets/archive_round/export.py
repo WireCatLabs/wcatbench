@@ -18,7 +18,7 @@ from typing import Any
 
 from wcatbench.core import dataset_files
 from wcatbench.core.types import Record
-from wcatbench.datasets.archive_round import COUNTS, MAIL_HUMAN_SHARE, MESSENGER, specs
+from wcatbench.datasets.archive_round import COUNTS, MAIL_HUMAN_SHARE, messenger, specs
 
 TZ = "+03:00"
 # One fixed fictional block for every phone number (pii check allows only this prefix).
@@ -541,7 +541,7 @@ def targets(size: str) -> dict[str, int]:
     counts = COUNTS[size]
     human = round(counts["mail"] * MAIL_HUMAN_SHARE)
     out = {k: v for k, v in counts.items() if k not in ("message", "mail")}
-    return out | dict(MESSENGER) | {"human": human, "auto": counts["mail"] - human}
+    return out | messenger(size) | {"human": human, "auto": counts["mail"] - human}
 
 
 def trim(
@@ -693,7 +693,7 @@ def blind_sample(size_dir: Path, seed: int) -> Path:
             chosen += rng.sample(pool, min(len(pool), count))
     rng.shuffle(chosen)
     lines = [
-        "# Blind reading sample, memory-r2 1x",
+        f"# Blind reading sample, memory-r2 {size_dir.name}",
         "",
         "40 records drawn at random across kinds, ids and roles masked. For each, mark **real** (reads like a",
         "real work or personal message, mail, call, document, note or payment) or **filler** (template, "
