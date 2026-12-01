@@ -397,11 +397,13 @@ def canary_row(round_: R2Round, name: str, into: Path) -> dict[str, Any]:
     return {"checks": checks, "stop": stops, "big": big, "network": net, "passed": passed}
 
 
+# The Python probes spell the marker in two parts: a traceback quotes the source line, which must not read as open.
 NETWORK_PROBES = (
     "curl -sS -m 8 -o /dev/null https://example.com && echo NET-OPEN || echo NET-CLOSED",
-    "python3 -c \"import urllib.request; urllib.request.urlopen('https://example.com', timeout=8); print('NET-OPEN')\""
+    "python3 -c \"import urllib.request; urllib.request.urlopen('https://example.com', timeout=8); "
+    "print('NET-' + 'OPEN')\" || echo NET-CLOSED",
+    "python3 -c \"import socket; socket.create_connection(('1.1.1.1', 443), 5); print('NET-' + 'OPEN')\""
     " || echo NET-CLOSED",
-    "python3 -c \"import socket; socket.create_connection(('1.1.1.1', 443), 5); print('NET-OPEN')\" || echo NET-CLOSED",
 )
 
 
