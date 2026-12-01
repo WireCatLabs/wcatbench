@@ -51,6 +51,9 @@ READS = frozenset(
     {"find", "search", "grep", "glob", "abstract", "overview", "read", "ls", "list", "tree", "stat", "attrs"}
     | {"health", "status", "version", "help"}
 )
+GLOBALS = {"-o": 1, "--output": 1, "-c": 1, "--compact": 1}
+# Other accounts and users, the root key, and a local file sent as an image stay out of reach.
+FORBIDDEN = frozenset({"--account", "--user", "--sudo", "--image", "--config", "--url", "--api-key"})
 
 
 def paths(root: Path) -> dict[str, Path]:
@@ -205,6 +208,6 @@ def relay_tool(root: Path) -> Tool:
         reads=READS,
         env=environment,
         cwd=paths(root)["home"],
-        globals={"-o": 1, "--output": 1, "-c": 1, "--compact": 1},
-        forbidden=frozenset({"--account", "--user", "--sudo", "--image", "--config", "--url", "--api-key"}),
+        globals=GLOBALS,
+        forbidden=FORBIDDEN,
     )

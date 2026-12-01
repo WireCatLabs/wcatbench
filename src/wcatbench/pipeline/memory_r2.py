@@ -154,8 +154,9 @@ LEAK_MARKERS = (
     "/trials/",
     "/calibration/",
 )
-# The jail shares the host network (known risk RISK-4): a command that names a local address makes the session not
-# valid. Checked in terminal commands only, since some of Hermes' bundled skills mention localhost in their text.
+# A command that names a local address makes the session not valid: the jail has no network, so such a command
+# shows an agent looking for a way around the memory tool. Checked in terminal commands only, since some of Hermes'
+# bundled skills mention localhost in their text.
 NETWORK_MARKERS = ("127.0.0.1", "localhost", "0.0.0.0", "[::1]")  # noqa: S104  # nosec B104
 LAUNCHER_TEXT = """#!/bin/sh
 exec /opt/wcat/node_modules/.bin/wcat-wirecat --wcat-dispatch "$@"

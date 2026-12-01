@@ -93,6 +93,10 @@ class Relay:
         if tool is None:
             return {"code": 127, "stdout": "", "stderr": f"{name}: command not found\n"}
         verb = verb_of(tool, argv)
+        help_at = next((n for n, word in enumerate(argv) if word.split("=", 1)[0] in HELP), None)
+        if verb == "help" and help_at is not None:
+            # Words after a help flag never reach the real CLI (review stage-3-joint SEC-1: `ov --version rm …`).
+            argv = argv[: help_at + 1]
         if verb.startswith("refused:"):
             why = verb.removeprefix("refused: ")
             return {"code": 2, "stdout": "", "stderr": f"{name} {why}: this benchmark allows only reading memory\n"}

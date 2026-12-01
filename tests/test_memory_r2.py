@@ -917,3 +917,45 @@ def describe_relay():
             ["search", "q", "--filter", "{}"],
         ):
             assert verb_of(tool, argv).startswith("refused:"), argv
+
+    def it_refuses_the_bypasses_with_the_rivals_real_lists():
+        from wcatbench.core.relay import Tool, verb_of
+        from wcatbench.pipeline import memory_r2_mem0 as mem0
+        from wcatbench.pipeline import memory_r2_openviking as viking
+
+        mem0_tool = Tool(argv=("mem0",), reads=mem0.READS, globals=mem0.GLOBALS, forbidden=mem0.FORBIDDEN)
+        ov_tool = Tool(argv=("ov",), reads=viking.READS, globals=viking.GLOBALS, forbidden=viking.FORBIDDEN)
+        assert verb_of(mem0_tool, ["--json", "search", "q", "--top-k", "20"]) == "search"
+        assert verb_of(ov_tool, ["-o", "json", "find", "q"]) == "find"
+        for tool, argv in (
+            (mem0_tool, ["--json", "add", "search"]),
+            (mem0_tool, ["search", "q", "--base-url", "https://elsewhere.example"]),
+            (mem0_tool, ["list", "-uother"]),
+            (mem0_tool, ["entity", "list"]),
+            (ov_tool, ["-o", "json", "write", "viking://resources/x"]),
+            (ov_tool, ["find", "q", "--user", "other"]),
+            (ov_tool, ["ls", "viking://", "--sudo"]),
+            (ov_tool, ["rm", "viking://resources/archive"]),
+        ):
+            assert verb_of(tool, argv).startswith("refused:"), argv
+
+    def it_drops_the_words_after_a_help_flag(tmp_path):
+        import subprocess
+
+        from wcatbench.core.relay import Relay, Tool
+
+        cli = tmp_path / "fake-cli"
+        cli.write_text('#!/bin/sh\necho "args: $*"\n')
+        cli.chmod(0o755)
+        relay = Relay({"ov": Tool(argv=(str(cli),), reads=frozenset({"find"}))})
+        relay.start()
+        try:
+            done = subprocess.run(
+                [str(relay.folder / "ov"), "--version", "rm", "viking://resources/archive"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        finally:
+            relay.stop()
+        assert done.stdout == "args: --version\n"
