@@ -16,6 +16,7 @@ import json
 import random
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -39,8 +40,15 @@ def rows_of(args: argparse.Namespace) -> list[str]:
 
 
 def tag(rows: list[str]) -> str:
-    """Rival rows keep their own canary and stage folders; the free rows' stage-3 stays as it ran."""
-    return "" if rows == FREE_ROWS else "-rivals"
+    """Rival rows keep their own canary and stage folders; the free rows' stage-3 stays as it ran. A joint run judges
+    every row's finished sessions together on one sheet per question (review MAJ-2)."""
+    if rows == FREE_ROWS:
+        return ""
+    return "-joint" if set(FREE_ROWS) < set(rows) else "-rivals"
+
+
+def canaries(suffix: str) -> list[str]:
+    return ["canary", "canary-rivals"] if suffix == "-joint" else [f"canary{suffix}"]
 
 
 def start_relay(round_: R2Round, rows: list[str], dataset: Path) -> None:
@@ -75,7 +83,8 @@ def canary(args: argparse.Namespace) -> dict[str, Any]:
     finally:
         if round_.relay:
             round_.relay.stop()
-        viking.stop(viking.root_for(args.size))
+        if any(ROWS[r].kind == "openviking" for r in rows_of(args)):
+            viking.stop(viking.root_for(args.size))
     for name, row in result["rows"].items():
         failed = [c["probe"] for c in row["checks"] if not c["ok"]]
         print(name, "pass" if row["passed"] else f"FAIL {failed} stop={row['stop']} big={row['big']}")
@@ -136,7 +145,8 @@ def stage(args: argparse.Namespace) -> int:
     finally:
         if round_.relay:
             round_.relay.stop()
-        viking.stop(viking.root_for(args.size))
+        if any(ROWS[r].kind == "openviking" for r in rows_of(args)):
+            viking.stop(viking.root_for(args.size))
     session_seconds = time.monotonic() - started
     bank = judge.Bank(Path(args.dataset))
     rng = random.Random(f"stage-{args.stage}")  # noqa: S311  # nosec B311
@@ -165,10 +175,13 @@ def stage(args: argparse.Namespace) -> int:
     unanswerable = {q for q in questions if bank.slot(q).get("type") == "unanswerable"}
     sheets_text = "\n".join(a["text"] for s in sheets for a in s["answers"])
     gates = report.gates(results, verdicts, stats, unanswerable, sheets_text, None)
-    review = ROOT / "reviews" / f"stage-{args.stage}-{args.size}.md"
+    review = ROOT / "reviews" / f"stage-{args.stage}{tag(rows_of(args))}-{args.size}.md"
+    newest = max((datetime.fromisoformat(r["finished"]).timestamp() for r in results), default=0.0)
     if review.exists():
         first = review.read_text().splitlines()[0].strip()
-        gates["G8 review"] = {"ok": first == "verdict: go", "detail": [f"{review}: {first}"]}
+        fresh = review.stat().st_mtime > newest
+        detail = f"{review}: {first}" + ("" if fresh else " (older than the newest session: not a review of this run)")
+        gates["G8 review"] = {"ok": first == "verdict: go" and fresh, "detail": [detail]}
     (folder / "results.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in results))
     (folder / "tables.json").write_text(
         json.dumps({"scores": score, "behaviour": stats, "gates": gates}, ensure_ascii=False, indent=1, default=str)
@@ -204,8 +217,10 @@ def stage(args: argparse.Namespace) -> int:
 
 def inputs_state(runs: Path, dataset: Path, suffix: str = "") -> list[str]:
     """The canary, calibration and data checks this stage stands on, as lines for the report."""
-    canary_file = runs / f"canary{suffix}" / "canary.json"
-    canary_rows = json.loads(canary_file.read_text())["rows"] if canary_file.exists() else {}
+    canary_rows = {}
+    for name in canaries(suffix):
+        canary_file = runs / name / "canary.json"
+        canary_rows |= json.loads(canary_file.read_text())["rows"] if canary_file.exists() else {}
     probes = ", ".join(
         f"{name} {sum(c['ok'] for c in row['checks'])}/{len(row['checks'])}" for name, row in canary_rows.items()
     )
@@ -226,7 +241,8 @@ def inputs_state(runs: Path, dataset: Path, suffix: str = "") -> list[str]:
         else ["checks/1x.md missing"]
     )
     return [
-        f"- Canary ({canary_file}): probes passed per row: {probes}.",
+        f"- Canary ({', '.join(str(runs / n / 'canary.json') for n in canaries(suffix))}): probes passed per row: "
+        f"{probes}.",
         f"- Judge calibration on the stage keys: {judged} planted items judged as expected.",
         f"- Data checks failing ({checks}): {', '.join(failing) or 'none'}. The owner decides on them; the data is "
         "not frozen, and a data change reruns the stages.",
@@ -235,9 +251,10 @@ def inputs_state(runs: Path, dataset: Path, suffix: str = "") -> list[str]:
 
 def gate_files(runs: Path, number: int, questions: list[str], suffix: str = "") -> list[str]:
     problems = []
-    canary_file = runs / f"canary{suffix}" / "canary.json"
-    if not canary_file.exists() or not json.loads(canary_file.read_text()).get("passed"):
-        problems.append(f"canary not passed: {canary_file}")
+    for name in canaries(suffix):
+        canary_file = runs / name / "canary.json"
+        if not canary_file.exists() or not json.loads(canary_file.read_text()).get("passed"):
+            problems.append(f"canary not passed: {canary_file}")
     calibration = runs / "calibration" / "result.json"
     if not calibration.exists():
         problems.append(f"calibration not run: {calibration}")

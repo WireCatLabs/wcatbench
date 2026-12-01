@@ -200,4 +200,11 @@ def relay_tool(root: Path) -> Tool:
         environment.pop(name)
     environment["COLUMNS"] = "160"
     environment["NO_COLOR"] = "1"
-    return Tool(argv=(str(OV),), reads=READS, env=environment, cwd=paths(root)["home"])
+    return Tool(
+        argv=(str(OV),),
+        reads=READS,
+        env=environment,
+        cwd=paths(root)["home"],
+        globals={"-o": 1, "--output": 1, "-c": 1, "--compact": 1},
+        forbidden=frozenset({"--account", "--user", "--sudo", "--image", "--config", "--url", "--api-key"}),
+    )

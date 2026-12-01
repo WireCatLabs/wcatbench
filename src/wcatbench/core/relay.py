@@ -38,26 +38,48 @@ sys.exit(done["code"])
 
 @dataclass(frozen=True)
 class Tool:
-    """The real CLI on the host, the subcommands it may run, and the environment that carries its secret."""
+    """The real CLI on the host, what it may run, and the environment that carries its secret.
+
+    `globals` are the flags allowed before the verb, each with the number of values it takes; `forbidden` are flags
+    refused anywhere because they change whose memory is read, which server is called or where the key goes."""
 
     argv: tuple[str, ...]
     reads: frozenset[str]
     env: dict[str, str] = field(default_factory=dict)
     secrets: tuple[str, ...] = ()
     cwd: Path | None = None
+    globals: dict[str, int] = field(default_factory=dict)
+    forbidden: frozenset[str] = frozenset()
+    # A CLI that writes its own config (mem0-cli saves the key it was given) gets a HOME removed with the relay.
+    temporary_home: bool = False
 
 
-def subcommand(argv: list[str], known: frozenset[str] = frozenset()) -> str:
-    """The first word that is not a flag or a flag's value (`-o json search` is `search`); `--help` and `--version`
-    alone count as `help`."""
-    for n, word in enumerate(argv):
-        if word.startswith("-"):
-            continue
-        after_flag = n > 0 and argv[n - 1].startswith("-") and "=" not in argv[n - 1]
-        if after_flag and word not in known:
-            continue
-        return word
-    return "help" if any(a in ("-h", "--help", "--version", "-V") for a in argv) else ""
+HELP = frozenset({"-h", "--help", "-V", "--version"})
+
+
+def verb_of(tool: Tool, argv: list[str]) -> str:
+    """The verb a command runs, or why it is refused (a string starting with "refused:").
+
+    Strict on purpose (stage-3 rivals review SEC-1): a looser parser read `--json add search` as `search`."""
+    n = 0
+    while n < len(argv) and argv[n].startswith("-"):
+        flag = argv[n].split("=", 1)[0]
+        if flag in HELP:
+            return "help"
+        if flag not in tool.globals:
+            return f"refused: option {flag} before the command"
+        n += 1 + (0 if "=" in argv[n] else tool.globals[flag])
+    if n >= len(argv):
+        return "help"
+    verb = argv[n]
+    if verb not in tool.reads:
+        return f"refused: {verb}"
+    for word in argv[n + 1 :]:
+        flag = word.split("=", 1)[0]
+        short = [f for f in tool.forbidden if len(f) == 2 and word.startswith(f) and not word.startswith("--")]
+        if flag in tool.forbidden or short:
+            return f"refused: option {flag}"
+    return verb
 
 
 @dataclass
@@ -70,9 +92,10 @@ class Relay:
         tool = self.tools.get(name)
         if tool is None:
             return {"code": 127, "stdout": "", "stderr": f"{name}: command not found\n"}
-        sub = subcommand(argv, tool.reads)
-        if sub not in tool.reads:
-            return {"code": 2, "stdout": "", "stderr": f"{name} {sub}: this benchmark allows only reading memory\n"}
+        verb = verb_of(tool, argv)
+        if verb.startswith("refused:"):
+            why = verb.removeprefix("refused: ")
+            return {"code": 2, "stdout": "", "stderr": f"{name} {why}: this benchmark allows only reading memory\n"}
         try:
             done = subprocess.run(  # noqa: S603  # nosec B603
                 [*tool.argv, *argv],
@@ -113,3 +136,6 @@ class Relay:
         self._server.shutdown()
         self._server.server_close()
         shutil.rmtree(self.folder, ignore_errors=True)
+        for tool in self.tools.values():
+            if tool.temporary_home and tool.cwd is not None:
+                shutil.rmtree(tool.cwd, ignore_errors=True)

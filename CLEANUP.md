@@ -34,3 +34,5 @@ Things to remove later, one per line: the path, why, the date. Removals happen i
 - /home/leemour/.cache/wcat-bench2/stores/1x/aside-2026-12-01-openviking-8b-pilot: OpenViking pilot with qwen3-embedding:8b, stopped (270-300 s per embedding call on CPU). 2026-12-01
 - /home/leemour/.cache/wcat-bench2/stores/1x/aside-2026-12-01-openviking-0.6b-pilot: OpenViking 20-file pilot (0.6B embeddings, 151 s). 2026-12-01
 - /var/tmp/wcat-r2-rivals/stores/1x/aside-2026-12-01-openviking-32-vlm: OpenViking build stopped, 257+ summaries failed at 32 concurrent Codex VLM calls. 2026-12-01
+- /home/leemour/.cache/wcat-bench2/runs/1x/aside-2026-12-01-canary-rivals-loose-relay: mem0-b canary before the relay fix (review SEC-1). 2026-12-01
+- /var/tmp/wcat-r2-rivals/stores/1x/aside-2026-12-01-openviking-server-stopped: OpenViking build whose server a mem0-only canary stopped (fixed in stage.py). 2026-12-01

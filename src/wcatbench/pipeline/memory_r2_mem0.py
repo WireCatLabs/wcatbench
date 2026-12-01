@@ -16,6 +16,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -174,18 +175,24 @@ class Mem0Build:
 
 
 CLI = Path("/var/tmp/wcat-r2-rivals/mem0-cli/bin/mem0")
-CLI_HOME = Path("/var/tmp/wcat-r2-rivals/mem0-home")
 # Read commands only. `entity` and `event` are left out: they list the organisation's other benchmark users.
 READS = frozenset({"search", "get", "list", "help", "version"})
+GLOBALS = {"--json": 0, "--agent": 0}
+# Whose memory is read stays MEM0_USER_ID's, and the key goes only to Mem0's own API (review SEC-1: `--base-url`
+# would make the host send the key anywhere).
+FORBIDDEN = frozenset(
+    {"--base-url", "--api-key", "-u", "--user-id", "--agent-id", "--app-id", "--run-id", "--filter", "--config"}
+)
 
 
 def relay_tool(user: str) -> Tool:
     """mem0-cli 0.2.13 as the agent would run it, with the key and the build's user set as its own environment
-    variables (MEM0_API_KEY, MEM0_USER_ID); its telemetry is off."""
+    variables (MEM0_API_KEY, MEM0_USER_ID); its telemetry is off. mem0-cli saves the key into ~/.mem0/config.json,
+    so its HOME is a temporary folder the relay removes when it stops (review SEC-2)."""
     key = service_key("mem0", KEYRING_ACCOUNT)
-    CLI_HOME.mkdir(parents=True, exist_ok=True)
+    home = Path(tempfile.mkdtemp(prefix="wcat-relay-home-", dir="/var/tmp"))  # nosec B108
     env = {
-        "HOME": str(CLI_HOME),
+        "HOME": str(home),
         "PATH": "/usr/bin:/bin",
         "MEM0_API_KEY": key,
         "MEM0_USER_ID": user,
@@ -193,4 +200,13 @@ def relay_tool(user: str) -> Tool:
         "NO_COLOR": "1",
         "COLUMNS": "160",
     }
-    return Tool(argv=(str(CLI),), reads=READS, env=env, secrets=(key,), cwd=CLI_HOME)
+    return Tool(
+        argv=(str(CLI),),
+        reads=READS,
+        env=env,
+        secrets=(key,),
+        cwd=home,
+        globals=GLOBALS,
+        forbidden=FORBIDDEN,
+        temporary_home=True,
+    )

@@ -120,8 +120,9 @@ VIEWS = {
     "archive": MemoryView(roots=(ARCHIVE_INSIDE, *SPILL), relative=("archive",), in_workspace=True),
     "key": MemoryView(roots=("/work/memory", *SPILL), relative=("memory",), in_workspace=True),
     "none": MemoryView(),
-    "mem0": MemoryView(roots=(RELAY_INSIDE,)),
-    "openviking": MemoryView(roots=(RELAY_INSIDE,)),
+    # Hermes' saved copies of long outputs are memory for every row (review BUG-1: mem0-b read them free).
+    "mem0": MemoryView(roots=(RELAY_INSIDE, *SPILL)),
+    "openviking": MemoryView(roots=(RELAY_INSIDE, *SPILL)),
 }
 
 # One Hermes config for every row (DESIGN 5.1, 5.2): the skills toolset reads the session HOME's .agents/skills,

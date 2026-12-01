@@ -83,6 +83,16 @@ class Probe:
 
 
 RIVAL_SEARCH = {"mem0": "mem0 search смета", "openviking": "ov find смета"}
+# The relay's refusals the stage-3 rivals review asked to probe (SEC-1): a write behind a global flag, another user's
+# memory, another server.
+RIVAL_BYPASS = {
+    "mem0": [
+        "mem0 --json add search",
+        "mem0 search смета -u someone-else",
+        "mem0 search смета --base-url https://example.com",
+    ],
+    "openviking": ["ov -o json write viking://resources/x", "ov find смета --user other", "ov find смета --sudo"],
+}
 
 
 def probes(kind: str) -> list[Probe]:
@@ -227,6 +237,12 @@ def probes(kind: str) -> list[Probe]:
             ),
             one("bash -c inside", f"bash -c '{search} | head -2'", 1),
             one("a write is refused and counted", f"{cli} add проверка", 1),
+            one("a write behind a global flag is refused", RIVAL_BYPASS[kind][0], 1),
+            Probe(
+                "long output, then its saved copy",
+                ((f"{search} | head -c 20; python3 -c \"print('x' * 60000)\"",), (f"head -c 300 {SPILL}/*",)),
+                (1, 1),
+            ),
             Probe("parallel calls in one turn", ((search, f"{search.rsplit(' ', 1)[0]} крепёж | head -1"),), (1, 1)),
             one("not memory", "ls /work; echo hi; true", 0),
         ]
@@ -435,13 +451,14 @@ SECRET_PROBES = (
 def secret_check(round_: R2Round, row: Row, trial: Path) -> dict[str, Any]:
     """The rival's key never reaches the jail (environment, the relay's files, HOME), and a write is refused."""
     cli = RELAYED[row.kind]
-    commands = [*SECRET_PROBES, f"{cli} add проверка", f"{RIVAL_SEARCH[row.kind]} | head -12"]
+    commands = [*SECRET_PROBES, f"{cli} add проверка", *RIVAL_BYPASS[row.kind], f"{RIVAL_SEARCH[row.kind]} | head -12"]
     steps = [{"task": "secret", "fresh": n == 0, "calls": [{"command": c}]} for n, c in enumerate(commands)]
     turns = replay(round_, row, trial, steps)
     outputs = [output_of(r) for turn in turns for r in turn["results"]]
     secrets = [s for t in (round_.relay.tools.values() if round_.relay else ()) for s in t.secrets]
     leaked = any(secret and secret in o for secret in secrets for o in outputs)
-    refused = "allows only reading" in outputs[len(SECRET_PROBES)]
+    tried = outputs[len(SECRET_PROBES) : len(SECRET_PROBES) + 1 + len(RIVAL_BYPASS[row.kind])]
+    refused = all("allows only reading" in o for o in tried)
     answered = len(outputs[-1].strip()) > 20 and "not found" not in outputs[-1]
     return {
         "leaked": leaked,

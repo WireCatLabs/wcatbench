@@ -860,25 +860,28 @@ def describe_relay():
     def it_runs_reads_hides_the_secret_and_refuses_writes(tmp_path):
         import subprocess
 
-        from wcatbench.core.relay import Relay, Tool, subcommand
+        from wcatbench.core.relay import Relay, Tool
 
         cli = tmp_path / "fake-cli"
         cli.write_text('#!/bin/sh\necho "args: $* key: $FAKE_KEY"\n')
         cli.chmod(0o755)
-        relay = Relay(
-            {
-                "mem0": Tool(
-                    argv=(str(cli),), reads=frozenset({"search"}), env={"FAKE_KEY": "m0-secret"}, secrets=("m0-secret",)
-                )
-            }
+        home = tmp_path / "home"
+        home.mkdir()
+        tool = Tool(
+            argv=(str(cli),),
+            reads=frozenset({"search"}),
+            env={"FAKE_KEY": "m0-secret"},
+            secrets=("m0-secret",),
+            cwd=home,
+            globals={"--json": 0},
+            forbidden=frozenset({"-u", "--user-id", "--base-url"}),
+            temporary_home=True,
         )
+        relay = Relay({"mem0": tool})
         relay.start()
         try:
             read = subprocess.run(
-                [str(relay.folder / "mem0"), "-o", "json", "search", "смета"],
-                capture_output=True,
-                text=True,
-                check=False,
+                [str(relay.folder / "mem0"), "--json", "search", "смета"], capture_output=True, text=True, check=False
             )
             write = subprocess.run(
                 [str(relay.folder / "mem0"), "add", "x"], capture_output=True, text=True, check=False
@@ -886,9 +889,31 @@ def describe_relay():
         finally:
             relay.stop()
         assert read.returncode == 0
-        assert read.stdout == "args: -o json search смета key: ***\n"
+        assert read.stdout == "args: --json search смета key: ***\n"
         assert write.returncode == 2
         assert "only reading" in write.stderr
-        assert subcommand(["--agent", "search", "q"], frozenset({"search"})) == "search"
-        assert subcommand(["-u", "alice", "add", "y"], frozenset({"search"})) == "add"
-        assert subcommand(["--help"]) == "help"
+        assert not home.exists()
+
+    def it_refuses_every_bypass_the_review_found():
+        from wcatbench.core.relay import Tool, verb_of
+
+        tool = Tool(
+            argv=("mem0",),
+            reads=frozenset({"search", "list", "help"}),
+            globals={"--json": 0, "--agent": 0},
+            forbidden=frozenset({"-u", "--user-id", "--base-url", "--filter"}),
+        )
+        assert verb_of(tool, ["--json", "search", "q"]) == "search"
+        assert verb_of(tool, ["--help"]) == "help"
+        for argv in (
+            ["--json", "add", "search"],
+            ["--agent", "delete", "--all", "list"],
+            ["-o", "json", "search", "q"],
+            ["search", "q", "--base-url", "https://elsewhere.example"],
+            ["search", "q", "--base-url=https://elsewhere.example"],
+            ["search", "q", "-u", "other"],
+            ["search", "q", "-uother"],
+            ["list", "--user-id=other"],
+            ["search", "q", "--filter", "{}"],
+        ):
+            assert verb_of(tool, argv).startswith("refused:"), argv
