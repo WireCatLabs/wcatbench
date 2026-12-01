@@ -174,7 +174,7 @@ class Mem0Build:
         return result
 
 
-CLI = Path("/var/tmp/wcat-r2-rivals/mem0-cli/bin/mem0")
+CLI = Path("/var/tmp/wcat-r2-rivals/mem0-cli/bin/mem0")  # nosec B108
 # Read commands only. `entity` and `event` are left out: they list the organisation's other benchmark users.
 READS = frozenset({"search", "get", "list", "help", "version"})
 GLOBALS = {"--json": 0, "--agent": 0}
