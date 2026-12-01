@@ -73,7 +73,9 @@ def config(root: Path) -> dict[str, Any]:
         "embedding": {
             "dense": {"provider": "ollama", "api_base": f"{OLLAMA}/v1", "input": "text", **EMBEDDING},
         },
-        "vlm": VLM,
+        # Its default of 32 VLM calls at once made Codex refuse hundreds of summaries (ModelError after 3 tries);
+        # 5 is the round's own width on the subscription (owner, 2026-12-01).
+        "vlm": VLM | {"max_concurrent": 5},
     }
 
 
