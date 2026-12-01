@@ -38,3 +38,7 @@ Things to remove later, one per line: the path, why, the date. Removals happen i
 - /var/tmp/wcat-r2-rivals/stores/1x/aside-2026-12-01-openviking-server-stopped: OpenViking build whose server a mem0-only canary stopped (fixed in stage.py). 2026-12-01
 - /home/leemour/.cache/wcat-bench2/runs/1x/aside-2026-12-01-canary-rivals-mem0-only: mem0-b canary with the strict relay, superseded by the joint rivals canary. 2026-12-01
 - /home/leemour/.cache/wcat-bench2/runs/1x/aside-2026-12-01-stage-3-joint-without-openviking: joint judging before openviking-b ran; superseded. 2026-12-01
+- /home/leemour/.cache/wcat-bench2/runs/1x/aside-2026-12-01-canary-rivals-before-help-fix: rivals canary before the help-flag fix; superseded. 2026-12-01
+- The two OpenViking aside stores above each hold `conf/codex_auth.json` (a copy of the Codex sign-in, mode 600): remove them with their folders (review stage-3-joint-1x). 2026-12-01
+- When round 2 ends: /var/tmp/wcat-r2-rivals/stores/1x/openviking (the live OpenViking store, 58 MB, holds `conf/codex_auth.json`), /var/tmp/wcat-r2-rivals/openviking-0.5.6, /var/tmp/wcat-r2-rivals/mem0-cli and /var/tmp/wcat-r2-rivals/ollama-models (the rivals' installs and the 0.6B and 8B embedding models). 2026-12-01
+- When round 2 ends: Mem0 hosted user r2-1x-d49a1cda-raw (1,498 memories, the mem0-b store), in the Mem0 dashboard. 2026-12-01
