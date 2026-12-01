@@ -592,10 +592,20 @@ def quota_refused(trial: Path) -> bool:
 
 
 def prompts_digest(prompts: list[str]) -> str:
-    """The system prompts without the skill index (the one allowed difference) and digits (date and time). Hermes
-    lists them by hash, which the skill index changes, so they are sorted first."""
+    """The system prompts without the skill index (the one allowed difference) and the session date, digits and
+    the day and month names of Hermes' "Conversation started" line (the stage report names each row's run dates).
+    Hermes lists them by hash, which the skill index changes, so they are sorted first."""
     parts = sorted(
-        re.sub(r"\d", "0", re.sub(r"<available_skills>.*?</available_skills>", "<skills>", text, flags=re.S))
+        re.sub(
+            r"\d",
+            "0",
+            re.sub(
+                r"^Conversation started: [^(\n]*",
+                "Conversation started: <date> ",
+                re.sub(r"<available_skills>.*?</available_skills>", "<skills>", text, flags=re.S),
+                flags=re.M,
+            ),
+        )
         for text in prompts
     )
     return hashlib.sha256("\n=====\n".join(parts).encode()).hexdigest()
@@ -605,7 +615,7 @@ URL = re.compile(r"https?://([^/\s'\"<>)]+)")
 
 
 def web_use(per_call: list[dict[str, Any]]) -> list[str]:
-    """Hosts a session named in its terminal commands. The jail shares the network on purpose (RISK-4); reported."""
+    """Hosts a session named in its terminal commands; the egress proxy refuses all but the row's own (egress.jsonl)."""
     return sorted({host for call in per_call if call["tool"] == "terminal" for host in URL.findall(call["command"])})
 
 

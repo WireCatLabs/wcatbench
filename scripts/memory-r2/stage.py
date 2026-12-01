@@ -140,7 +140,13 @@ def stage(args: argparse.Namespace) -> int:
         "gate-key gets an empty memory/context.md on an unanswerable question: its «нет данных» there shows only that "
         "it invents nothing.",
         "",
-        "Web use (reported, RISK-4): "
+        "Run dates (UTC) per row: "
+        + "; ".join(
+            f"{row}: {', '.join(sorted({r['finished'][:10] for r in results if r['row'] == row}))}"
+            for row in dict.fromkeys(r["row"] for r in results)
+        ),
+        "",
+        "Web named in commands (the proxy refuses every host but the model's and the row's own): "
         + ("; ".join(f"{r['row']}/{r['question']}: {', '.join(r['web'])}" for r in results if r.get("web")) or "none"),
     ]
     (folder / "REPORT.md").write_text(report.render(args.stage, args.size, questions, score, stats, gates, notes))
