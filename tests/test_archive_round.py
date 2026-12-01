@@ -519,3 +519,19 @@ def describe_sizes() -> None:
         ]
         order = [e["id"] for chunk in ledger.clusters(events, plan) for e in chunk]
         assert order[-2:] == ["e10000", "e10001"]
+
+    def it_ends_the_value_draw_when_the_value_space_runs_out(tmp_path: Path) -> None:
+        raw = tmp_path / "ledger-raw"
+        raw.mkdir()
+        events = [
+            {"id": f"e{n:04d}", "rel": "single", "project": f"p{n % 3}", "date": "2025-05-01", "number": "PCT"}
+            for n in range(1, 121)
+        ]
+        written = [{"id": e["id"], "subject": "доля", "text": "скидка {PCT}", "value": "{PCT}"} for e in events]
+        (raw / "fill-01.json").write_text(json.dumps({"events": written}, ensure_ascii=False))
+        out, problems = ledger.values(tmp_path, events, 1)
+        assert problems == []
+        assert len(out) == 120
+        for project in ("p0", "p1", "p2"):
+            shown = [e["shown"] for e in out if e["project"] == project]
+            assert len(set(shown)) == len(shown)

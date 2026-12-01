@@ -533,6 +533,8 @@ MONTHS = [
     "ноября",
     "декабря",
 ]
+# Draws of a value before ledger-wide uniqueness gives way to uniqueness within the entity.
+UNIQUE_TRIES = 200
 PLACEHOLDER = re.compile(r"\{(SUM|DATE|TIME|COUNT|PCT)\}")
 
 
@@ -575,6 +577,7 @@ def values(size_dir: Path, events: list[dict[str, Any]], seed: int) -> tuple[lis
             written[item["id"]] = item
     problems = []
     taken: set[str] = set()
+    taken_in: set[tuple[str, str]] = set()
     by_id = {e["id"]: e for e in events}
     out = []
     for event in events:
@@ -595,13 +598,27 @@ def values(size_dir: Path, events: list[dict[str, Any]], seed: int) -> tuple[lis
             # The date a change or cancellation is about lies after the change itself (review BUG-3).
             later = by_id.get(event.get("pair") or "") if event["rel"] in ("update", "cancel") else None
             anchor = event | {"date": later["date"]} if later and event.get("side") == "a" else event
+            scope = event.get("entity") or entity_of(event) or ""
+            tries = 0
             while True:
+                tries += 1
                 shown, forms = draw_value(kinds[0], anchor, rng)
-                clash = shown in taken or (pair and pair.get("shown") == shown)
-                if not clash or (kinds[0] in ("TIME", "DATE") and not (pair and pair.get("shown") == shown)):
+                same_pair = bool(pair and pair.get("shown") == shown)
+                # Unique in the whole ledger while the value space allows; past that (PCT has 43 values, and 10x has
+                # about 250 PCT events: the old loop never ended), unique within the event's entity, which is what
+                # the uniqueness check reads; past that, only different from its pair.
+                clash = (
+                    shown in taken
+                    if tries <= UNIQUE_TRIES
+                    else (scope, shown) in taken_in
+                    if tries <= 10 * UNIQUE_TRIES
+                    else False
+                )
+                if not (clash or same_pair) or (kinds[0] in ("TIME", "DATE") and not same_pair):
                     break
             if kinds[0] in ("SUM", "COUNT", "PCT"):
                 taken.add(shown)
+                taken_in.add((scope, shown))
             event["shown"] = shown
             text = PLACEHOLDER.sub(shown, text, count=1)
             value = shown
