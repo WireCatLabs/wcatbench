@@ -68,7 +68,9 @@ def agent() -> HermesAgent:
 
 
 def build(args: argparse.Namespace) -> R2Round:
-    round_ = R2Round(dataset=Path(args.dataset), size=args.size, agent=agent())
+    # A repeat runs fresh sessions in a folder of its own, so the first run's trials stay as they were.
+    run = ROOT / "runs" / args.size / f"repeat-{args.repeat}" if getattr(args, "repeat", 0) else None
+    round_ = R2Round(dataset=Path(args.dataset), size=args.size, agent=agent(), run=run)
     built = round_.build()
     print(json.dumps({"wcat": built}, ensure_ascii=False)[:600])
     return round_
@@ -121,9 +123,10 @@ def calibrate(args: argparse.Namespace) -> dict[str, Any]:
 def stage(args: argparse.Namespace) -> int:
     questions = args.questions.split(",")
     runs = ROOT / "runs" / args.size
-    folder = runs / f"stage-{args.stage}{tag(rows_of(args))}"
+    suffix = "" if args.repeat else tag(rows_of(args))
+    folder = runs / f"stage-{args.stage}{f'-repeat-{args.repeat}' if args.repeat else suffix}"
     folder.mkdir(parents=True, exist_ok=True)
-    checks = gate_files(runs, args.stage, questions, tag(rows_of(args)))
+    checks = gate_files(runs, args.stage, questions, suffix)
     if checks:
         (folder / "BLOCKED.md").write_text(
             "# Stage blocked before any session\n\n" + "\n".join(f"- {c}" for c in checks)
@@ -175,7 +178,7 @@ def stage(args: argparse.Namespace) -> int:
     unanswerable = {q for q in questions if bank.slot(q).get("type") == "unanswerable"}
     sheets_text = "\n".join(a["text"] for s in sheets for a in s["answers"])
     gates = report.gates(results, verdicts, stats, unanswerable, sheets_text, None)
-    review = ROOT / "reviews" / f"stage-{args.stage}{tag(rows_of(args))}-{args.size}.md"
+    review = ROOT / "reviews" / f"{folder.name}-{args.size}.md"
     newest = max((datetime.fromisoformat(r["finished"]).timestamp() for r in results), default=0.0)
     if review.exists():
         first = review.read_text().splitlines()[0].strip()
@@ -190,7 +193,7 @@ def stage(args: argparse.Namespace) -> int:
         f"Agent: Hermes, {MODEL}, provider {results[0]['provider'] if results else '?'}. One session per row and "
         "question. Pilot numbers decide nothing (DESIGN 2).",
         "",
-        *inputs_state(runs, Path(args.dataset), tag(rows_of(args))),
+        *inputs_state(runs, Path(args.dataset), suffix),
         "",
         "Finished sessions are recounted under the current counting rule whenever a report is written "
         "(memory_r2.recount), so a stage's numbers can differ from a report written under an older rule.",
@@ -281,6 +284,7 @@ def main() -> int:
     parser.add_argument("--size", required=True)
     parser.add_argument("--stage", type=int, default=1)
     parser.add_argument("--questions", default="")
+    parser.add_argument("--repeat", type=int, default=0, help="stage: fresh sessions in runs/<size>/repeat-<n>")
     args = parser.parse_args()
     if args.step == "build":
         build(args)
