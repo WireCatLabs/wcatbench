@@ -99,7 +99,8 @@ class Mem0Build:
         path = self.folder / "status.csv"
         if not path.exists():
             return {}
-        return {row["id"]: row["status"] for row in csv.DictReader(path.open())}
+        with path.open() as handle:
+            return {row["id"]: row["status"] for row in csv.DictReader(handle)}
 
     def add(self, store: Mem0Store, unit: dict[str, Any]) -> str:
         body = {
