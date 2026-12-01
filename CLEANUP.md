@@ -36,3 +36,5 @@ Things to remove later, one per line: the path, why, the date. Removals happen i
 - /var/tmp/wcat-r2-rivals/stores/1x/aside-2026-12-01-openviking-32-vlm: OpenViking build stopped, 257+ summaries failed at 32 concurrent Codex VLM calls. 2026-12-01
 - /home/leemour/.cache/wcat-bench2/runs/1x/aside-2026-12-01-canary-rivals-loose-relay: mem0-b canary before the relay fix (review SEC-1). 2026-12-01
 - /var/tmp/wcat-r2-rivals/stores/1x/aside-2026-12-01-openviking-server-stopped: OpenViking build whose server a mem0-only canary stopped (fixed in stage.py). 2026-12-01
+- /home/leemour/.cache/wcat-bench2/runs/1x/aside-2026-12-01-canary-rivals-mem0-only: mem0-b canary with the strict relay, superseded by the joint rivals canary. 2026-12-01
+- /home/leemour/.cache/wcat-bench2/runs/1x/aside-2026-12-01-stage-3-joint-without-openviking: joint judging before openviking-b ran; superseded. 2026-12-01
