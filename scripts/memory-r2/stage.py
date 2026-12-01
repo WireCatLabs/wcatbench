@@ -49,7 +49,7 @@ def start_relay(round_: R2Round, rows: list[str], dataset: Path) -> None:
     if "mem0" in kinds:
         tools["mem0"] = mem0_.relay_tool(mem0_.user_for(dataset) + "-raw")
     if "openviking" in kinds:
-        tools["ov"] = viking.relay_tool(STORES / round_.size / "openviking")
+        tools["ov"] = viking.relay_tool(viking.root_for(round_.size))
     if tools:
         round_.relay = Relay(tools)
         round_.relay.start()
@@ -75,7 +75,7 @@ def canary(args: argparse.Namespace) -> dict[str, Any]:
     finally:
         if round_.relay:
             round_.relay.stop()
-        viking.stop(STORES / args.size / "openviking")
+        viking.stop(viking.root_for(args.size))
     for name, row in result["rows"].items():
         failed = [c["probe"] for c in row["checks"] if not c["ok"]]
         print(name, "pass" if row["passed"] else f"FAIL {failed} stop={row['stop']} big={row['big']}")
@@ -136,7 +136,7 @@ def stage(args: argparse.Namespace) -> int:
     finally:
         if round_.relay:
             round_.relay.stop()
-        viking.stop(STORES / args.size / "openviking")
+        viking.stop(viking.root_for(args.size))
     session_seconds = time.monotonic() - started
     bank = judge.Bank(Path(args.dataset))
     rng = random.Random(f"stage-{args.stage}")  # noqa: S311  # nosec B311
@@ -274,7 +274,7 @@ def main() -> int:
         print(json.dumps(built.build(pilot_only=args.pilot), ensure_ascii=False))
         return 0
     if args.step == "openviking-build":
-        print(json.dumps(viking.build(Path(args.dataset), STORES / args.size / "openviking", args.limit)))
+        print(json.dumps(viking.build(Path(args.dataset), viking.root_for(args.size), args.limit)))
         return 0
     if args.step == "canary":
         return 0 if canary(args)["passed"] else 1

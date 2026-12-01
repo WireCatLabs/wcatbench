@@ -39,6 +39,14 @@ OLLAMA = "http://127.0.0.1:11535"
 EMBEDDING = {"model": "qwen3-embedding:0.6b", "dimension": 1024}
 VLM = {"provider": "openai-codex", "model": "gpt-5.6-terra", "api_base": "https://chatgpt.com/backend-api/codex"}
 TARGET = "viking://resources/archive"
+# /home is nearly full on this machine (under 4 GB free at times on 2026-12-01); the store lives on /var/tmp.
+STORE_ROOT = Path(os.environ.get("WCATBENCH_OPENVIKING_STORES", "/var/tmp/wcat-r2-rivals/stores"))
+
+
+def root_for(size: str) -> Path:
+    return STORE_ROOT / size / "openviking"
+
+
 READS = frozenset(
     {"find", "search", "grep", "glob", "abstract", "overview", "read", "ls", "list", "tree", "stat", "attrs"}
     | {"health", "status", "version", "help"}
