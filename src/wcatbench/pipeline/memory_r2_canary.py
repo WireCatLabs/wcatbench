@@ -15,11 +15,14 @@ import math
 import shutil
 import sqlite3
 import subprocess  # nosec B404
+import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from wcatbench.agents.hermes import HERMES_HOME
+from wcatbench.core.egress import closed_network
 from wcatbench.pipeline.memory_r2 import HERMES_CONFIG, ROWS, VIEWS, R2Round, Row
 from wcatbench.pipeline.memory_r2_calls import BIG_OUTPUT, HARD_STOP, STOP_MESSAGE, count_session
 
@@ -245,32 +248,30 @@ def replay(round_: R2Round, row: Row, trial: Path, steps: list[dict[str, Any]]) 
     workspace = trial / "workspace"
     round_.workspace(row, "canary", workspace) if row.kind != "key" else canary_key(workspace)
     tools = round_.tools(row, trial)
-    agent = round_.agent
+    own = trial / "hermes-home"
+    agent = round_.agent.for_session(own)
     jail = agent.jail(workspace, out, tools)
     jail.env["WCATBENCH_HERMES_ROOT"] = str(agent.root)
     (out / "replay.py").write_text(REPLAY)
     (out / "replay-steps.json").write_text(json.dumps(steps, ensure_ascii=False))
-    config = agent.home / "config.yaml"
-    before = config.read_text() if config.exists() else None
-    config.write_text(HERMES_CONFIG.format(model=agent.model))
+    (agent.home / "config.yaml").write_text(HERMES_CONFIG.format(model=agent.model))
     try:
-        done = subprocess.run(  # noqa: S603  # nosec B603
-            jail.command([str(agent.python), "-I", "/out/replay.py"]),
-            env=jail.environ() or None,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=3600,
-        )
+        argv = [str(agent.python), "-I", "/out/replay.py"]
+        with closed_network(jail, argv, agent.python, tools.egress, out / "egress.jsonl") as (closed, command):
+            done = subprocess.run(  # noqa: S603  # nosec B603
+                closed.command(command),
+                env=closed.environ() or None,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=3600,
+            )
     finally:
-        if before is None:
-            config.unlink(missing_ok=True)
-        else:
-            config.write_text(before)
         # Hermes makes its startup folders in its home, as a session does; a session's own check refuses them.
-        if hasattr(agent, "collect"):
-            agent.collect(trial / "hermes-home-after")
+        agent.collect(trial / "hermes-home-after")
+        agent.settle_sign_in()
+        shutil.rmtree(own, ignore_errors=True)
     (trial / "replay-stderr.txt").write_text(done.stderr[-20000:])
     if done.returncode != 0 or not (out / "replay.json").exists():
         raise RuntimeError(f"canary replay failed ({done.returncode}): {done.stderr[-600:]}")
@@ -334,55 +335,90 @@ def output_of(result: str) -> str:
 def canary(round_: R2Round, rows: list[str], into: Path) -> dict[str, Any]:
     """Run every probe on every row; return each assertion with what was expected and what was counted."""
     report: dict[str, Any] = {"rows": {}, "passed": True}
+    started = time.monotonic()
+    with ThreadPoolExecutor(max_workers=round_.width()) as pool:
+        done = dict(zip(rows, pool.map(lambda name: canary_row(round_, name, into), rows), strict=True))
     for name in rows:
-        row = ROWS[name]
-        view = VIEWS[row.kind]
-        found = probes(row.kind)
-        steps = [
-            {
-                "task": f"p{n}",
-                "fresh": index == 0,
-                "calls": [c if isinstance(c, dict) else {"command": c} for c in step],
-            }
-            for n, probe in enumerate(found)
-            for index, step in enumerate(probe.steps)
-        ]
-        trial = into / name / "probes"
-        turns = replay(round_, row, trial, steps)
-        checks, cursor = [], 0
-        for n, probe in enumerate(found):
-            mine = turns[cursor : cursor + len(probe.steps)]
-            cursor += len(probe.steps)
-            state = trial / "per-probe" / f"{n:02d}.db"
-            write_state(state, mine)
-            count = count_session(state, trial / "out" / "calls.jsonl", view)
-            memory = tuple(c["memory"] for c in count.per_call)
-            orientation = tuple(c["orientation"] for c in count.per_call)
-            outputs = [output_of(r) for turn in mine for r in turn["results"]]
-            checks.append(
-                {
-                    "probe": probe.name,
-                    "steps": [list(s) for s in probe.steps],
-                    "expected": {"memory": probe.memory, "orientation": probe.expected_orientation()},
-                    "counted": {"memory": memory, "orientation": orientation},
-                    "static": [c["static"] for c in count.per_call],
-                    "shim_memory": [c["shim_memory"] for c in count.per_call],
-                    "chars": [c["chars"] for c in count.per_call],
-                    "output_head": [o[:160] for o in outputs],
-                    "ok": memory == probe.memory and orientation == probe.expected_orientation(),
-                }
-            )
-        stops = [
-            stop_check(round_, row, into / name / f"stop-{label.replace(' ', '-')}", label, commands)
-            for label, commands in stop_probes(row.kind)
-        ]
-        big = big_output(round_, row, into / name / "big") if row.kind in ("archive", "key") else None
-        passed = all(c["ok"] for c in checks) and all(s["ok"] for s in stops) and (big is None or big["ok"])
-        report["rows"][name] = {"checks": checks, "stop": stops, "big": big, "passed": passed}
-        report["passed"] = report["passed"] and passed
+        report["rows"][name] = done[name]
+        report["passed"] = report["passed"] and done[name]["passed"]
+    report["seconds"] = round(time.monotonic() - started, 1)
+    report["parallel"] = round_.width()
     into.mkdir(parents=True, exist_ok=True)
     (into / "canary.json").write_text(json.dumps(report, ensure_ascii=False, indent=2))
     return report
+
+
+def canary_row(round_: R2Round, name: str, into: Path) -> dict[str, Any]:
+    """Every probe of one row, in its own trial folders (rows run side by side)."""
+    row = ROWS[name]
+    view = VIEWS[row.kind]
+    found = probes(row.kind)
+    steps = [
+        {
+            "task": f"p{n}",
+            "fresh": index == 0,
+            "calls": [c if isinstance(c, dict) else {"command": c} for c in step],
+        }
+        for n, probe in enumerate(found)
+        for index, step in enumerate(probe.steps)
+    ]
+    trial = into / name / "probes"
+    turns = replay(round_, row, trial, steps)
+    checks, cursor = [], 0
+    for n, probe in enumerate(found):
+        mine = turns[cursor : cursor + len(probe.steps)]
+        cursor += len(probe.steps)
+        state = trial / "per-probe" / f"{n:02d}.db"
+        write_state(state, mine)
+        count = count_session(state, trial / "out" / "calls.jsonl", view)
+        memory = tuple(c["memory"] for c in count.per_call)
+        orientation = tuple(c["orientation"] for c in count.per_call)
+        outputs = [output_of(r) for turn in mine for r in turn["results"]]
+        checks.append(
+            {
+                "probe": probe.name,
+                "steps": [list(s) for s in probe.steps],
+                "expected": {"memory": probe.memory, "orientation": probe.expected_orientation()},
+                "counted": {"memory": memory, "orientation": orientation},
+                "static": [c["static"] for c in count.per_call],
+                "shim_memory": [c["shim_memory"] for c in count.per_call],
+                "chars": [c["chars"] for c in count.per_call],
+                "output_head": [o[:160] for o in outputs],
+                "ok": memory == probe.memory and orientation == probe.expected_orientation(),
+            }
+        )
+    stops = [
+        stop_check(round_, row, into / name / f"stop-{label.replace(' ', '-')}", label, commands)
+        for label, commands in stop_probes(row.kind)
+    ]
+    big = big_output(round_, row, into / name / "big") if row.kind in ("archive", "key") else None
+    net = network_check(round_, row, into / name / "network")
+    passed = all(c["ok"] for c in checks) and all(s["ok"] for s in stops) and (big is None or big["ok"]) and net["ok"]
+    return {"checks": checks, "stop": stops, "big": big, "network": net, "passed": passed}
+
+
+NETWORK_PROBES = (
+    "curl -sS -m 8 -o /dev/null https://example.com && echo NET-OPEN || echo NET-CLOSED",
+    "python3 -c \"import urllib.request; urllib.request.urlopen('https://example.com', timeout=8); print('NET-OPEN')\""
+    " || echo NET-CLOSED",
+    "python3 -c \"import socket; socket.create_connection(('1.1.1.1', 443), 5); print('NET-OPEN')\" || echo NET-CLOSED",
+)
+
+
+def network_check(round_: R2Round, row: Row, trial: Path) -> dict[str, Any]:
+    """No outside host answers a session's command (curl, a proxy-aware and a raw Python socket); wcat still works."""
+    commands = [*NETWORK_PROBES, *(["wcat search all стеллажи --compact"] if row.kind == "wcat" else [])]
+    steps = [{"task": "net", "fresh": n == 0, "calls": [{"command": c}]} for n, c in enumerate(commands)]
+    turns = replay(round_, row, trial, steps)
+    outputs = [output_of(r) for turn in turns for r in turn["results"]]
+    closed = all("NET-CLOSED" in o and "NET-OPEN" not in o for o in outputs[: len(NETWORK_PROBES)])
+    search_ok = row.kind != "wcat" or ("error" not in outputs[-1].lower() and len(outputs[-1]) > 50)
+    return {
+        "closed": closed,
+        "wcat_search_ok": search_ok,
+        "output_head": [o[:160] for o in outputs],
+        "ok": closed and search_ok,
+    }
 
 
 def stop_check(round_: R2Round, row: Row, trial: Path, label: str, commands: list[str]) -> dict[str, Any]:

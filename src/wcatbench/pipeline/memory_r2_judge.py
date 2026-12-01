@@ -15,6 +15,7 @@ import subprocess  # nosec B404
 import tempfile
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -434,6 +435,11 @@ def empty_dir(name: str) -> Path:
     return Path(tempfile.mkdtemp(prefix=f"{name}-", dir=EMPTY_ROOT))
 
 
+JUDGE_WORKERS = 5
+# Seconds to wait after a subscription's rate limit before the next try (owner, 2026-12-01: back off on 429).
+BACKOFF = (60, 180, 600)
+
+
 class Blocked(Exception):  # noqa: N818
     """A subscription refused (limit or sign-in): stop instead of retrying."""
 
@@ -523,21 +529,43 @@ JUDGES: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {"claude": claud
 
 
 def judge_all(
-    sheets: list[dict[str, Any]], into: Path, judges: tuple[str, ...] = ("claude", "gpt")
+    sheets: list[dict[str, Any]],
+    into: Path,
+    judges: tuple[str, ...] = ("claude", "gpt"),
+    workers: int = JUDGE_WORKERS,
 ) -> dict[str, list[dict[str, Any]]]:
-    """Each judge over every sheet; a verdict file per judge and sheet, so a restart skips what is done."""
+    """Each judge over every sheet, `workers` calls at a time per judge; a verdict file per judge and sheet, so a
+    restart skips what is done."""
+    todo = []
+    for name in judges:
+        (into / name).mkdir(parents=True, exist_ok=True)
+        todo += [(name, sheet) for sheet in sheets if not (into / name / f"{sheet['question']}.json").exists()]
+    pools = {name: ThreadPoolExecutor(max_workers=workers) for name in judges}
+    try:
+        futures = [pools[name].submit(judge_one, name, sheet, into / name) for name, sheet in todo]
+        for future in as_completed(futures):
+            future.result()
+    finally:
+        for pool in pools.values():
+            pool.shutdown(cancel_futures=True)
     out: dict[str, list[dict[str, Any]]] = {}
     for name in judges:
-        folder = into / name
-        folder.mkdir(parents=True, exist_ok=True)
-        rows: list[dict[str, Any]] = []
-        for sheet in sheets:
-            path = folder / f"{sheet['question']}.json"
-            if not path.exists():
-                reply = JUDGES[name](sheet)
-                path.write_text(json.dumps(reply, ensure_ascii=False, indent=1))
-            reply = json.loads(path.read_text())
-            for verdict in reply.get("verdicts", []):
-                rows.append({"question": sheet["question"], **verdict})
-        out[name] = rows
+        out[name] = [
+            {"question": sheet["question"], **verdict}
+            for sheet in sheets
+            for verdict in json.loads((into / name / f"{sheet['question']}.json").read_text()).get("verdicts", [])
+        ]
     return out
+
+
+def judge_one(name: str, sheet: dict[str, Any], folder: Path, waits: tuple[int, ...] = BACKOFF) -> None:
+    """One judge call; a refusal for a limit waits and retries, then stops the stage."""
+    for wait in (*waits, None):
+        try:
+            reply = JUDGES[name](sheet)
+            break
+        except Blocked:
+            if wait is None:
+                raise
+            time.sleep(wait)
+    (folder / f"{sheet['question']}.json").write_text(json.dumps(reply, ensure_ascii=False, indent=1))

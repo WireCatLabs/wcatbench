@@ -22,8 +22,10 @@ import re
 import shutil
 import sqlite3
 import subprocess  # nosec B404
+import threading
 import time
-from dataclasses import dataclass
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -87,6 +89,8 @@ class Row:
     kind: str
     skill: bool = False
     ranked: bool = True
+    # Hosts the row needs by design besides the model's; every row runs without network otherwise (core/egress.py).
+    hosts: frozenset[str] = frozenset()
 
 
 ROWS = {
@@ -225,6 +229,9 @@ class R2Round:
     size: str
     agent: Any
     run: Path | None = None
+    # Sessions side by side (owner, 2026-12-01: at least 5; fewer only on a 429 or under ~8 GB of free memory).
+    workers: int = 5
+    backoffs: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self.run = self.run or RUNS / self.size
@@ -333,7 +340,13 @@ class R2Round:
             env |= wcat_env()
             read_only_at += ((WCAT_PREFIX, "/opt/wcat"), (NODE, "/opt/node"), (LAUNCHER, LAUNCHER_INSIDE))
             overlays = ((self.wcat_root / "home" / ".local/share/WireCat", DB_INSIDE),)
-        return Tools(writable=((home, INSIDE_HOME),), read_only_at=read_only_at, overlays=overlays, env=env)
+        return Tools(
+            writable=((home, INSIDE_HOME),),
+            read_only_at=read_only_at,
+            overlays=overlays,
+            env=env,
+            egress=row.hosts,
+        )
 
     def trial(self, row: Row, qid: str) -> Path:
         if self.run is None:
@@ -362,7 +375,14 @@ class R2Round:
         database = self.wcat_root / "home" / ".local/share/WireCat"
         before = folder_digest(database) if row.kind == "wcat" else None
         tools = self.tools(row, trial)
-        reply = self.agent.session(prompt, workspace, trial, tools)
+        own = trial / "hermes-home"
+        agent = self.agent.for_session(own) if hasattr(self.agent, "for_session") else self.agent
+        try:
+            reply = agent.session(prompt, workspace, trial, tools)
+        finally:
+            if agent is not self.agent:
+                agent.settle_sign_in()
+                shutil.rmtree(own, ignore_errors=True)
         (trial / "stdout.txt").write_text(reply.stdout)
         (trial / "stderr.txt").write_text(reply.stderr)
         after = trial / "hermes-home-after"
@@ -466,42 +486,101 @@ class R2Round:
         return self._ids
 
     def go(self, rows: list[str], questions: list[str]) -> list[dict[str, Any]]:
+        """Every session, `workers` at a time: each has its own trial folder, jail, shim state and Hermes home."""
         if self.run is None:
             raise PermanentError("the round has no run folder")
         status = self.run / "status.csv"
         logger.info("status file: {}", status)
         new = not status.exists()
         logged = {line.split(",", 1)[0] for line in status.read_text().splitlines()} if status.exists() else set()
-        results = []
         units = [(ROWS[r], q) for q in questions for r in rows]
         started = time.monotonic()
+        lock, halt = threading.Lock(), threading.Event()
+        results: dict[tuple[str, str], dict[str, Any]] = {}
         with status.open("a", newline="") as handle:
             writer = csv.writer(handle)
             if new:
                 writer.writerow(["id", "status", "detail", "time"])
-            for index, (row, qid) in enumerate(units, start=1):
+
+            def one(row: Row, qid: str) -> None:
+                if halt.is_set():
+                    return
                 result = self.session(row, qid)
                 trial = self.trial(row, qid)
+                problem = None
                 if quota_refused(trial):
                     shutil.move(str(trial), str(trial.with_name(f"{trial.name}.quota-{int(time.time())}")))
-                    raise PermanentError(f"{row.name}/{qid}: the provider refused for quota; stopping the stage")
+                    halt.set()
+                    raise QuotaRefusedError(f"{row.name}/{qid}: the provider refused for quota")
                 if auth_failed(trial):
-                    raise PermanentError(f"{row.name}/{qid}: sign-in failed; stopping the stage")
-                if result.get("store_changed"):
-                    raise PermanentError(f"{row.name}/{qid} changed wcat's store: stopping")
+                    problem = f"{row.name}/{qid}: sign-in failed; stopping the stage"
+                elif result.get("store_changed"):
+                    problem = f"{row.name}/{qid} changed wcat's store: stopping"
+                if problem:
+                    halt.set()
+                    raise PermanentError(problem)
                 calls = result["calls"]
                 detail = (
                     f"{result['outcome']} memory={calls['counted']} orientation={calls['orientation']} "
                     f"{result['seconds']}s leaks={result['leaks']}"
                 )
-                if f"{self.size}/{row.name}/{qid}" not in logged:
-                    writer.writerow([f"{self.size}/{row.name}/{qid}", "done", detail, result["finished"]])
-                handle.flush()
-                logger.info(
-                    "{}/{} {}/{} {} ({:.0f}s in)", index, len(units), row.name, qid, detail, time.monotonic() - started
-                )
-                results.append(result)
-        return results
+                with lock:
+                    if f"{self.size}/{row.name}/{qid}" not in logged:
+                        writer.writerow([f"{self.size}/{row.name}/{qid}", "done", detail, result["finished"]])
+                    handle.flush()
+                    results[(row.name, qid)] = result
+                    logger.info(
+                        "{}/{} {}/{} {} ({:.0f}s in)",
+                        len(results),
+                        len(units),
+                        row.name,
+                        qid,
+                        detail,
+                        time.monotonic() - started,
+                    )
+
+            workers = self.width()
+            for pause in (*QUOTA_PAUSES, None):
+                halt.clear()
+                pending = [(row, qid) for row, qid in units if (row.name, qid) not in results]
+                try:
+                    with ThreadPoolExecutor(max_workers=workers) as pool:
+                        for future in as_completed([pool.submit(one, row, qid) for row, qid in pending]):
+                            future.result()
+                    break
+                except QuotaRefusedError:
+                    if pause is None:
+                        raise
+                    workers = max(1, workers // 2)
+                    self.backoffs.append(f"quota refusal: waited {pause}s, then {workers} at a time")
+                    logger.warning(self.backoffs[-1])
+                    time.sleep(pause)
+        return [results[(row.name, qid)] for row, qid in units]
+
+    def width(self) -> int:
+        """`workers`, or fewer when memory is short (owner, 2026-12-01: back off under ~8 GB available)."""
+        free = available_gb()
+        if free >= MIN_FREE_GB:
+            return self.workers
+        width = max(1, min(self.workers, int(free // 2)))
+        self.backoffs.append(f"{free:.1f} GB available: {width} at a time")
+        logger.warning(self.backoffs[-1])
+        return width
+
+
+MIN_FREE_GB = 8.0
+QUOTA_PAUSES = (300, 900)
+
+
+class QuotaRefusedError(PermanentError):
+    """The subscription refused a session for its limit: wait, run fewer at a time, then stop."""
+
+
+def available_gb() -> float:
+    for line in Path("/proc/meminfo").read_text().splitlines():
+        if line.startswith("MemAvailable:"):
+            return int(line.split()[1]) / 1024 / 1024
+    return 0.0
 
 
 def quota_refused(trial: Path) -> bool:
