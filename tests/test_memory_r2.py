@@ -854,3 +854,41 @@ def describe_parallel_sessions():
         round_.workers, round_.backoffs = 5, []
         assert round_.width() == 2
         assert "5.0 GB" in round_.backoffs[0]
+
+
+def describe_relay():
+    def it_runs_reads_hides_the_secret_and_refuses_writes(tmp_path):
+        import subprocess
+
+        from wcatbench.core.relay import Relay, Tool, subcommand
+
+        cli = tmp_path / "fake-cli"
+        cli.write_text('#!/bin/sh\necho "args: $* key: $FAKE_KEY"\n')
+        cli.chmod(0o755)
+        relay = Relay(
+            {
+                "mem0": Tool(
+                    argv=(str(cli),), reads=frozenset({"search"}), env={"FAKE_KEY": "m0-secret"}, secrets=("m0-secret",)
+                )
+            }
+        )
+        relay.start()
+        try:
+            read = subprocess.run(
+                [str(relay.folder / "mem0"), "-o", "json", "search", "смета"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            write = subprocess.run(
+                [str(relay.folder / "mem0"), "add", "x"], capture_output=True, text=True, check=False
+            )
+        finally:
+            relay.stop()
+        assert read.returncode == 0
+        assert read.stdout == "args: -o json search смета key: ***\n"
+        assert write.returncode == 2
+        assert "only reading" in write.stderr
+        assert subcommand(["--agent", "search", "q"], frozenset({"search"})) == "search"
+        assert subcommand(["-u", "alice", "add", "y"], frozenset({"search"})) == "add"
+        assert subcommand(["--help"]) == "help"
