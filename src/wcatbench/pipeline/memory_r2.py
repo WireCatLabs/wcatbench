@@ -110,8 +110,8 @@ ROWS = {
     "gate-key": Row("gate-key", "key", ranked=False),
     "gate-none": Row("gate-none", "none", ranked=False),
     # Rivals: their real CLI runs on the host behind the relay (core/relay.py), so `hosts` stays empty.
-    "mem0-b": Row("mem0-b", "mem0", skill=True),
-    "openviking-b": Row("openviking-b", "openviking", skill=True),
+    "mem0-b": Row("mem0-b", "mem0", skill=True, ranked=False),
+    "openviking-b": Row("openviking-b", "openviking", skill=True, ranked=False),
 }
 RELAYED = {"mem0": "mem0", "openviking": "ov"}
 # wcat's store is also read by its own code: a direct `node /opt/wcat/...` run is a memory read like `wcat`.
