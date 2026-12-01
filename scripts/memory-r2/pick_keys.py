@@ -24,13 +24,13 @@ import json
 import random
 import sys
 from collections import Counter, defaultdict
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from checks.common import Data, bursts, has_form, lemmas
+from checks.common import BURST_GAP, Data, bursts, has_form, lemmas
 
 from wcatbench.core import dataset_files
 from wcatbench.core.types import AnswerKey, DatasetManifest, Privacy
@@ -200,6 +200,7 @@ class Picker:
         ev = [self.ledger[i] for i in cand["evidence"]]
         entity = self.entity(ev[0])
         mine = {rid for e in ev for rid in self.records[e["id"]]}
+        mine |= set(self.burst_of(sorted(mine)))
         options = []
         for event in self.ledger.values():
             if event["id"] in used_events or event["id"] in cand["evidence"] or self.entity(event) != entity:
@@ -230,6 +231,12 @@ class Picker:
         allowed = {rid for event_id in ids for rid in self.records[event_id]}
         if allowed & used_records:
             return "overlap"
+        if cand["type"] == "nearname":
+            # The question names the near-name person; a record that never names them makes the question false
+            # (stage-3 review DATA-1, k09: the note was the owner's own and never named Марина Ковалёва).
+            target = self.ledger[cand["evidence"][0]]
+            if not any(self.mentions(rid, self.entity(target)) for rid in self.records[target["id"]]):
+                return "near-name person not in the evidence"
         if cand["type"] == "unanswerable":
             lure = self.ledger[cand["traps"][0][0]]
             asked = cand["asked"]
@@ -272,6 +279,40 @@ class Picker:
             if why:
                 return why
         return ""
+
+    def burst_of(self, rids: list[str]) -> list[str]:
+        """Messages and mail by the same writer in the same thread, each within BURST_GAP of the last, around an
+        evidence record: the burst the data checks read as one record (stage-3 review BUG-1, k28: Анна's answer came
+        in three messages and only the first was evidence)."""
+        out: list[str] = []
+        for rid in rids:
+            record = self.by_id[rid]
+            if record["kind"] not in ("message", "mail"):
+                continue
+            same = sorted(
+                (
+                    r
+                    for r in self.by_id.values()
+                    if r["kind"] == record["kind"]
+                    and r.get("thread") == record.get("thread")
+                    and r.get("author") == record.get("author")
+                ),
+                key=lambda r: r["timestamp"],
+            )
+            at = next(n for n, r in enumerate(same) if r["id"] == rid)
+            for step in (-1, 1):
+                n = at
+                while 0 <= n + step < len(same):
+                    gap = abs(
+                        datetime.fromisoformat(same[n + step]["timestamp"])
+                        - datetime.fromisoformat(same[n]["timestamp"])
+                    )
+                    if gap > BURST_GAP:
+                        break
+                    n += step
+                    if same[n]["id"] not in rids and same[n]["id"] not in out:
+                        out.append(same[n]["id"])
+        return out
 
     def kinds(self, ids: list[str]) -> Counter[str]:
         return Counter(self.by_id[rid]["kind"] for event_id in ids for rid in self.records[event_id])
@@ -372,8 +413,13 @@ def write(p: Picker, picked: list[dict[str, Any]], report: dict[str, Any]) -> No
         ev = [p.ledger[i] for i in cand["evidence"]]
         traps = [(p.ledger[i], label) for i, label in cand["traps"]]
         evidence, trap_ids, trap_kinds = [], [], []
+        own_traps = {rid for e, _ in traps for rid in p.records[e["id"]]}
         for i, e in enumerate(ev, 1):
-            for rid in p.records[e["id"]]:
+            # A burst neighbour joins only when no key uses it yet (a later key's roles overwrite nothing).
+            free = [r for r in p.burst_of(p.records[e["id"]]) if roles[r]["role"] == "noise" and r not in own_traps]
+            for rid in [*p.records[e["id"]], *free]:
+                if rid in evidence:
+                    continue
                 evidence.append(rid)
                 roles[rid] |= {"plant": f"{kid}-e{i}", "role": "evidence", "key": kid}
         for i, (e, label) in enumerate(traps, 1):

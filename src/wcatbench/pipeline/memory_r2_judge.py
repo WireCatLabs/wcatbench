@@ -259,20 +259,24 @@ class Bank:
         }
 
 
-def split_evidence(bank: Bank, window: int = 120) -> list[dict[str, Any]]:
-    """Messages by the same writer in the same chat within `window` seconds of a key's evidence message that the key
-    leaves out. `carries` marks one that holds a required part or two words of the key answer the evidence lacks
-    (stage-3 review BUG-1: k28's answer came in three messages, the key named one)."""
-    messages = [r for r in bank.records.values() if r["kind"] == "message"]
+def split_evidence(bank: Bank, window: int = 600) -> list[dict[str, Any]]:
+    """Messages or mail by the same writer in the same thread within `window` seconds (the data's 10-minute burst)
+    of a key's evidence that the key leaves out. `carries` marks one that holds a required part or two words of the
+    key answer the evidence lacks (stage-3 review BUG-1: k28's answer came in three messages, the key named one)."""
+    messages = [r for r in bank.records.values() if r["kind"] in ("message", "mail")]
     found = []
     for qid, key in sorted(bank.keys.items()):
         sources = [bank.records[s] for s in key.get("sources", []) if s in bank.records]
         shown = " ".join(str(r["text"]).lower() for r in sources)
         answer_words = set(re.findall(r"[а-яёa-z]{5,}", (key["answers"][0] if key.get("answers") else "").lower()))
-        for source in (r for r in sources if r["kind"] == "message"):
+        for source in (r for r in sources if r["kind"] in ("message", "mail")):
             moment = datetime.fromisoformat(source["timestamp"])
             for other in messages:
-                if other["id"] in key["sources"] or other["author"] != source["author"]:
+                if (
+                    other["id"] in key["sources"]
+                    or other["kind"] != source["kind"]
+                    or other["author"] != source["author"]
+                ):
                     continue
                 if other.get("thread") != source.get("thread"):
                     continue

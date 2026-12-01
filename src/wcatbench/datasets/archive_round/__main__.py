@@ -30,6 +30,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--workers", type=int, default=3)
     parser.add_argument("--writer", choices=["codex", "claude"], default="codex", help="one writer for a whole size")
     parser.add_argument("--limit", type=int, default=0, help="write at most this many batches (a pilot)")
+    parser.add_argument("--only", default="", help="questions: ask again only these key ids (comma-separated)")
     args = parser.parse_args(argv)
     ledger = llm.Ledger(args.data / "usage.csv")
     world_dir = args.data / "world"
@@ -68,7 +69,8 @@ def main(argv: list[str] | None = None) -> int:
     elif args.step == "export":
         export.build(world_dir, size_dir, args.size, args.seed, args.partial)
     elif args.step == "questions":
-        questions.write(size_dir, args.claude_model, ledger, args.seed)
+        only = set(args.only.split(",")) if args.only else None
+        questions.write(size_dir, args.claude_model, ledger, args.seed, only)
     elif args.step == "sample":
         export.blind_sample(size_dir, args.seed)
     return 0

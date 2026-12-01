@@ -27,3 +27,4 @@ Things to remove later, one per line: the path, why, the date. Removals happen i
 - /home/leemour/.cache/wcat-bench2/runs/net-check: two real sessions (gate-none, gate-key on k14) that checked the closed network reaches the model. 2026-12-01
 - /home/leemour/.cache/wcat-bench2/runs/1x/aside-2026-12-01-open-network: canary outputs from before the closed network, and one with the probe-marker bug. 2026-12-01
 - /home/leemour/.cache/wcat-bench2/runs/1x/aside-2026-12-01-k28-today: the five k28 sessions and verdicts asked with «сегодня», before the reworded question. 2026-12-01
+- /home/leemour/.cache/wcat-bench2/data/1x-before-2026-12-01-key-fix: 1x key bank and questions before the key-picker fix of 2026-12-01 (burst evidence, near-name check, k08/k09/k28 reworded). 2026-12-01
