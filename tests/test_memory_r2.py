@@ -670,6 +670,22 @@ def describe_counting_fixes():
         count = count_session(tmp_path / "s.db", tmp_path / "calls.jsonl", WCAT)
         assert [c["memory"] for c in count.per_call] == [1, 1]
 
+    def it_counts_parallel_reads_once_when_one_query_contains_the_other(tmp_path: Path):
+        from wcatbench.pipeline import memory_r2_canary
+
+        short, long = "реестр выплат", "итоговый реестр выплат"
+        memory_r2_canary.write_state(
+            tmp_path / "s.db", [turn([f"wcat search all '{long}'", f"wcat search all '{short}'"])]
+        )
+        rows = [
+            {"tool": "wcat", "args": ["search", "all", query], "kind": "memory", "started": 1.5}
+            for query in (short, long)
+        ]
+        (tmp_path / "calls.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        count = count_session(tmp_path / "s.db", tmp_path / "calls.jsonl", WCAT)
+        assert [c["memory"] for c in count.per_call] == [1, 1]
+        assert count.memory == 2
+
     def it_does_not_stop_on_skill_views_the_shim_cannot_see(tmp_path: Path):
         calls = [("skill_view", "wcat", 10, float(n), n + 0.5) for n in range(4)]
         calls += [("terminal", f"wcat search all q{n}", 10, 10.0 + n, 10.5 + n) for n in range(10)]
@@ -686,6 +702,11 @@ def describe_counting_fixes():
 
         assert output_chars(json.dumps({"output": "x" * 10, "output_total_chars": 90_000})) == 90_000
         assert output_chars("plain") == 5
+
+    def it_counts_an_rg_after_a_pipe_as_free(tmp_path: Path):
+        db = state(tmp_path / "s.db", [("terminal", "rg --files /work/archive | rg -i смета | wc -l", 5, 1.0, 2.0)])
+        count = count_session(db, tmp_path / "none.jsonl", ARCHIVE)
+        assert [c["static"] for c in count.per_call] == [["memory", "free", "free"]]
 
     def it_reads_a_spill_file_as_memory():
         assert classify_piece(f"head -c 300 {memory_r2.SPILL[0]}/out-1.log", ARCHIVE) == "memory"
