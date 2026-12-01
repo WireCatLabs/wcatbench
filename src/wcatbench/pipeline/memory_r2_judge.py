@@ -201,7 +201,7 @@ class Bank:
     dataset: Path
 
     def __post_init__(self) -> None:
-        self.questions = {q["id"]: q for q in json.loads((self.dataset / "questions.json").read_text())}
+        self.questions = archive.load_questions(self.dataset)
         self.keys = archive.load_keys(self.dataset)
         self.plan = archive.load_plan(self.dataset)
         self.records = {r["id"]: r for r in archive.load(self.dataset)}

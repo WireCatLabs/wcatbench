@@ -83,6 +83,15 @@ def load_keys(dataset: Path) -> dict[str, dict[str, Any]]:
     return keys
 
 
+def load_questions(dataset: Path) -> dict[str, dict[str, Any]]:
+    """questions.json by id, with reviewed rewordings applied (`ask` in the key fixes)."""
+    questions = {q["id"]: dict(q) for q in json.loads((dataset / "questions.json").read_text())}
+    for qid, fix in key_fixes(dataset).items():
+        if qid in questions and "ask" in fix:
+            questions[qid]["text"] = fix["ask"]
+    return questions
+
+
 def load_plan(dataset: Path) -> dict[str, dict[str, Any]]:
     """keys.json (the generator's key slots) by id, with the reviewed fixes applied."""
     path = dataset / "keys.json"

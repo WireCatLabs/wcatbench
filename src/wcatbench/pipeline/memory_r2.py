@@ -237,7 +237,7 @@ class R2Round:
         self.run = self.run or RUNS / self.size
         self.run.mkdir(parents=True, exist_ok=True)
         self.stores = STORES / self.size
-        self.questions = {q["id"]: q for q in json.loads((self.dataset / "questions.json").read_text())}
+        self.questions = archive.load_questions(self.dataset)
         install_tools()
 
     # Stores and HOME templates, built once per size.

@@ -251,6 +251,8 @@ def describe_judge():
         assert bank.keys["q1"]["sources"][-1] == "m07"
         assert bank.keys["q1"]["answers"][0] == "16 секций, на анкерах"
         assert "анкерами" in memory_r2_archive.key_context(data, "q1")
+        fixes.write_text(json.dumps({"1x": {"q1": {"ask": "сколько секций поставили 1 апреля"}}}))
+        assert memory_r2_judge.Bank(data).questions["q1"]["text"] == "сколько секций поставили 1 апреля"
         assert not [f for f in memory_r2_judge.split_evidence(bank) if f["carries"]]
 
     def it_plants_calibration_items_and_scores_them():

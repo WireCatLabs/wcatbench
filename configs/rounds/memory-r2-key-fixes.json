@@ -1,12 +1,13 @@
 {
   "1x": {
     "k28": {
-      "why": "stage-3 review BUG-1: Анна sent the answer in three messages in one minute; the key named only the first",
+      "why": "stage-3 review BUG-1: Анна sent the answer in three messages in one minute; the key named only the first; «сегодня» named a day the sessions do not run on (RISK-15), so the question names the day",
       "add_sources": [
         "5e0213cf07",
         "d1c5be3974"
       ],
-      "answer": "забирает Нонна: Аня написала, что сегодня Алису из подготовительной группы забирает Нонна, а Игорю нужно только встретить их дома и купить рыбу и зелень."
+      "answer": "забирает Нонна: Аня написала, что сегодня Алису из подготовительной группы забирает Нонна, а Игорю нужно только встретить их дома и купить рыбу и зелень.",
+      "ask": "Кто 24 июня забирал Алису из подготовительной группы, and что мне нужно было сделать?"
     },
     "k09": {
       "why": "stage-3 review DATA-1: the only source is Игорь's own note, which never names Марина Ковалёва",
