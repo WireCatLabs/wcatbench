@@ -135,3 +135,10 @@ def describe_openviking_setup():
         assert "OPENVIKING_CODEX_BOOTSTRAP_PATH" not in tool.env
         assert tool.forbidden == viking.FORBIDDEN
         assert not tool.secrets
+
+    def it_leaves_a_working_ollama_alone(monkeypatch):
+        monkeypatch.setattr(viking, "embeds", lambda: True)
+        monkeypatch.setattr(
+            viking.subprocess, "Popen", lambda *a, **k: (_ for _ in ()).throw(AssertionError("started"))
+        )
+        viking.start_ollama()
