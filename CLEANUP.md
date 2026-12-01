@@ -31,3 +31,4 @@ Things to remove later, one per line: the path, why, the date. Removals happen i
 - /home/leemour/.cache/wcat-bench2/runs/1x/aside-2026-12-01-before-key-picker: 1x stage-3 trials, status, report and calibration before the key-picker fix and the all-closed rerun. 2026-12-01
 - Mem0 hosted user r2-probe-cap (1 memory, cap probe 2026-12-01): delete in the Mem0 dashboard. 2026-12-01
 - /home/leemour/.cache/wcat-bench2/stores/1x/aside-2026-12-01-mem0-infer-refused: 5 Mem0 infer=True pilot adds, all failed (LLM quota). Hosted user r2-1x-* (no memories) can go in the Mem0 dashboard. 2026-12-01
+- /home/leemour/.cache/wcat-bench2/stores/1x/aside-2026-12-01-openviking-8b-pilot: OpenViking pilot with qwen3-embedding:8b, stopped (270-300 s per embedding call on CPU). 2026-12-01

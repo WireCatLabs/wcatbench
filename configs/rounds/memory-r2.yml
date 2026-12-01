@@ -48,6 +48,15 @@ rows:
   ceiling: {memory: raw export in archive/, ranked: never, label: "ceiling, not a tool people use"}
   gate-key: {memory: the question's evidence records in memory/context.md, ranked: never}
   gate-none: {memory: none, ranked: never}
+  mem0-b:
+    memory: Mem0 hosted, infer=False (not at its best, DEV-5), through mem0-cli 0.2.13 behind the relay (DEV-4)
+    skill: mem0ai/mem0 skills/mem0-cli at cae3d8c, whole folder, into the session HOME
+    ranked: true, labelled "not at its best"
+    printed_fields: "plain: memory text, score, id, created_at (build date); --agent: id, memory, score, created_at, categories, expiration_date"
+  openviking-b:
+    memory: OpenViking 0.5.6, own server, archive as one Markdown file per conversation unit (DEV-6)
+    skill: volcengine/OpenViking agent-plugins/skills/ov-resources at v0.5.6 (written for its MCP tools; the session has `ov`)
+    ranked: true
 
 allowed_differences:
   - the tool sentence of the prompt
@@ -127,6 +136,31 @@ deviations:
       wcat refuses a read-only database ("store.not-writable", step-0 item 8). Each session sees wcat's database
       folder through a bwrap tmp-overlay: wcat may write, the writes vanish with the session, and the store's hash is
       checked after every session.
+
+  - id: DEV-4
+    what: >-
+      The rivals' CLIs run on the host behind a relay (core/relay.py): the jail has a thin `mem0` or `ov` that sends
+      its arguments over a Unix socket, and the host runs the real CLI. The Mem0 key never enters the jail, the jail
+      keeps no network, and only read subcommands run (mem0: search, get, list, help, version; ov: find, search,
+      grep, glob, abstract, overview, read, ls, list, tree, stat, attrs, health, status, version, help). Mem0's
+      `entity` and `event` are left out because they list the organisation's other benchmark users.
+  - id: DEV-5
+    what: >-
+      Mem0 at its best (infer=True) is not possible on the owner's free account: every extraction add failed in
+      Mem0's event feed with "The configured LLM provider account is out of quota or credits." (2026-12-01; the
+      organisation holds 15,122 memories over the free plan's 10,000). Raw adds (infer=False) are accepted, so mem0-b
+      at 1x is Mem0 as a vector store over the raw units, the DESIGN's 100x fallback. One add per conversation unit
+      (chat-day, mail thread, record), at most 30 messages each (Mem0's limit), date, kind, chat and authors in
+      metadata; infer=False stores each message as its own memory (1,498 for 1,500 records). Free plan: nothing can
+      be billed.
+  - id: DEV-6
+    what: >-
+      OpenViking's default models are Volcengine's. At $0 it runs with the models its own 0.5.6 setup wizard offers:
+      VLM openai-codex gpt-5.6-terra on the Codex subscription (sign-in imported read-only from the Codex CLI) and
+      embeddings from the wizard's Ollama presets, on CPU. The preset for this machine's RAM tier (32–64 GB) is
+      qwen3-embedding:8b; its pilot took 270–300 s per embedding call on this shared machine (load average 31–37 on
+      24 cores), so the build uses the wizard's first preset, qwen3-embedding:0.6b (1024 dimensions). Data is
+      synthetic, so a Qwen model may see it.
 
 canary: >-
   Each probe runs through Hermes' own terminal tool inside the row's session jail (memory_r2_canary.REPLAY), so it

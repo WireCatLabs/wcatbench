@@ -2,8 +2,9 @@
 
 Models as its own setup wizard offers them at no API cost (read in 0.5.6's setup_wizard.py on 2026-12-01): the VLM
 (the model that writes each file's summaries) is `openai-codex` with the wizard's default model, on the Codex
-subscription; embeddings are the wizard's Ollama preset for this machine's RAM tier (32–64 GB: qwen3-embedding:8b,
-1024 dimensions), served by a private Ollama. OpenViking's default is Volcengine for both: a named deviation.
+subscription; embeddings are the wizard's first Ollama preset, qwen3-embedding:0.6b (1024 dimensions), served by a
+private Ollama. The preset for this machine's RAM tier is the 8B model, which took 270–300 s per call on this shared
+CPU (round config DEV-6). OpenViking's default is Volcengine for both: a named deviation.
 
 The Codex sign-in is imported from the Codex CLI's own file as "external": OpenViking re-reads that file and never
 refreshes its token (codex_auth.py), so the Codex CLI keeps its sign-in. The import lands in a 0600 file in the
@@ -35,7 +36,7 @@ VENV = Path("/var/tmp/wcat-r2-rivals/openviking-0.5.6")
 OV = VENV / "bin" / "ov"
 PORT = 19433
 OLLAMA = "http://127.0.0.1:11535"
-EMBEDDING = {"model": "qwen3-embedding:8b", "dimension": 1024}
+EMBEDDING = {"model": "qwen3-embedding:0.6b", "dimension": 1024}
 VLM = {"provider": "openai-codex", "model": "gpt-5.6-terra", "api_base": "https://chatgpt.com/backend-api/codex"}
 TARGET = "viking://resources/archive"
 READS = frozenset(
