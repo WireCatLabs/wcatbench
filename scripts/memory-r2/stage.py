@@ -42,7 +42,7 @@ def rows_of(args: argparse.Namespace) -> list[str]:
 def tag(rows: list[str]) -> str:
     """Rival rows keep their own canary and stage folders; the free rows' stage-3 stays as it ran. A joint run judges
     every row's finished sessions together on one sheet per question (review MAJ-2)."""
-    if rows == FREE_ROWS:
+    if set(rows) <= set(FREE_ROWS):
         return ""
     return "-joint" if set(FREE_ROWS) < set(rows) else "-rivals"
 
@@ -123,8 +123,8 @@ def calibrate(args: argparse.Namespace) -> dict[str, Any]:
 def stage(args: argparse.Namespace) -> int:
     questions = args.questions.split(",")
     runs = ROOT / "runs" / args.size
-    suffix = "" if args.repeat else tag(rows_of(args))
-    folder = runs / f"stage-{args.stage}{f'-repeat-{args.repeat}' if args.repeat else suffix}"
+    suffix = tag(rows_of(args))
+    folder = runs / (args.report or f"stage-{args.stage}{f'-repeat-{args.repeat}' if args.repeat else suffix}")
     folder.mkdir(parents=True, exist_ok=True)
     checks = gate_files(runs, args.stage, questions, suffix)
     if checks:
@@ -285,6 +285,7 @@ def main() -> int:
     parser.add_argument("--stage", type=int, default=1)
     parser.add_argument("--questions", default="")
     parser.add_argument("--repeat", type=int, default=0, help="stage: fresh sessions in runs/<size>/repeat-<n>")
+    parser.add_argument("--report", default="", help="stage: the report folder's name under runs/<size>")
     args = parser.parse_args()
     if args.step == "build":
         build(args)
