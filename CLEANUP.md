@@ -28,3 +28,5 @@ Things to remove later, one per line: the path, why, the date. Removals happen i
 - /home/leemour/.cache/wcat-bench2/runs/1x/aside-2026-12-01-open-network: canary outputs from before the closed network, and one with the probe-marker bug. 2026-12-01
 - /home/leemour/.cache/wcat-bench2/runs/1x/aside-2026-12-01-k28-today: the five k28 sessions and verdicts asked with «сегодня», before the reworded question. 2026-12-01
 - /home/leemour/.cache/wcat-bench2/data/1x-before-2026-12-01-key-fix: 1x key bank and questions before the key-picker fix of 2026-12-01 (burst evidence, near-name check, k08/k09/k28 reworded). 2026-12-01
+- /home/leemour/.cache/wcat-bench2/runs/1x/aside-2026-12-01-before-key-picker: 1x stage-3 trials, status, report and calibration before the key-picker fix and the all-closed rerun. 2026-12-01
+- Mem0 hosted user r2-probe-cap (1 memory, cap probe 2026-12-01): delete in the Mem0 dashboard. 2026-12-01

@@ -15,6 +15,7 @@ import argparse
 import json
 import random
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -95,7 +96,9 @@ def stage(args: argparse.Namespace) -> int:
         print(error)
         return 2
     round_ = build(args)
+    started = time.monotonic()
     results = round_.go(FREE_ROWS, questions)
+    session_seconds = time.monotonic() - started
     bank = judge.Bank(Path(args.dataset))
     rng = random.Random(f"stage-{args.stage}")  # noqa: S311  # nosec B311
     sheets, mapping = [], {}
@@ -107,7 +110,9 @@ def stage(args: argparse.Namespace) -> int:
         sheets.append(bank.sheet(qid, [(letter, r["answer"]) for letter, r in zip(letters, rows, strict=True)]))
     (folder / "sheets.json").write_text(json.dumps(sheets, ensure_ascii=False, indent=1))
     (folder / "blind-map.json").write_text(json.dumps(mapping, ensure_ascii=False, indent=1))
+    started = time.monotonic()
     raw = judge.judge_all(sheets, folder / "verdicts")
+    judge_seconds = time.monotonic() - started
     verdicts = {
         name: {
             (mapping[v["question"]][v["letter"]], v["question"]): v
@@ -139,6 +144,10 @@ def stage(args: argparse.Namespace) -> int:
         "(memory_r2.recount), so a stage's numbers can differ from a report written under an older rule.",
         "gate-key gets an empty memory/context.md on an unanswerable question: its «нет данных» there shows only that "
         "it invents nothing.",
+        "",
+        f"Wall time of this run: sessions {session_seconds:.0f} s ({len(results)} sessions, cached ones included, "
+        f"{round_.workers} at a time), judging {judge_seconds:.0f} s ({len(sheets)} sheets per judge, "
+        f"{judge.JUDGE_WORKERS} at a time per judge). The review's time is in reviews/.",
         "",
         "Run dates (UTC) per row: "
         + "; ".join(
