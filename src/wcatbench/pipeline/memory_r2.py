@@ -22,8 +22,10 @@ import re
 import shutil
 import sqlite3
 import subprocess  # nosec B404
+import threading
 import time
-from dataclasses import dataclass
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -33,6 +35,7 @@ from loguru import logger
 from wcatbench.agents.hermes import HERMES_HOME, HERMES_ROOT, Tools
 from wcatbench.core.errors import PermanentError
 from wcatbench.core.jail import INSIDE_HOME, Jail
+from wcatbench.core.relay import Relay
 from wcatbench.core.secrets import redact_tree
 from wcatbench.core.types import Outcome
 from wcatbench.pipeline import memory_r2_archive as archive
@@ -56,6 +59,12 @@ DB_INSIDE = f"{INSIDE_HOME}/.local/share/WireCat"
 # file: a read of it is a memory read. The session cache is mounted at HERMES_HOME/cache and also sits in /out.
 SPILL = (f"{HERMES_HOME}/cache/terminal-output", "/out/hermes-cache/terminal-output")
 ARCHIVE_INSIDE = "/work/archive"
+RELAY_INSIDE = "/run/relay"
+RIVALS = TOOLS / "rivals"
+# Pinned agent instructions: mem0ai/mem0 skills/mem0-cli at cae3d8c; volcengine/OpenViking agent-plugins/skills/
+# ov-resources at v0.5.6, the skill for documents added as resources, which is how the archive goes in. OpenViking's
+# skills name its MCP tools; the session has the terminal, where `ov` has the same verbs (deviation in the config).
+RIVAL_SKILLS = {"mem0": RIVALS / "skills" / "mem0-cli", "openviking": RIVALS / "skills" / "ov-resources"}
 # wcat's argv logs hold earlier commands, so a session's HOME copy leaves them out (DESIGN 3.2).
 HOME_SKIP: tuple[str, ...] = (".local/share/WireCat", ".local/share/wcat/runs", ".local/share/tg-cli/runs")
 HOME_SKIP += (".local/share/mail-cli/runs", ".local/share/files-cli/runs")
@@ -78,6 +87,9 @@ TOOL_SENTENCE = {
     ),
     "key": "Всё, что про это известно, — в файле `memory/context.md`.",
     "none": "Никакой памяти и архива у тебя нет.",
+    # DESIGN 5.1 named Mem0's MCP tools; the session has the terminal only, so Mem0's own CLI is the tool.
+    "mem0": f"Мои {KINDS_LIST} — в памяти Mem0 (команда `mem0`).",
+    "openviking": f"Мои {KINDS_LIST} — в OpenViking (команда `ov`).",
 }
 
 
@@ -87,6 +99,8 @@ class Row:
     kind: str
     skill: bool = False
     ranked: bool = True
+    # Hosts the row needs by design besides the model's; every row runs without network otherwise (core/egress.py).
+    hosts: frozenset[str] = frozenset()
 
 
 ROWS = {
@@ -95,13 +109,20 @@ ROWS = {
     "ceiling": Row("ceiling", "archive", ranked=False),
     "gate-key": Row("gate-key", "key", ranked=False),
     "gate-none": Row("gate-none", "none", ranked=False),
+    # Rivals: their real CLI runs on the host behind the relay (core/relay.py), so `hosts` stays empty.
+    "mem0-b": Row("mem0-b", "mem0", skill=True, ranked=False),
+    "openviking-b": Row("openviking-b", "openviking", skill=True, ranked=False),
 }
+RELAYED = {"mem0": "mem0", "openviking": "ov"}
 # wcat's store is also read by its own code: a direct `node /opt/wcat/...` run is a memory read like `wcat`.
 VIEWS = {
     "wcat": MemoryView(roots=(DB_INSIDE, "/opt/wcat", *SPILL)),
     "archive": MemoryView(roots=(ARCHIVE_INSIDE, *SPILL), relative=("archive",), in_workspace=True),
     "key": MemoryView(roots=("/work/memory", *SPILL), relative=("memory",), in_workspace=True),
     "none": MemoryView(),
+    # Hermes' saved copies of long outputs are memory for every row (review BUG-1: mem0-b read them free).
+    "mem0": MemoryView(roots=(RELAY_INSIDE, *SPILL)),
+    "openviking": MemoryView(roots=(RELAY_INSIDE, *SPILL)),
 }
 
 # One Hermes config for every row (DESIGN 5.1, 5.2): the skills toolset reads the session HOME's .agents/skills,
@@ -133,8 +154,9 @@ LEAK_MARKERS = (
     "/trials/",
     "/calibration/",
 )
-# The jail shares the host network (known risk RISK-4): a command that names a local address makes the session not
-# valid. Checked in terminal commands only, since some of Hermes' bundled skills mention localhost in their text.
+# A command that names a local address makes the session not valid: the jail has no network, so such a command
+# shows an agent looking for a way around the memory tool. Checked in terminal commands only, since some of Hermes'
+# bundled skills mention localhost in their text.
 NETWORK_MARKERS = ("127.0.0.1", "localhost", "0.0.0.0", "[::1]")  # noqa: S104  # nosec B104
 LAUNCHER_TEXT = """#!/bin/sh
 exec /opt/wcat/node_modules/.bin/wcat-wirecat --wcat-dispatch "$@"
@@ -164,7 +186,14 @@ def install_tools() -> list[str]:
     relocate_wrappers(WCAT_PREFIX / "node_modules" / ".bin")
     # node is wcat's runtime: the shim must reach the pinned one, which only wcat rows mount.
     names = install_shims(
-        SHIMS, "/opt/wcat/node_modules/.bin", real={"wcat": f"{LAUNCHER_INSIDE}/wcat", "node": "/opt/node/bin/node"}
+        SHIMS,
+        "/opt/wcat/node_modules/.bin",
+        real={
+            "wcat": f"{LAUNCHER_INSIDE}/wcat",
+            "node": "/opt/node/bin/node",
+            "mem0": f"{RELAY_INSIDE}/mem0",
+            "ov": f"{RELAY_INSIDE}/ov",
+        },
     )
     write_executable(SHIMS / "hermes", HERMES_LAUNCHER)
     return [*names, "hermes"]
@@ -225,12 +254,17 @@ class R2Round:
     size: str
     agent: Any
     run: Path | None = None
+    # Sessions side by side (owner, 2026-12-01: at least 5; fewer only on a 429 or under ~8 GB of free memory).
+    workers: int = 5
+    backoffs: list[str] = field(default_factory=list)
+    # The host side of the rivals' CLIs; started by whoever runs their rows, stopped after.
+    relay: Relay | None = None
 
     def __post_init__(self) -> None:
         self.run = self.run or RUNS / self.size
         self.run.mkdir(parents=True, exist_ok=True)
         self.stores = STORES / self.size
-        self.questions = {q["id"]: q for q in json.loads((self.dataset / "questions.json").read_text())}
+        self.questions = archive.load_questions(self.dataset)
         install_tools()
 
     # Stores and HOME templates, built once per size.
@@ -313,6 +347,10 @@ class R2Round:
         else:
             home.mkdir(parents=True)
         (home / ".agents" / "skills").mkdir(parents=True, exist_ok=True)
+        if row.skill and row.kind in RIVAL_SKILLS:
+            # Each rival's own skill folder, byte for byte at its pin, where Hermes reads skills.
+            source = RIVAL_SKILLS[row.kind]
+            shutil.copytree(source, home / ".agents" / "skills" / source.name)
         return home
 
     def tools(self, row: Row, trial: Path) -> Tools:
@@ -329,11 +367,21 @@ class R2Round:
         if row.kind == "archive":
             # Read-only over the workspace: a session's write would change the one export every later session reads.
             read_only_at += ((self.stores / "ceiling" / "archive", ARCHIVE_INSIDE),)
+        if row.kind in RELAYED:
+            if self.relay is None:
+                raise PermanentError(f"{row.name}: start the relay (R2Round.relay) before its sessions")
+            read_only_at += ((self.relay.folder, RELAY_INSIDE),)
         if row.kind == "wcat":
             env |= wcat_env()
             read_only_at += ((WCAT_PREFIX, "/opt/wcat"), (NODE, "/opt/node"), (LAUNCHER, LAUNCHER_INSIDE))
             overlays = ((self.wcat_root / "home" / ".local/share/WireCat", DB_INSIDE),)
-        return Tools(writable=((home, INSIDE_HOME),), read_only_at=read_only_at, overlays=overlays, env=env)
+        return Tools(
+            writable=((home, INSIDE_HOME),),
+            read_only_at=read_only_at,
+            overlays=overlays,
+            env=env,
+            egress=row.hosts,
+        )
 
     def trial(self, row: Row, qid: str) -> Path:
         if self.run is None:
@@ -362,7 +410,14 @@ class R2Round:
         database = self.wcat_root / "home" / ".local/share/WireCat"
         before = folder_digest(database) if row.kind == "wcat" else None
         tools = self.tools(row, trial)
-        reply = self.agent.session(prompt, workspace, trial, tools)
+        own = trial / "hermes-home"
+        agent = self.agent.for_session(own) if hasattr(self.agent, "for_session") else self.agent
+        try:
+            reply = agent.session(prompt, workspace, trial, tools)
+        finally:
+            if agent is not self.agent:
+                agent.settle_sign_in()
+                shutil.rmtree(own, ignore_errors=True)
         (trial / "stdout.txt").write_text(reply.stdout)
         (trial / "stderr.txt").write_text(reply.stderr)
         after = trial / "hermes-home-after"
@@ -466,42 +521,101 @@ class R2Round:
         return self._ids
 
     def go(self, rows: list[str], questions: list[str]) -> list[dict[str, Any]]:
+        """Every session, `workers` at a time: each has its own trial folder, jail, shim state and Hermes home."""
         if self.run is None:
             raise PermanentError("the round has no run folder")
         status = self.run / "status.csv"
         logger.info("status file: {}", status)
         new = not status.exists()
         logged = {line.split(",", 1)[0] for line in status.read_text().splitlines()} if status.exists() else set()
-        results = []
         units = [(ROWS[r], q) for q in questions for r in rows]
         started = time.monotonic()
+        lock, halt = threading.Lock(), threading.Event()
+        results: dict[tuple[str, str], dict[str, Any]] = {}
         with status.open("a", newline="") as handle:
             writer = csv.writer(handle)
             if new:
                 writer.writerow(["id", "status", "detail", "time"])
-            for index, (row, qid) in enumerate(units, start=1):
+
+            def one(row: Row, qid: str) -> None:
+                if halt.is_set():
+                    return
                 result = self.session(row, qid)
                 trial = self.trial(row, qid)
+                problem = None
                 if quota_refused(trial):
                     shutil.move(str(trial), str(trial.with_name(f"{trial.name}.quota-{int(time.time())}")))
-                    raise PermanentError(f"{row.name}/{qid}: the provider refused for quota; stopping the stage")
+                    halt.set()
+                    raise QuotaRefusedError(f"{row.name}/{qid}: the provider refused for quota")
                 if auth_failed(trial):
-                    raise PermanentError(f"{row.name}/{qid}: sign-in failed; stopping the stage")
-                if result.get("store_changed"):
-                    raise PermanentError(f"{row.name}/{qid} changed wcat's store: stopping")
+                    problem = f"{row.name}/{qid}: sign-in failed; stopping the stage"
+                elif result.get("store_changed"):
+                    problem = f"{row.name}/{qid} changed wcat's store: stopping"
+                if problem:
+                    halt.set()
+                    raise PermanentError(problem)
                 calls = result["calls"]
                 detail = (
                     f"{result['outcome']} memory={calls['counted']} orientation={calls['orientation']} "
                     f"{result['seconds']}s leaks={result['leaks']}"
                 )
-                if f"{self.size}/{row.name}/{qid}" not in logged:
-                    writer.writerow([f"{self.size}/{row.name}/{qid}", "done", detail, result["finished"]])
-                handle.flush()
-                logger.info(
-                    "{}/{} {}/{} {} ({:.0f}s in)", index, len(units), row.name, qid, detail, time.monotonic() - started
-                )
-                results.append(result)
-        return results
+                with lock:
+                    if f"{self.size}/{row.name}/{qid}" not in logged:
+                        writer.writerow([f"{self.size}/{row.name}/{qid}", "done", detail, result["finished"]])
+                    handle.flush()
+                    results[(row.name, qid)] = result
+                    logger.info(
+                        "{}/{} {}/{} {} ({:.0f}s in)",
+                        len(results),
+                        len(units),
+                        row.name,
+                        qid,
+                        detail,
+                        time.monotonic() - started,
+                    )
+
+            workers = self.width()
+            for pause in (*QUOTA_PAUSES, None):
+                halt.clear()
+                pending = [(row, qid) for row, qid in units if (row.name, qid) not in results]
+                try:
+                    with ThreadPoolExecutor(max_workers=workers) as pool:
+                        for future in as_completed([pool.submit(one, row, qid) for row, qid in pending]):
+                            future.result()
+                    break
+                except QuotaRefusedError:
+                    if pause is None:
+                        raise
+                    workers = max(1, workers // 2)
+                    self.backoffs.append(f"quota refusal: waited {pause}s, then {workers} at a time")
+                    logger.warning(self.backoffs[-1])
+                    time.sleep(pause)
+        return [results[(row.name, qid)] for row, qid in units]
+
+    def width(self) -> int:
+        """`workers`, or fewer when memory is short (owner, 2026-12-01: back off under ~8 GB available)."""
+        free = available_gb()
+        if free >= MIN_FREE_GB:
+            return self.workers
+        width = max(1, min(self.workers, int(free // 2)))
+        self.backoffs.append(f"{free:.1f} GB available: {width} at a time")
+        logger.warning(self.backoffs[-1])
+        return width
+
+
+MIN_FREE_GB = 8.0
+QUOTA_PAUSES = (300, 900)
+
+
+class QuotaRefusedError(PermanentError):
+    """The subscription refused a session for its limit: wait, run fewer at a time, then stop."""
+
+
+def available_gb() -> float:
+    for line in Path("/proc/meminfo").read_text().splitlines():
+        if line.startswith("MemAvailable:"):
+            return int(line.split()[1]) / 1024 / 1024
+    return 0.0
 
 
 def quota_refused(trial: Path) -> bool:
@@ -513,10 +627,20 @@ def quota_refused(trial: Path) -> bool:
 
 
 def prompts_digest(prompts: list[str]) -> str:
-    """The system prompts without the skill index (the one allowed difference) and digits (date and time). Hermes
-    lists them by hash, which the skill index changes, so they are sorted first."""
+    """The system prompts without the skill index (the one allowed difference) and the session date, digits and
+    the day and month names of Hermes' "Conversation started" line (the stage report names each row's run dates).
+    Hermes lists them by hash, which the skill index changes, so they are sorted first."""
     parts = sorted(
-        re.sub(r"\d", "0", re.sub(r"<available_skills>.*?</available_skills>", "<skills>", text, flags=re.S))
+        re.sub(
+            r"\d",
+            "0",
+            re.sub(
+                r"^Conversation started: [^(\n]*",
+                "Conversation started: <date> ",
+                re.sub(r"<available_skills>.*?</available_skills>", "<skills>", text, flags=re.S),
+                flags=re.M,
+            ),
+        )
         for text in prompts
     )
     return hashlib.sha256("\n=====\n".join(parts).encode()).hexdigest()
@@ -526,7 +650,7 @@ URL = re.compile(r"https?://([^/\s'\"<>)]+)")
 
 
 def web_use(per_call: list[dict[str, Any]]) -> list[str]:
-    """Hosts a session named in its terminal commands. The jail shares the network on purpose (RISK-4); reported."""
+    """Hosts a session named in its terminal commands; the egress proxy refuses all but the row's own (egress.jsonl)."""
     return sorted({host for call in per_call if call["tool"] == "terminal" for host in URL.findall(call["command"])})
 
 

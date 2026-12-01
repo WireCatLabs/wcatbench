@@ -251,6 +251,8 @@ def describe_judge():
         assert bank.keys["q1"]["sources"][-1] == "m07"
         assert bank.keys["q1"]["answers"][0] == "16 секций, на анкерах"
         assert "анкерами" in memory_r2_archive.key_context(data, "q1")
+        fixes.write_text(json.dumps({"1x": {"q1": {"ask": "сколько секций поставили 1 апреля"}}}))
+        assert memory_r2_judge.Bank(data).questions["q1"]["text"] == "сколько секций поставили 1 апреля"
         assert not [f for f in memory_r2_judge.split_evidence(bank) if f["carries"]]
 
     def it_plants_calibration_items_and_scores_them():
@@ -553,17 +555,17 @@ def describe_canary_replay():
         monkeypatch.setattr(memory_r2, "install_tools", list)
         monkeypatch.setattr(memory_r2, "RUNS", tmp_path / "runs")
         monkeypatch.setattr(memory_r2, "STORES", tmp_path / "stores")
-        agent = FakeAgent()
-        agent.home = tmp_path / "hermes"  # type: ignore[attr-defined]
-        agent.root = tmp_path / "root"  # type: ignore[attr-defined]
-        agent.python = Path("/usr/bin/python3")  # type: ignore[attr-defined]
+        from wcatbench.agents.hermes import HermesAgent
+
+        agent = HermesAgent(model="fake", root=tmp_path / "root", home=tmp_path / "hermes")
+        agent.python = Path("/usr/bin/python3")
         agent.home.mkdir()
         (agent.home / "config.yaml").write_text("mine")
-        agent.jail = lambda *_a: Jail()  # type: ignore[attr-defined]
+        agent.jail = lambda *_a: Jail()  # type: ignore[method-assign]
         seen: list[str] = []
 
         def run(argv: list[str], **_: object) -> Ran:
-            seen.append((agent.home / "config.yaml").read_text())
+            seen.append((tmp_path / "trial" / "hermes-home" / "config.yaml").read_text())
             steps = json.loads((tmp_path / "trial" / "out" / "replay-steps.json").read_text())
             done = [{**s, "started": 1.0, "finished": 2.0, "results": ['{"output": "ok"}']} for s in steps]
             (tmp_path / "trial" / "out" / "replay.json").write_text(json.dumps(done))
@@ -576,6 +578,7 @@ def describe_canary_replay():
         assert turns[0]["results"] == ['{"output": "ok"}']
         assert "skills:" in seen[0]
         assert (agent.home / "config.yaml").read_text() == "mine"
+        assert not (tmp_path / "trial" / "hermes-home").exists()
         assert (tmp_path / "trial" / "workspace" / "memory" / "context.md").exists()
 
 
@@ -713,14 +716,21 @@ def describe_canary_report():
                         "started": n * 2.0,
                         "finished": n * 2.0 + 1,
                         "calls": calls,
-                        "results": [json.dumps({"output": "Лимит обращений"}) for _ in calls],
+                        "results": [
+                            json.dumps({"output": "NET-CLOSED" if step["task"] == "net" else "Лимит обращений"})
+                            for _ in calls
+                        ],
                     }
                 )  # type: ignore[union-attr]
             return out
 
         monkeypatch.setattr(memory_r2_canary, "replay", replay)
-        report = memory_r2_canary.canary(object(), ["gate-none", "gate-key"], tmp_path)  # type: ignore[arg-type]
+        from types import SimpleNamespace
+
+        round_ = SimpleNamespace(width=lambda: 2)
+        report = memory_r2_canary.canary(round_, ["gate-none", "gate-key"], tmp_path)  # type: ignore[arg-type]
         assert report["rows"]["gate-none"]["passed"]
+        assert report["rows"]["gate-none"]["network"]["closed"]
         assert not report["rows"]["gate-key"]["passed"]
         assert (tmp_path / "canary.json").exists()
 
@@ -755,3 +765,197 @@ def describe_file_tests():
         assert classify_piece("if [ -f memory/context.md ]", key) == "free"
         assert classify_piece("test -e memory/context.md", key) == "free"
         assert classify_piece("if cat memory/context.md", key) == "memory"
+
+
+def describe_closed_network():
+    def it_refuses_and_logs_a_host_outside_the_list():
+        import socket
+
+        from wcatbench.core.egress import Egress
+
+        egress = Egress(frozenset({"chatgpt.com"}))
+        egress.start()
+        try:
+            client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            client.connect(str(egress.folder / "proxy.sock"))
+            client.sendall(b"CONNECT html.duckduckgo.com:443 HTTP/1.1\r\nHost: html.duckduckgo.com\r\n\r\n")
+            assert client.recv(100).startswith(b"HTTP/1.1 403")
+            client.close()
+            assert (egress.folder / "forward.py").exists()
+        finally:
+            egress.stop()
+        assert egress.refused() == ["html.duckduckgo.com"]
+        assert not egress.folder.exists()
+
+    def it_closes_every_free_row_and_wraps_the_command(tmp_path: Path):
+        from wcatbench.core.egress import INSIDE, MODEL_HOSTS, closed_network
+        from wcatbench.core.jail import Jail
+
+        assert all(row.hosts == frozenset() for row in memory_r2.ROWS.values())
+        with closed_network(Jail(), ["hermes"], Path("/usr/bin/python3"), frozenset(), tmp_path / "e.jsonl") as (
+            jail,
+            argv,
+        ):
+            assert not jail.network
+            assert "--share-net" not in jail.command(argv)
+            assert argv[-2:] == ["--", "hermes"]
+            assert argv[2] == f"{INSIDE}/forward.py"
+        assert {"chatgpt.com", "auth.openai.com"} == MODEL_HOSTS
+        with closed_network(Jail(), ["hermes"], Path("/usr/bin/python3"), None) as (jail, argv):
+            assert jail.network
+            assert argv == ["hermes"]
+
+
+def describe_parallel_sessions():
+    def it_gives_a_session_its_own_home_and_keeps_the_newest_sign_in(tmp_path: Path):
+        from wcatbench.agents.hermes import HermesAgent
+
+        shared = tmp_path / "home"
+        (shared / "cache").mkdir(parents=True)
+        auth = {"credential_pool": {"openai-codex": [{"last_refresh": "2026-11-30T10:00:00Z"}]}}
+        (shared / "auth.json").write_text(json.dumps(auth))
+        (shared / "cache" / "model_catalog.json").write_text("{}")
+        (shared / "state.db").write_text("not copied")
+        agent = HermesAgent(model="m", root=tmp_path / "root", home=shared)
+        twin = agent.for_session(tmp_path / "trial" / "hermes-home")
+        assert twin.inside_home == shared
+        assert twin.home != shared
+        assert sorted(p.name for p in twin.home.iterdir()) == ["auth.json", "cache"]
+        assert twin.jail(tmp_path, tmp_path).env["HERMES_HOME"] == str(shared)
+        auth["credential_pool"]["openai-codex"][0]["last_refresh"] = "2026-12-01T10:00:00Z"
+        (twin.home / "auth.json").write_text(json.dumps(auth))
+        twin.settle_sign_in()
+        assert "2026-12-01" in (shared / "auth.json").read_text()
+
+    def it_backs_off_on_a_limit_then_stops(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        calls: list[int] = []
+
+        def refuse(_sheet: object) -> dict[str, object]:
+            calls.append(1)
+            if len(calls) < 2:
+                raise memory_r2_judge.Blocked("429")
+            return {"verdicts": []}
+
+        monkeypatch.setitem(memory_r2_judge.JUDGES, "claude", refuse)
+        memory_r2_judge.judge_one("claude", {"question": "q1"}, tmp_path, waits=(0,))
+        assert len(calls) == 2
+        assert (tmp_path / "q1.json").exists()
+        calls.clear()
+        monkeypatch.setitem(
+            memory_r2_judge.JUDGES, "claude", lambda _s: (_ for _ in ()).throw(memory_r2_judge.Blocked("x"))
+        )
+        with pytest.raises(memory_r2_judge.Blocked):
+            memory_r2_judge.judge_one("claude", {"question": "q2"}, tmp_path, waits=(0,))
+
+    def it_runs_fewer_at_a_time_when_memory_is_short(monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(memory_r2, "install_tools", list)
+        monkeypatch.setattr(memory_r2, "available_gb", lambda: 5.0)
+        round_ = memory_r2.R2Round.__new__(memory_r2.R2Round)
+        round_.workers, round_.backoffs = 5, []
+        assert round_.width() == 2
+        assert "5.0 GB" in round_.backoffs[0]
+
+
+def describe_relay():
+    def it_runs_reads_hides_the_secret_and_refuses_writes(tmp_path):
+        import subprocess
+
+        from wcatbench.core.relay import Relay, Tool
+
+        cli = tmp_path / "fake-cli"
+        cli.write_text('#!/bin/sh\necho "args: $* key: $FAKE_KEY"\n')
+        cli.chmod(0o755)
+        home = tmp_path / "home"
+        home.mkdir()
+        tool = Tool(
+            argv=(str(cli),),
+            reads=frozenset({"search"}),
+            env={"FAKE_KEY": "m0-secret"},
+            secrets=("m0-secret",),
+            cwd=home,
+            globals={"--json": 0},
+            forbidden=frozenset({"-u", "--user-id", "--base-url"}),
+            temporary_home=True,
+        )
+        relay = Relay({"mem0": tool})
+        relay.start()
+        try:
+            read = subprocess.run(
+                [str(relay.folder / "mem0"), "--json", "search", "смета"], capture_output=True, text=True, check=False
+            )
+            write = subprocess.run(
+                [str(relay.folder / "mem0"), "add", "x"], capture_output=True, text=True, check=False
+            )
+        finally:
+            relay.stop()
+        assert read.returncode == 0
+        assert read.stdout == "args: --json search смета key: ***\n"
+        assert write.returncode == 2
+        assert "only reading" in write.stderr
+        assert not home.exists()
+
+    def it_refuses_every_bypass_the_review_found():
+        from wcatbench.core.relay import Tool, verb_of
+
+        tool = Tool(
+            argv=("mem0",),
+            reads=frozenset({"search", "list", "help"}),
+            globals={"--json": 0, "--agent": 0},
+            forbidden=frozenset({"-u", "--user-id", "--base-url", "--filter"}),
+        )
+        assert verb_of(tool, ["--json", "search", "q"]) == "search"
+        assert verb_of(tool, ["--help"]) == "help"
+        for argv in (
+            ["--json", "add", "search"],
+            ["--agent", "delete", "--all", "list"],
+            ["-o", "json", "search", "q"],
+            ["search", "q", "--base-url", "https://elsewhere.example"],
+            ["search", "q", "--base-url=https://elsewhere.example"],
+            ["search", "q", "-u", "other"],
+            ["search", "q", "-uother"],
+            ["list", "--user-id=other"],
+            ["search", "q", "--filter", "{}"],
+        ):
+            assert verb_of(tool, argv).startswith("refused:"), argv
+
+    def it_refuses_the_bypasses_with_the_rivals_real_lists():
+        from wcatbench.core.relay import Tool, verb_of
+        from wcatbench.pipeline import memory_r2_mem0 as mem0
+        from wcatbench.pipeline import memory_r2_openviking as viking
+
+        mem0_tool = Tool(argv=("mem0",), reads=mem0.READS, globals=mem0.GLOBALS, forbidden=mem0.FORBIDDEN)
+        ov_tool = Tool(argv=("ov",), reads=viking.READS, globals=viking.GLOBALS, forbidden=viking.FORBIDDEN)
+        assert verb_of(mem0_tool, ["--json", "search", "q", "--top-k", "20"]) == "search"
+        assert verb_of(ov_tool, ["-o", "json", "find", "q"]) == "find"
+        for tool, argv in (
+            (mem0_tool, ["--json", "add", "search"]),
+            (mem0_tool, ["search", "q", "--base-url", "https://elsewhere.example"]),
+            (mem0_tool, ["list", "-uother"]),
+            (mem0_tool, ["entity", "list"]),
+            (ov_tool, ["-o", "json", "write", "viking://resources/x"]),
+            (ov_tool, ["find", "q", "--user", "other"]),
+            (ov_tool, ["ls", "viking://", "--sudo"]),
+            (ov_tool, ["rm", "viking://resources/archive"]),
+        ):
+            assert verb_of(tool, argv).startswith("refused:"), argv
+
+    def it_drops_the_words_after_a_help_flag(tmp_path):
+        import subprocess
+
+        from wcatbench.core.relay import Relay, Tool
+
+        cli = tmp_path / "fake-cli"
+        cli.write_text('#!/bin/sh\necho "args: $*"\n')
+        cli.chmod(0o755)
+        relay = Relay({"ov": Tool(argv=(str(cli),), reads=frozenset({"find"}))})
+        relay.start()
+        try:
+            done = subprocess.run(
+                [str(relay.folder / "ov"), "--version", "rm", "viking://resources/archive"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        finally:
+            relay.stop()
+        assert done.stdout == "args: --version\n"

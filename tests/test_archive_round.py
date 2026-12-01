@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import random
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -319,6 +320,20 @@ def describe_archive_round() -> None:
         asked = json.loads((built / dataset_files.QUESTIONS).read_text())
         assert len(asked) == len(bank)
         assert all(q["text"].startswith("что там") for q in asked)
+
+    def it_adds_the_writers_burst_around_an_evidence_message(built: Path) -> None:
+        import pick_keys
+
+        picker = pick_keys.Picker(built, 3)
+        first = next(r for r in picker.by_id.values() if r["kind"] == "message")
+        message = first | {"id": "base", "thread": "burst-test"}
+        at = datetime.fromisoformat(message["timestamp"])
+        near = message | {"id": "near", "timestamp": (at + timedelta(minutes=9)).isoformat()}
+        nearer = message | {"id": "nearer", "timestamp": (at + timedelta(minutes=17)).isoformat()}
+        far = message | {"id": "far", "timestamp": (at + timedelta(minutes=40)).isoformat()}
+        other = message | {"id": "other", "author": "кто-то ещё", "timestamp": near["timestamp"]}
+        picker.by_id |= {r["id"]: r for r in (message, near, nearer, far, other)}
+        assert picker.burst_of(["base"]) == ["near", "nearer"]
 
     def it_keeps_generator_ids_out_of_visible_fields(built: Path) -> None:
         text = (built / "corpus.jsonl").read_text()

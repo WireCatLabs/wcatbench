@@ -39,6 +39,8 @@ Wording rules per key ("flags"):
 - "two_meaning": use one word that has another meaning elsewhere in the owner's life;
 - "misremembered": get one detail slightly wrong (the month or who said it), as people do; the answer stays the same;
 - "two_asks": two questions in one, both answered by this key.
+Never date the question relative to now («сегодня», «вчера», «в прошлом месяце»): he asks weeks or months later,
+so name the day or the month when the question needs one.
 Type meanings: single = one fact; update = what is the current value (it changed); cancel = what happened with the
 plan (it was cancelled); lookalike = the value for this project, not its look-alike; nearname = what this person
 said, not the other person with a near name; temporal = how long between two steps; aggregation = a total over the
@@ -67,7 +69,10 @@ def draw_flags(ids: list[str], seed: int) -> dict[str, dict[str, Any]]:
     return out
 
 
-def write(size_dir: Path, model: str, ledger: llm.Ledger, seed: int) -> list[dict[str, Any]]:
+def write(
+    size_dir: Path, model: str, ledger: llm.Ledger, seed: int, only: set[str] | None = None
+) -> list[dict[str, Any]]:
+    """Every key's question, or with `only` those keys' questions again (a changed key), the others kept."""
     plan = json.loads((size_dir.parent / "world" / "world-a1.json").read_text())
     people = people_index(plan)
     projects = {p["key"]: p["name"] for p in plan["projects"]} | {m["key"]: m["name"] for m in plan["mail_auto"]}
@@ -75,6 +80,8 @@ def write(size_dir: Path, model: str, ledger: llm.Ledger, seed: int) -> list[dic
     flags = draw_flags([k["id"] for k in keys], seed)
     lines = []
     for key in keys:
+        if only is not None and key["id"] not in only:
+            continue
         entity = key["entity"]
         name = projects.get(entity) or (people[entity]["name"] if entity in people else entity)
         item = {
@@ -89,7 +96,7 @@ def write(size_dir: Path, model: str, ledger: llm.Ledger, seed: int) -> list[dic
             "second": bool(flags[key["id"]].get("second")),
         }
         lines.append(json.dumps(item, ensure_ascii=False))
-    raw = size_dir / "questions.raw.txt"
+    raw = size_dir / ("questions.raw.txt" if only is None else f"questions.raw-{'-'.join(sorted(only))}.txt")
     if raw.exists():
         text = raw.read_text()
     else:
@@ -97,6 +104,9 @@ def write(size_dir: Path, model: str, ledger: llm.Ledger, seed: int) -> list[dic
         text = llm.claude(prompt, SYSTEM, model, ledger, "a1-questions", timeout=2400)
         raw.write_text(text)
     got = {q["id"]: q for q in world.parse(text).get("questions", [])}
+    if only is not None:
+        first = world.parse((size_dir / "questions.raw.txt").read_text()).get("questions", [])
+        got = {q["id"]: q for q in first if q["id"] not in only} | {i: q for i, q in got.items() if i in only}
     bank = []
     for key in keys:
         q = got.get(key["id"], {})

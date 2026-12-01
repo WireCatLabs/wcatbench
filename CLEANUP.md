@@ -24,3 +24,21 @@ Things to remove later, one per line: the path, why, the date. Removals happen i
 - /home/leemour/.cache/wcat-bench2/runs/1x/aside-2026-11-30-owner-author: 1x canary output on the store above, and the wcat-a/wcat-b k01 sessions that ran on it. 2026-11-30
 - /home/leemour/.cache/wcat-bench2/runs/1x/aside-2026-11-30-calendar-organizer: gate-key k13 session and its stage-3 verdicts from before the organizer line in gate-key context. 2026-11-30
 - /home/leemour/.cache/wcat-bench2/runs/1x/aside-2026-11-30-key-fixes: stage-3 verdicts on k09, k24, k28, gate-key k28 session and calibration from before the key fixes and the document-writer rule. 2026-11-30
+- /home/leemour/.cache/wcat-bench2/runs/net-check: two real sessions (gate-none, gate-key on k14) that checked the closed network reaches the model. 2026-12-01
+- /home/leemour/.cache/wcat-bench2/runs/1x/aside-2026-12-01-open-network: canary outputs from before the closed network, and one with the probe-marker bug. 2026-12-01
+- /home/leemour/.cache/wcat-bench2/runs/1x/aside-2026-12-01-k28-today: the five k28 sessions and verdicts asked with «сегодня», before the reworded question. 2026-12-01
+- /home/leemour/.cache/wcat-bench2/data/1x-before-2026-12-01-key-fix: 1x key bank and questions before the key-picker fix of 2026-12-01 (burst evidence, near-name check, k08/k09/k28 reworded). 2026-12-01
+- /home/leemour/.cache/wcat-bench2/runs/1x/aside-2026-12-01-before-key-picker: 1x stage-3 trials, status, report and calibration before the key-picker fix and the all-closed rerun. 2026-12-01
+- Mem0 hosted user r2-probe-cap (1 memory, cap probe 2026-12-01): delete in the Mem0 dashboard. 2026-12-01
+- /home/leemour/.cache/wcat-bench2/stores/1x/aside-2026-12-01-mem0-infer-refused: 5 Mem0 infer=True pilot adds, all failed (LLM quota). Hosted user r2-1x-* (no memories) can go in the Mem0 dashboard. 2026-12-01
+- /home/leemour/.cache/wcat-bench2/stores/1x/aside-2026-12-01-openviking-8b-pilot: OpenViking pilot with qwen3-embedding:8b, stopped (270-300 s per embedding call on CPU). 2026-12-01
+- /home/leemour/.cache/wcat-bench2/stores/1x/aside-2026-12-01-openviking-0.6b-pilot: OpenViking 20-file pilot (0.6B embeddings, 151 s). 2026-12-01
+- /var/tmp/wcat-r2-rivals/stores/1x/aside-2026-12-01-openviking-32-vlm: OpenViking build stopped, 257+ summaries failed at 32 concurrent Codex VLM calls. 2026-12-01
+- /home/leemour/.cache/wcat-bench2/runs/1x/aside-2026-12-01-canary-rivals-loose-relay: mem0-b canary before the relay fix (review SEC-1). 2026-12-01
+- /var/tmp/wcat-r2-rivals/stores/1x/aside-2026-12-01-openviking-server-stopped: OpenViking build whose server a mem0-only canary stopped (fixed in stage.py). 2026-12-01
+- /home/leemour/.cache/wcat-bench2/runs/1x/aside-2026-12-01-canary-rivals-mem0-only: mem0-b canary with the strict relay, superseded by the joint rivals canary. 2026-12-01
+- /home/leemour/.cache/wcat-bench2/runs/1x/aside-2026-12-01-stage-3-joint-without-openviking: joint judging before openviking-b ran; superseded. 2026-12-01
+- /home/leemour/.cache/wcat-bench2/runs/1x/aside-2026-12-01-canary-rivals-before-help-fix: rivals canary before the help-flag fix; superseded. 2026-12-01
+- The two OpenViking aside stores above each hold `conf/codex_auth.json` (a copy of the Codex sign-in, mode 600): remove them with their folders (review stage-3-joint-1x). 2026-12-01
+- When round 2 ends: /var/tmp/wcat-r2-rivals/stores/1x/openviking (the live OpenViking store, 58 MB, holds `conf/codex_auth.json`), /var/tmp/wcat-r2-rivals/openviking-0.5.6, /var/tmp/wcat-r2-rivals/mem0-cli and /var/tmp/wcat-r2-rivals/ollama-models (the rivals' installs and the 0.6B and 8B embedding models). 2026-12-01
+- When round 2 ends: Mem0 hosted user r2-1x-d49a1cda-raw (1,498 memories, the mem0-b store), in the Mem0 dashboard. 2026-12-01

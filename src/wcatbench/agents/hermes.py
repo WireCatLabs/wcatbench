@@ -7,14 +7,17 @@ trial folder after the session, so the next session starts with no history and t
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import shutil
 import subprocess  # nosec B404
+import threading
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from wcatbench.core.egress import closed_network
 from wcatbench.core.errors import PermanentError
 from wcatbench.core.jail import Jail
 from wcatbench.core.secrets import keyring_secret
@@ -76,12 +79,23 @@ class Tools:
     env: dict[str, str] = field(default_factory=dict)
     read_only_at: tuple[tuple[Path, str], ...] = ()
     overlays: tuple[tuple[Path, str], ...] = ()
+    # None: the jail shares the host network. A set: no network but the model's hosts and these (core/egress.py).
+    egress: frozenset[str] | None = None
 
 
 def interpreter_root(python: Path) -> Path:
     """The venv's base interpreter lives outside it, so the jail binds its install folder read-only."""
     real = python.resolve()
     return real.parent.parent
+
+
+SIGN_IN_LOCK = threading.Lock()
+
+
+def last_refresh(auth: Path) -> str:
+    """When the Codex sign-in was last refreshed (an ISO time, no secret)."""
+    pool = json.loads(auth.read_text()).get("credential_pool", {}).get("openai-codex", [])
+    return max((str(entry.get("last_refresh") or "") for entry in pool), default="")
 
 
 class HermesAgent:
@@ -100,6 +114,34 @@ class HermesAgent:
         self.model, self.toolsets, self.timeout, self.root, self.home = model, toolsets, timeout, root, home
         self.config = config
         self.python = root / "venv" / "bin" / "python"
+        # Where the home sits inside the jail: a parallel session's own home is mounted at the shared path, so every
+        # session sees the same paths in its prompt.
+        self.inside_home = home
+        self.parent: HermesAgent | None = None
+
+    def for_session(self, folder: Path) -> HermesAgent:
+        """A copy of this agent with its own home seeded from this one, for sessions that run side by side."""
+        folder.mkdir(mode=0o700, parents=True)
+        for entry in self.home.iterdir():
+            if entry.name in KEEP and entry.is_file():
+                shutil.copy2(entry, folder / entry.name)
+        (folder / "cache").mkdir()
+        for entry in (self.home / "cache").iterdir() if (self.home / "cache").exists() else ():
+            if entry.is_file() and entry.name in CACHE_SEED:
+                shutil.copy2(entry, folder / "cache" / entry.name)
+        twin = copy.copy(self)
+        twin.home, twin.parent = folder, self
+        return twin
+
+    def settle_sign_in(self) -> None:
+        """A session that refreshed the sign-in rotated its refresh token: the newer file goes back to the shared home,
+        or the next session would use a spent token."""
+        if self.parent is None:
+            return
+        with SIGN_IN_LOCK:
+            mine, shared = self.home / "auth.json", self.parent.home / "auth.json"
+            if mine.exists() and last_refresh(mine) > last_refresh(shared):
+                shutil.copy2(mine, shared)
 
     def version(self) -> str:
         done = subprocess.run(  # noqa: S603  # nosec B603
@@ -137,14 +179,14 @@ class HermesAgent:
             writable=(
                 (workspace, "/work"),
                 (out, "/out"),
-                (self.home, str(self.home)),
-                (cache, str(self.home / "cache")),
+                (self.home, str(self.inside_home)),
+                (cache, str(self.inside_home / "cache")),
                 *tools.writable,
             ),
             read_only_at=tools.read_only_at,
             overlays=tools.overlays,
             env={
-                "HERMES_HOME": str(self.home),
+                "HERMES_HOME": str(self.inside_home),
                 "CODEX_HOME": "/tmp/codex-empty",  # nosec B108
                 "PYTHONDONTWRITEBYTECODE": "1",
                 **tools.env,
@@ -173,15 +215,19 @@ class HermesAgent:
         started = time.perf_counter()
         outcome = Outcome.COMPLETED
         try:
-            jail = self.jail(workspace, out, tools)
-            done = subprocess.run(  # noqa: S603  # nosec B603
-                jail.command(argv),
-                env=jail.environ() or None,
-                capture_output=True,
-                text=True,
-                timeout=self.timeout,
-                check=False,
-            )
+            hosts = tools.egress if tools else None
+            with closed_network(self.jail(workspace, out, tools), argv, self.python, hosts, out / "egress.jsonl") as (
+                jail,
+                command,
+            ):
+                done = subprocess.run(  # noqa: S603  # nosec B603
+                    jail.command(command),
+                    env=jail.environ() or None,
+                    capture_output=True,
+                    text=True,
+                    timeout=self.timeout,
+                    check=False,
+                )
             stdout, stderr, code = done.stdout, done.stderr, done.returncode
         except subprocess.TimeoutExpired as error:
             stdout = error.stdout.decode() if isinstance(error.stdout, bytes) else (error.stdout or "")
