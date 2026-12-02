@@ -535,3 +535,12 @@ def describe_sizes() -> None:
         for project in ("p0", "p1", "p2"):
             shown = [e["shown"] for e in out if e["project"] == project]
             assert len(set(shown)) == len(shown)
+
+
+def describe_resume() -> None:
+    def it_rewrites_a_batch_marked_done_whose_file_is_empty(tmp_path: Path) -> None:
+        (tmp_path / "b0001.json").write_text("")
+        (tmp_path / "b0002.json").write_text('{"threads": []}')
+        assert not write.readable(tmp_path / "b0001.json")
+        assert write.readable(tmp_path / "b0002.json")
+        assert not write.readable(tmp_path / "b0003.json")

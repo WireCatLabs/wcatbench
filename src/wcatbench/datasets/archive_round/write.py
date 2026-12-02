@@ -387,6 +387,15 @@ def done_batches(path: Path) -> set[str]:
         return {row["batch"] for row in csv.DictReader(handle) if row["status"] == "done"}
 
 
+def readable(path: Path) -> bool:
+    """A batch file that holds JSON. A crash right after a batch was marked done left five empty files at 10x."""
+    try:
+        json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return False
+    return True
+
+
 def check_reply(batch: dict[str, Any], reply: dict[str, Any]) -> str:
     """Problems that make a batch unusable; an empty string means keep it."""
     got = {t["spec"]: t["records"] for t in reply.get("threads", [])}
@@ -438,7 +447,7 @@ def run(
     if not status_path.exists():
         with status_path.open("w", newline="") as handle:
             csv.writer(handle).writerow(STATUS_FIELDS)
-    finished = done_batches(status_path)
+    finished = {b for b in done_batches(status_path) if readable(size_dir / "written" / f"{b}.json")}
     todo = [b for b in all_batches if b["id"] not in finished]
     if limit:
         ledger_path = size_dir / "ledger.json"
