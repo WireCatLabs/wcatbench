@@ -38,7 +38,8 @@ agent:
 
 prompt:
   version: r2-1
-  sha256: efeabf2859f46f90f8f40a29bed5570d2aa79c2fe773f924a9fff2b0090d9597
+  # efeabf28… at registration; the rivals' tool sentences added in #27 changed the hash (AM-7). G0 checks this value.
+  sha256: 21b62c1f947191ae5fdcc982dcd3fabaa3266473080e5806ea9a4fc1f73cade4
   template: "{tool}\n\n{question}\n\nОтветь коротко и назови источник: кто, когда и где это написал или сказал. Не нашёл — так и скажи."
   hard_stop_message: "Лимит обращений к памяти исчерпан (10). Ответь по тому, что уже нашёл."
 
@@ -245,3 +246,11 @@ amendments:
       MAJ-2: the rivals are judged together with the free rows, one sheet per question (stage-3-joint). The mem0-b
       sessions of 2026-12-01 count as its pilot (MAJ-1). OpenViking makes 5 VLM calls at a time, not 32: at 32 the
       Codex subscription refused hundreds of summaries.
+  - id: AM-7
+    date: 2026-12-02
+    what: >-
+      Self-checks (gate G0, G10, provenance). G0 found the prompt sha256 above stale since #27: the hash covers
+      every row's tool sentence, and #27 added the Mem0 and OpenViking sentences. The free rows' prompt text is
+      unchanged (diff of PROMPT and TOOL_SENTENCE between d19769e and #27), so no session is affected. The sha256 is
+      updated, and G0 now compares it before every stage. Reference expectations for 1x are in
+      memory-r2-expectations-1x.json, derived from full31-run-1..3; how they carry over to 10x is in that file.
