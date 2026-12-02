@@ -12,6 +12,12 @@ from wcatbench.pipeline.full_use_report import agreement
 from wcatbench.pipeline.memory_r2_calls import HARD_STOP
 
 BUDGETS = {"Pass@2": 2, "Pass@5": 5, "Acc@10": HARD_STOP}
+# DESIGN 5.2 asks for both forms for every row; the big-output form leads (owner, 2026-12-02, AM-9), since a call that
+# prints a whole store's worth of text is not one look.
+BIG_FORM_NOTE = (
+    "A call's output counts as ⌈characters / 12,000⌉ calls, for every row. Acc@10 is the same in both forms: it is "
+    "limited by the hard stop of 10 calls only."
+)
 # Tool replies that mean a row's search did not run as meant (owner, 2026-12-02): the model service behind it down
 # (OpenViking without its embedder fell back to grep in 79 sessions), a sign-in missing (`wcat show` handing off to an
 # unsigned `tg`), a search mode the store lacks. Over this share of a row's sessions, the next batch waits.
@@ -330,24 +336,20 @@ def render(
         detail = "; ".join(map(str, value.get("detail", [])))[:400] or json.dumps(value.get("agreement", ""))
         lines.append(f"| {name} | {status} | {detail} |")
     judges = sorted({label.split(" ")[0] for row in score.values() for label in row if label != "n"})
-    for judge in judges:
-        lines += ["", f"## Scores, judge {judge} (out of n)", ""]
-        header = "| Row | n | Pass@5 | Pass@5 src | Pass@2 | Pass@2 src | Acc@10 | Acc@10 src | Pass@5 big src |"
-        lines += [header, "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
-        for row, values in score.items():
-            cells = [
-                values.get(f"{judge} {k}")
-                for k in (
-                    "Pass@5 right",
-                    "Pass@5 right+source",
-                    "Pass@2 right",
-                    "Pass@2 right+source",
-                    "Acc@10 right",
-                    "Acc@10 right+source",
-                    "Pass@5 big right+source",
-                )
-            ]
-            lines.append(f"| {row} | {values['n']} | " + " | ".join(str(c) for c in cells) + " |")
+    for form, big in (("big-output form, the headline", " big"), ("plain form", "")):
+        for judge in judges:
+            lines += ["", f"## Scores, judge {judge}, {form} (out of n)", ""]
+            if big:
+                lines += [BIG_FORM_NOTE, ""]
+            header = "| Row | n | Pass@5 | Pass@5 src | Pass@2 | Pass@2 src | Acc@10 | Acc@10 src |"
+            lines += [header, "|---|---:|---:|---:|---:|---:|---:|---:|"]
+            for row, values in score.items():
+                cells = [
+                    values.get(f"{judge} {metric}{big} {kind}")
+                    for metric in ("Pass@5", "Pass@2", "Acc@10")
+                    for kind in ("right", "right+source")
+                ]
+                lines.append(f"| {row} | {values['n']} | " + " | ".join(str(c) for c in cells) + " |")
     lines += ["", "## Calls, tokens and time per row (medians)", ""]
     lines += ["| Row | memory med / P90 | orient. med | chars/call | input tok | output tok | s/task | s/mem call |"]
     lines += ["|---|---|---:|---:|---:|---:|---:|---:|"]

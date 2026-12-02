@@ -343,7 +343,8 @@ def describe_stage_report():
         assert not gates["G4 behaviour"]["ok"]
         text = memory_r2_report.render(1, "1x", ["q1"], score, stats, gates, ["note"])
         assert "| G4 behaviour | FAIL |" in text
-        assert "## Scores, judge gpt" in text
+        assert "## Scores, judge gpt, big-output form, the headline" in text
+        assert text.index("big-output form, the headline") < text.index("## Scores, judge claude, plain form")
 
     def it_catches_a_wrong_gate_and_a_missing_skill():
         results = [result_row("gate-key", "q1", 1, [10]), result_row("wcat-b", "q1", 1, [10])]
@@ -710,6 +711,12 @@ def describe_counting_fixes():
 
     def it_reads_a_spill_file_as_memory():
         assert classify_piece(f"head -c 300 {memory_r2.SPILL[0]}/out-1.log", ARCHIVE) == "memory"
+
+    def it_reads_a_dump_in_the_scratch_folder_as_memory():
+        command = f"python3 -c \"import json; json.load(open('{memory_r2.SCRATCH[0]}/mem0-all.json'))\""
+
+        assert classify_piece(command, memory_r2.VIEWS["mem0"]) == "memory"
+        assert classify_piece(f"cat {memory_r2.SCRATCH[0]}/dump.json", ARCHIVE) == "memory"
 
 
 def describe_shim_state():
