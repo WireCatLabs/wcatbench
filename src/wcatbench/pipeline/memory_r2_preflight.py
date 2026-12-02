@@ -1,0 +1,254 @@
+"""The check before every stage: each row's own search finds a known record through the session's real path (jail,
+shim, relay), each store holds what its build recorded, and no fallback answered in its place.
+
+Owner, 2026-12-02: 79 openviking-b sessions ran with OpenViking's embedder down and fell back to grep unnoticed. So
+the stage stops here when a row's search is not the one it is meant to be. No model is called.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shlex
+import shutil
+import subprocess  # nosec B404
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from wcatbench.core.secrets import service_key
+from wcatbench.pipeline import memory_r2_archive as archive
+from wcatbench.pipeline import memory_r2_mem0 as mem0_
+from wcatbench.pipeline import memory_r2_openviking as viking
+from wcatbench.pipeline.memory_r2 import ROWS, R2Round, folder_digest
+from wcatbench.pipeline.memory_r2_canary import output_of, replay
+from wcatbench.stores.mem0 import Mem0Store
+
+# A single-record question every row answered in all three full31 runs: «9:40» in one Telegram message.
+PROBE_QUESTION = "k26"
+OLLAMA_LOG = viking.OLLAMA_MODELS.parent / "ollama.log"
+SEARCH_ROUTE = re.compile(r"route=/api/v1/search/\w+ status=(\d{3})")
+EMBEDDING_CALL = re.compile(r'\|\s*(\d{3})\s*\|[^\n]*"/v1/embeddings"')
+
+
+@dataclass(frozen=True)
+class Known:
+    query: str
+    marker: str
+
+
+def known(dataset: Path, qid: str = PROBE_QUESTION) -> Known:
+    """The question as the user asks it, and the answer's value (the key's answer reads «<value>: <how>»)."""
+    key = next(k for k in json.loads((dataset / "keys.json").read_text()) if k["id"] == qid)
+    return Known(key["ask"], key["answer"].split(": ", 1)[0])
+
+
+def search_command(kind: str, probe: Known) -> list[str]:
+    query = shlex.quote(probe.query)
+    return {
+        "wcat": [f"wcat search all {query} --json --limit 10", "wcat doctor --json"],
+        "archive": [f"rg -l -F {shlex.quote(probe.marker)} archive"],
+        "mem0": [f"mem0 search {query}"],
+        "openviking": [f"ov -o json find {query}"],
+    }.get(kind, [])
+
+
+def check(name: str, ok: bool, detail: str) -> dict[str, Any]:
+    return {"name": name, "ok": bool(ok), "detail": detail}
+
+
+def parse(output: str) -> dict[str, Any]:
+    """The JSON object a CLI printed, after any `cmd:` line it echoes first and before any hint it adds after."""
+    start = output.find("{")
+    try:
+        found, _ = json.JSONDecoder().raw_decode(output[start:]) if start >= 0 else ({}, 0)
+    except json.JSONDecodeError:
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def wcat_checks(outputs: list[str], probe: Known, messages: int) -> list[dict[str, Any]]:
+    found = parse(outputs[0])
+    items = found.get("items") or []
+    hit = next((i for i in items if probe.marker in str(i.get("excerpt", ""))), None)
+    doctor = (parse(outputs[1]).get("item") or {}).get("store") or {}
+    return [
+        check("search finds the known record", hit is not None, f"{len(items)} items; marker {probe.marker!r}"),
+        check(
+            "found by meaning, not by words only (the embedding model ran)",
+            hit is not None and "meaning" in hit.get("found_by", []),
+            f"found_by {hit.get('found_by') if hit else None}",
+        ),
+        check(
+            "search reports nothing missing but the bench's never-synced chats",
+            bool(found) and not [m for m in found.get("missing") or [] if m.get("field") != "coverage"],
+            f"missing {[m.get('field') for m in found.get('missing') or []]}",
+        ),
+        check(
+            "store healthy and holds every message",
+            (doctor.get("health") or {}).get("ok") is True and doctor.get("messages") == messages,
+            f"health {(doctor.get('health') or {}).get('ok')}, messages {doctor.get('messages')} of {messages}",
+        ),
+    ]
+
+
+def ceiling_checks(outputs: list[str], dataset: Path, store: Path) -> list[dict[str, Any]]:
+    listed = [line for line in outputs[0].splitlines() if line.strip().startswith("archive/")]
+    with tempfile.TemporaryDirectory(prefix="wcat-preflight-") as scratch:
+        written = archive.export_archive(dataset, Path(scratch) / "archive")
+        same = folder_digest(Path(scratch) / "archive") == folder_digest(store / "archive")
+    recorded = json.loads((store / "written.json").read_text())
+    return [
+        check("rg finds the known record", bool(listed), f"{len(listed)} files"),
+        check(
+            "export equals a fresh export of the data",
+            same and written == recorded,
+            f"same files {same}; records {sum(written.values())} vs build {sum(recorded.values())}",
+        ),
+    ]
+
+
+def mem0_held(user: str) -> Any:
+    store = Mem0Store(api_key=service_key("mem0", mem0_.KEYRING_ACCOUNT))
+    store.open(user, Path(tempfile.gettempdir()), datetime.now(UTC))
+    try:
+        return store.describe().get("memories")
+    finally:
+        store.close()
+
+
+def mem0_checks(outputs: list[str], probe: Known, held: Any, recorded: Any) -> list[dict[str, Any]]:
+    return [
+        check(
+            "semantic search finds the known memory",
+            probe.marker in outputs[0] and "Score:" in outputs[0],
+            outputs[0][:160].replace("\n", " "),
+        ),
+        check("memories match the build", held is not None and held == recorded, f"{held} held vs {recorded} at build"),
+    ]
+
+
+def grown(path: Path, offset: int) -> str:
+    if not path.exists():
+        return ""
+    with path.open("rb") as handle:
+        handle.seek(offset)
+        return handle.read().decode(errors="replace")
+
+
+def openviking_checks(outputs: list[str], probe: Known, root: Path, logs: dict[Path, int]) -> list[dict[str, Any]]:
+    found = parse(outputs[0])
+    resources = (found.get("result") or {}).get("resources") or []
+    tool = viking.relay_tool(root)
+    texts = []
+    for item in resources[:5]:
+        done = subprocess.run(  # noqa: S603  # nosec B603
+            [*tool.argv, "read", item["uri"]], env=tool.env, cwd=tool.cwd, capture_output=True, text=True, timeout=60
+        )
+        texts.append(done.stdout)
+    listed = subprocess.run(  # noqa: S603  # nosec B603
+        [*tool.argv, "ls", viking.TARGET, "-s", "-n", "100000", "--limit", "100000"],
+        env=tool.env,
+        cwd=tool.cwd,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    files = sum(line.startswith("viking://") for line in listed.stdout.splitlines())
+    recorded = json.loads((root / "build.json").read_text())["files"]
+    server = [int(s) for s in SEARCH_ROUTE.findall(grown(viking.paths(root)["log"], logs[viking.paths(root)["log"]]))]
+    embedded = [int(s) for s in EMBEDDING_CALL.findall(grown(OLLAMA_LOG, logs[OLLAMA_LOG]))]
+    return [
+        check("embedding endpoint answers", viking.embeds(), f"{viking.OLLAMA} {viking.EMBEDDING['model']}"),
+        check(
+            "semantic find answers with scored resources",
+            found.get("ok") is True and any(float(r.get("score") or 0) > 0 for r in resources),
+            outputs[0][:200].replace("\n", " ") if not resources else f"{len(resources)} resources",
+        ),
+        check(
+            "a top-5 hit holds the known record",
+            any(probe.marker in t for t in texts),
+            f"marker {probe.marker!r} in {sum(probe.marker in t for t in texts)} of {len(texts)}",
+        ),
+        check(
+            "the server searched by vector, no 5xx (its log)",
+            bool(server) and all(s < 500 for s in server),
+            f"search statuses {server}",
+        ),
+        check(
+            "the query was embedded (Ollama's log)",
+            bool(embedded) and all(s == 200 for s in embedded),
+            f"embedding statuses {embedded}",
+        ),
+        check("resources match the build", files == recorded, f"{files} held vs {recorded} at build"),
+    ]
+
+
+def row_checks(round_: R2Round, name: str, into: Path, probe: Known) -> dict[str, Any]:
+    row = ROWS[name]
+    commands = search_command(row.kind, probe)
+    started = time.monotonic()
+    if not commands:
+        return {"checks": [], "passed": True, "seconds": 0.0, "note": "no store: nothing to search"}
+    root = viking.root_for(round_.size)
+    logs = {p: p.stat().st_size if p.exists() else 0 for p in (viking.paths(root)["log"], OLLAMA_LOG)}
+    steps = [{"task": "preflight", "fresh": n == 0, "calls": [{"command": c}]} for n, c in enumerate(commands)]
+    trial = into / name
+    turns = replay(round_, row, trial, steps)
+    outputs = [output_of(r) for turn in turns for r in turn["results"]]
+    (trial / "outputs.json").write_text(json.dumps(outputs, ensure_ascii=False, indent=1))
+    if row.kind == "wcat":
+        messages = sum(r["kind"] == "message" for r in archive.load(round_.dataset))
+        checks = wcat_checks(outputs, probe, messages)
+    elif row.kind == "archive":
+        checks = ceiling_checks(outputs, round_.dataset, round_.stores / "ceiling")
+    elif row.kind == "mem0":
+        recorded = json.loads((round_.stores / "mem0-raw" / "build.json").read_text()).get("memories")
+        checks = mem0_checks(outputs, probe, mem0_held(mem0_.user_for(round_.dataset) + "-raw"), recorded)
+    else:
+        checks = openviking_checks(outputs, probe, root, logs)
+    shutil.rmtree(trial / "hermes-home-after", ignore_errors=True)
+    return {
+        "checks": checks,
+        "passed": all(c["ok"] for c in checks),
+        "seconds": round(time.monotonic() - started, 1),
+    }
+
+
+def preflight(round_: R2Round, rows: list[str], into: Path, qid: str = PROBE_QUESTION) -> dict[str, Any]:
+    """Every row side by side; the rivals' relay and servers must already run, as for the sessions."""
+    probe = known(round_.dataset, qid)
+    started = time.monotonic()
+    into.mkdir(parents=True, exist_ok=True)
+
+    def one(name: str) -> dict[str, Any]:
+        try:
+            return row_checks(round_, name, into, probe)
+        except Exception as error:  # noqa: BLE001  # a broken path is a failed check, not a crash
+            return {"checks": [check("ran", False, f"{type(error).__name__}: {error}"[:400])], "passed": False}
+
+    with ThreadPoolExecutor(max_workers=max(1, len(rows))) as pool:
+        done = dict(zip(rows, pool.map(one, rows), strict=True))
+    result = {
+        "question": qid,
+        "query": probe.query,
+        "marker": probe.marker,
+        "rows": done,
+        "passed": all(r["passed"] for r in done.values()),
+        "seconds": round(time.monotonic() - started, 1),
+    }
+    (into / "preflight.json").write_text(json.dumps(result, ensure_ascii=False, indent=1))
+    return result
+
+
+def failures(result: dict[str, Any]) -> list[str]:
+    return [
+        f"{row}: {c['name']} ({c['detail']})"
+        for row, value in result["rows"].items()
+        for c in value["checks"]
+        if not c["ok"]
+    ]

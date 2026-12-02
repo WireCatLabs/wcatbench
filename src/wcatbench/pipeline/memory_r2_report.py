@@ -4,6 +4,7 @@ mechanical gates G1–G7 (G8 is the reviewer's file). None of the gates looks at
 from __future__ import annotations
 
 import json
+import re
 import statistics
 from typing import Any
 
@@ -11,6 +12,16 @@ from wcatbench.pipeline.full_use_report import agreement
 from wcatbench.pipeline.memory_r2_calls import HARD_STOP
 
 BUDGETS = {"Pass@2": 2, "Pass@5": 5, "Acc@10": HARD_STOP}
+# Tool replies that mean a row's search did not run as meant (owner, 2026-12-02): the model service behind it down
+# (OpenViking without its embedder fell back to grep in 79 sessions), a sign-in missing (`wcat show` handing off to an
+# unsigned `tg`), a search mode the store lacks. Over this share of a row's sessions, the next batch waits.
+TOOL_ERRORS = {
+    "model service down": re.compile(r"Upstream model service unavailable|Circuit breaker is OPEN"),
+    "connection refused": re.compile(r"Connection refused|Connect call failed|Errno 111"),
+    "sign-in missing": re.compile(r"authentication_error|no session for profile"),
+    "search mode not supported": re.compile(r"is not supported by the configured"),
+}
+TOOL_ERROR_SHARE = 0.10
 
 
 def median(values: list[float]) -> float | None:
@@ -191,6 +202,32 @@ def gates(
         out["G7 judges"] = {"ok": False, "detail": ["fewer than two judges ran"]}
     out["G8 review"] = {"ok": None, "detail": ["reviews/stage-<n>-1x.md by an independent agent"]}
     return out
+
+
+def tool_errors(outputs: list[tuple[str, str, str]]) -> dict[str, dict[str, Any]]:
+    """Per row, from (row, question, the tools' replies): the sessions whose replies show an error pattern."""
+    rows: dict[str, dict[str, Any]] = {}
+    for row, question, text in outputs:
+        entry = rows.setdefault(row, {"sessions": 0, "hit": 0, "patterns": {}})
+        entry["sessions"] += 1
+        found = [name for name, pattern in TOOL_ERRORS.items() if pattern.search(text)]
+        entry["hit"] += bool(found)
+        for name in found:
+            entry["patterns"].setdefault(name, []).append(question)
+    for entry in rows.values():
+        entry["share"] = round(entry["hit"] / entry["sessions"], 3)
+        entry["ok"] = entry["share"] <= TOOL_ERROR_SHARE
+    return rows
+
+
+def tool_error_gate(found: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    detail = [
+        f"{row}: {e['hit']}/{e['sessions']} sessions; "
+        + ", ".join(f"{name} in {len(qs)} ({' '.join(qs[:6])})" for name, qs in e["patterns"].items())
+        for row, e in found.items()
+        if e["hit"]
+    ]
+    return {"ok": all(e["ok"] for e in found.values()), "detail": detail, "share": TOOL_ERROR_SHARE}
 
 
 # Checked apart from the judge masks, so a word the masks miss still shows (review BUG-5).
