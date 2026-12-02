@@ -3,10 +3,14 @@
   uv run python -I scripts/memory-r2/stage.py build     --dataset <dir> --size 1x
   uv run python -I scripts/memory-r2/stage.py canary    --dataset <dir> --size 1x
   uv run python -I scripts/memory-r2/stage.py calibrate --dataset <dir> --size 1x --questions q1,q2,...
+  uv run python -I scripts/memory-r2/stage.py preflight --dataset <dir> --size 1x --rows wcat-b,openviking-b
   uv run python -I scripts/memory-r2/stage.py stage     --dataset <dir> --size 1x --stage 1 --questions q1,q2
 
 A stage refuses to start without a passed canary and a passed calibration for its questions, and without the
-previous stage's review starting with `verdict: go`. Results go to <ROOT>/runs/<size>/stage-<n>/.
+previous stage's review starting with `verdict: go`, and while <ROOT>/runs/<size>/HALT.md exists. Before any session
+the preflight runs every row's own search on a known record (memory_r2_preflight); a failure stops the stage. A batch
+whose tool replies show errors in over 10% of a row's sessions writes HALT.md: the next batch waits until someone
+has read it and moved it aside. Results go to <ROOT>/runs/<size>/stage-<n>/.
 """
 
 from __future__ import annotations
@@ -20,13 +24,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from wcatbench.agents.hermes import HermesAgent
+from wcatbench.agents.hermes import HermesAgent, tool_activity
 from wcatbench.core.errors import PermanentError
 from wcatbench.core.relay import Relay
 from wcatbench.pipeline import memory_r2_canary as canary_
 from wcatbench.pipeline import memory_r2_judge as judge
 from wcatbench.pipeline import memory_r2_mem0 as mem0_
 from wcatbench.pipeline import memory_r2_openviking as viking
+from wcatbench.pipeline import memory_r2_preflight as preflight_
 from wcatbench.pipeline import memory_r2_report as report
 from wcatbench.pipeline.memory_r2 import HERMES_CONFIG, ROOT, ROWS, STORES, R2Round
 
@@ -94,6 +99,33 @@ def canary(args: argparse.Namespace) -> dict[str, Any]:
     return result
 
 
+def preflight(args: argparse.Namespace, round_: R2Round | None = None, into: Path | None = None) -> dict[str, Any]:
+    """Every row's own search on a known record. Run alone, it starts and stops the rivals' relay itself."""
+    own = round_ is None
+    round_ = round_ or build(args)
+    rows = rows_of(args)
+    if own:
+        start_relay(round_, rows, Path(args.dataset))
+    try:
+        result = preflight_.preflight(round_, rows, into or ROOT / "runs" / args.size / "preflight")
+    finally:
+        if own:
+            stop_rivals(round_, rows, args.size)
+    for name, row in result["rows"].items():
+        failed = [c["name"] for c in row["checks"] if not c["ok"]]
+        print(name, f"FAIL {failed}" if failed else "pass", f"{row.get('seconds', '?')} s")
+    print("preflight", "PASSED" if result["passed"] else "FAILED", f"{result['seconds']} s")
+    return result
+
+
+def stop_rivals(round_: R2Round, rows: list[str], size: str) -> None:
+    if round_.relay:
+        round_.relay.stop()
+        round_.relay = None
+    if any(ROWS[r].kind == "openviking" for r in rows):
+        viking.stop(viking.root_for(size))
+
+
 def calibrate(args: argparse.Namespace) -> dict[str, Any]:
     bank = judge.Bank(Path(args.dataset))
     questions = args.questions.split(",")
@@ -140,16 +172,21 @@ def stage(args: argparse.Namespace) -> int:
         print(error)
         return 2
     round_ = build(args)
-    started = time.monotonic()
     row_names = rows_of(args)
     start_relay(round_, row_names, Path(args.dataset))
     try:
+        checked = preflight(args, round_, folder / "preflight")
+        if not checked["passed"]:
+            (folder / "BLOCKED.md").write_text(
+                "# Stage blocked by the preflight, before any session\n\n"
+                + "\n".join(f"- {f}" for f in preflight_.failures(checked))
+                + f"\n\nDetails: {folder / 'preflight' / 'preflight.json'}\n"
+            )
+            return 2
+        started = time.monotonic()
         results = round_.go(row_names, questions)
     finally:
-        if round_.relay:
-            round_.relay.stop()
-        if any(ROWS[r].kind == "openviking" for r in rows_of(args)):
-            viking.stop(viking.root_for(args.size))
+        stop_rivals(round_, row_names, args.size)
     session_seconds = time.monotonic() - started
     bank = judge.Bank(Path(args.dataset))
     rng = random.Random(f"stage-{args.stage}")  # noqa: S311  # nosec B311
@@ -178,6 +215,8 @@ def stage(args: argparse.Namespace) -> int:
     unanswerable = {q for q in questions if bank.slot(q).get("type") == "unanswerable"}
     sheets_text = "\n".join(a["text"] for s in sheets for a in s["answers"])
     gates = report.gates(results, verdicts, stats, unanswerable, sheets_text, None)
+    replies = [(r["row"], r["question"], tool_replies(round_.trial(ROWS[r["row"]], r["question"]))) for r in results]
+    gates["G9 tool errors"] = report.tool_error_gate(report.tool_errors(replies))
     review = ROOT / "reviews" / f"{folder.name}-{args.size}.md"
     newest = max((datetime.fromisoformat(r["finished"]).timestamp() for r in results), default=0.0)
     if review.exists():
@@ -203,6 +242,8 @@ def stage(args: argparse.Namespace) -> int:
         f"Wall time of this run: sessions {session_seconds:.0f} s ({len(results)} sessions, cached ones included, "
         f"{round_.workers} at a time), judging {judge_seconds:.0f} s ({len(sheets)} sheets per judge, "
         f"{judge.JUDGE_WORKERS} at a time per judge). The review's time is in reviews/.",
+        f"Preflight: every row's own search found the known record ({checked['question']}, «{checked['marker']}») "
+        f"and every store matched its build, in {checked['seconds']} s ({folder / 'preflight' / 'preflight.json'}).",
         "",
         "Run dates (UTC) per row: "
         + "; ".join(
@@ -215,7 +256,20 @@ def stage(args: argparse.Namespace) -> int:
     ]
     (folder / "REPORT.md").write_text(report.render(args.stage, args.size, questions, score, stats, gates, notes))
     print(folder / "REPORT.md")
+    if not gates["G9 tool errors"]["ok"]:
+        (runs / "HALT.md").write_text(
+            f"# Next batch waits: tool errors over {report.TOOL_ERROR_SHARE:.0%} of a row's sessions\n\n"
+            f"Batch: {folder / 'REPORT.md'}\n\n"
+            + "\n".join(f"- {d}" for d in gates["G9 tool errors"]["detail"])
+            + "\n\nRead the transcripts, fix or explain the cause, then move this file aside to start the next stage.\n"
+        )
+        print(f"tool errors over the limit: {runs / 'HALT.md'}")
+        return 3
     return 0
+
+
+def tool_replies(trial: Path) -> str:
+    return str(tool_activity(trial / "hermes-home-after")["outputs"])
 
 
 def inputs_state(runs: Path, dataset: Path, suffix: str = "") -> list[str]:
@@ -254,6 +308,8 @@ def inputs_state(runs: Path, dataset: Path, suffix: str = "") -> list[str]:
 
 def gate_files(runs: Path, number: int, questions: list[str], suffix: str = "") -> list[str]:
     problems = []
+    if (runs / "HALT.md").exists():
+        problems.append(f"the last batch stopped the next one: {runs / 'HALT.md'}")
     for name in canaries(suffix):
         canary_file = runs / name / "canary.json"
         if not canary_file.exists() or not json.loads(canary_file.read_text()).get("passed"):
@@ -275,7 +331,8 @@ def gate_files(runs: Path, number: int, questions: list[str], suffix: str = "") 
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument(
-        "step", choices=["build", "mem0-build", "openviking-build", "canary", "calibrate", "keycheck", "stage"]
+        "step",
+        choices=["build", "mem0-build", "openviking-build", "canary", "calibrate", "keycheck", "preflight", "stage"],
     )
     parser.add_argument("--limit", type=int, default=0, help="openviking-build: add only this many files (a pilot)")
     parser.add_argument("--pilot", action="store_true", help="mem0-build: only the pilot units")
@@ -300,6 +357,8 @@ def main() -> int:
         return 0
     if args.step == "canary":
         return 0 if canary(args)["passed"] else 1
+    if args.step == "preflight":
+        return 0 if preflight(args)["passed"] else 1
     if args.step == "calibrate":
         return 0 if calibrate(args)["passed"] else 1
     if args.step == "keycheck":

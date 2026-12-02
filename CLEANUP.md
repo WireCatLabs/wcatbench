@@ -47,4 +47,3 @@ Things to remove later, one per line: the path, why, the date. Removals happen i
 - /home/leemour/.cache/wcat-bench2/runs/1x/aside-2026-12-01-openviking-without-ollama (416 MB): 79 openviking-b sessions that ran with the embedder down, their verdicts and the runs' old reports; rerun in FULL-31. 2026-12-01
 - /var/tmp/wcat-r2-rivals/run1-results-before-fixes.jsonl, /var/tmp/wcat-r2-rivals/ov-broken.txt, /var/tmp/wcat-r2-rivals/full31-tables.md and /var/tmp/wcat-r2-rivals/full31.py: FULL-31 working files (the tables are copied into FULL-31.md). 2026-12-01
 - When round 2 ends: /home/leemour/.cache/wcat-bench2/runs/1x/repeat-1 and repeat-2 (runs 2 and 3 of FULL-31; keep while FULL-31 is in use). 2026-12-01
-- After PR feat/r2-full31 merges: the worktree /var/tmp/wcat-r2-rivals/wt-full31 and its local branch. 2026-12-01
