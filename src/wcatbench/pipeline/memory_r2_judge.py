@@ -263,7 +263,7 @@ class Bank:
 # asked «сегодня» and every row answered for the wrong day, 2026-12-01).
 RELATIVE_TIME = re.compile(
     r"(?<!\w)(сегодн\w*|вчера\w*|завтра\w*|позавчера\w*|послезавтра\w*|на днях|недавн\w*|"
-    r"в последний раз|(?:на|за|в|с)\s+(?:эт|прошл|следующ|текущ)\w*\s+(?:недел|месяц|год|квартал)\w*|"
+    r"(?:на|за|в|с)\s+(?:эт|прошл|следующ|текущ)\w*\s+(?:недел|месяц|год|квартал)\w*|"
     r"today|yesterday|tomorrow|recently|(?:this|last|next) (?:week|month|year))(?!\w)",
     re.IGNORECASE,
 )

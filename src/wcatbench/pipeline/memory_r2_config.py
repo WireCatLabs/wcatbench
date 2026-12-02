@@ -29,10 +29,11 @@ from wcatbench.pipeline.memory_r2_provenance import REPO, bank_sha, counting_sha
 
 ROUND_CONFIG = REPO / "configs" / "rounds" / "memory-r2.yml"
 JUDGE_TEXT = REPO / "configs" / "judges" / "memory-r2.md"
-G0_BLOCK = re.compile(r"^g0:\n((?:[ \t]+.*\n?)+)", re.MULTILINE)
+G0_BLOCK = re.compile(r"^g0:\n((?:[ \t]+.*\n?|[ \t]*\n)+)", re.MULTILINE)
 # What a row kind needs declared: a key of another kind's row is not checked when that row does not run.
 KIND_PREFIX = {"wcat": "wcat.", "mem0": "mem0.", "openviking": "openviking."}
-BOOKKEEPING = ("rows", "network", "previous", "amendment", "blocked")
+# Recorded but not compared: any edit of the yml changes its hash, and the `g0` block holds what matters in it.
+BOOKKEEPING = ("rows", "network", "previous", "amendment", "blocked", "round_config_sha256")
 
 
 def declared(text: str) -> dict[str, str]:

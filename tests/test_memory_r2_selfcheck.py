@@ -318,3 +318,8 @@ class DescribeAllRowsFail:
         found = expect.check(reference, other)
         assert [d["where"] for d in found["report"] if d["kind"] == "all rows fail"] == ["q5"]
         assert found["ok"] is True
+
+
+def test_a_blank_line_in_the_g0_block_keeps_the_keys_after_it():
+    text = "g0:\n  tz: UTC\n\n  mem0.infer: false\namendments:\n  - id: AM-1\n"
+    assert config.declared(text) == {"tz": "UTC", "mem0.infer": "false"}

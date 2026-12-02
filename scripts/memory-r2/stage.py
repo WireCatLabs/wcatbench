@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import random
 import signal
 import sys
@@ -182,8 +183,14 @@ def stage(args: argparse.Namespace) -> int:
         return 2
     round_ = build(args)
     row_names = rows_of(args)
-    # The watchdog stops a stage with SIGTERM: exit through `finally`, so the rivals' servers stop too.
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+
+    def stopped(*_: object) -> None:
+        # The watchdog stops a stage with SIGTERM. The session pool would wait for every queued session, so the
+        # rivals' servers (their own process sessions, out of the watchdog's reach) are stopped here, then exit.
+        stop_rivals(round_, row_names, args.size)
+        os._exit(143)
+
+    signal.signal(signal.SIGTERM, stopped)
     try:
         try:
             start_relay(round_, row_names, Path(args.dataset))
