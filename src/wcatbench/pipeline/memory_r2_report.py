@@ -206,7 +206,7 @@ def gates(
         }
     else:
         out["G7 judges"] = {"ok": False, "detail": ["fewer than two judges ran"]}
-    out["G8 review"] = {"ok": None, "detail": ["reviews/stage-<n>-1x.md by an independent agent"]}
+    out["G8 review"] = {"ok": None, "detail": ["reviews/stage-<n>-<size>.md by an independent agent"]}
     return out
 
 
