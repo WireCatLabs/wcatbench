@@ -87,7 +87,8 @@ ORG_SHARE = 0.3
 DEBIT_SHARE = 0.85
 # A change, cancellation, sequel or linked step follows its first event within this many days (review BUG-3).
 FOLLOW = (6, 90)
-SECOND_PLACE = 0.2  # a standalone event also said in a second thread later
+SECOND_PLACE = 0.2
+MEETING = ("calendar", "video", "transcript", "call")  # a standalone event also said in a second thread later
 
 
 def place(spec: dict[str, Any], chats: dict[str, dict[str, Any]]) -> str:
@@ -220,7 +221,12 @@ class Assign:
             rel = self.rng.choice([r for r, n in want.items() if made[r] < n])
             if rel in ("update", "cancel", "sequel", "link"):
                 project = self.rng.choice(projects)
-                first = self.pick(self.open(project=project, no_auto=True))
+                pool = self.open(project=project, no_auto=True)
+                if rel == "cancel":
+                    # A meeting, call or calendar event happens on its own date: cancelling it weeks later is
+                    # nonsense (review data-10x DATA-6).
+                    pool = [s for s in pool if family(s) not in MEETING]
+                first = self.pick(pool)
                 if not first:
                     continue
                 start = date.fromisoformat(first["date"])
@@ -397,7 +403,9 @@ a call, a meeting, a document, a note, a task or a payment. For every slot write
   - "update": side b changes the value of side a (same subject, a later date, another value: the text of b says what
     changed);
   - "cancel": side b cancels side a (same subject; b has no value of its own: its value is the word that says it is
-    cancelled, «отменили», «не будет», «отказались»);
+    cancelled, «отменили», «не будет», «отказались»); side a plans something for later than side b's date
+    ("cancelled_on"): a month, a season or a date after it, never a weekday, «завтра» or a clock time, so the plan
+    has not happened yet when it is cancelled;
   - "lookalike": a and b are the same subject in two look-alike projects (b copies a's subject word for word), with
     different values;
   - "oneside": a subject that this project has and its look-alike project ("absent") does not; nothing in the text
@@ -418,7 +426,12 @@ Slots:
 """
 
 
-def slot_line(event: dict[str, Any], plan: dict[str, Any], by_id: dict[str, dict[str, Any]]) -> str:
+def slot_line(
+    event: dict[str, Any],
+    plan: dict[str, Any],
+    by_id: dict[str, dict[str, Any]],
+    by_event: dict[str, dict[str, Any]] | None = None,
+) -> str:
     people = people_index(plan)
     chats = {c["key"]: c for c in plan["chats"]}
 
@@ -438,6 +451,8 @@ def slot_line(event: dict[str, Any], plan: dict[str, Any], by_id: dict[str, dict
     for name in ("side", "pair", "absent", "series", "direction"):
         if event.get(name):
             item[name] = event[name]
+    if by_event and event["rel"] == "cancel" and event.get("side") == "a" and event.get("pair") in by_event:
+        item["cancelled_on"] = by_event[event["pair"]]["date"]
     if event.get("counterparty"):
         item["counterparty"] = who(event["counterparty"])
     return json.dumps(item, ensure_ascii=False)
@@ -492,11 +507,12 @@ def fill(
         "people": [{k: p.get(k) for k in ("key", "name", "short", "role", "org", "projects")} for p in plan["people"]],
     }
     prefix = usage_prefix(size_dir.name)
+    by_event = {e["id"]: e for e in events}
 
     def one(n: int, chunk: list[dict[str, Any]]) -> None:
         path = raw_dir / f"fill-{n + 1:02d}.json"
         projects = {e.get("project") for e in chunk}
-        lines = "\n".join(slot_line(e, plan, by_spec) for e in chunk)
+        lines = "\n".join(slot_line(e, plan, by_spec, by_event) for e in chunk)
         prompt = FILL.format(
             world=json.dumps(slim, ensure_ascii=False),
             story=json.dumps([s for s in story if s["project"] in projects][:40], ensure_ascii=False),
@@ -578,6 +594,10 @@ def values(size_dir: Path, events: list[dict[str, Any]], seed: int) -> tuple[lis
     problems = []
     taken: set[str] = set()
     taken_in: set[tuple[str, str]] = set()
+    # Ledger-wide uniqueness pushed 10x counts to the tail (median 303 against 45.5 at 1x, review data-10x DATA-7):
+    # past 10x a value is unique only within its entity, which is what the uniqueness check reads. 1x and 10x keep
+    # the rule their written records were made with.
+    wide = UNIQUE_TRIES if size_dir.name in ("1x", "10x") else 0
     by_id = {e["id"]: e for e in events}
     out = []
     for event in events:
@@ -609,9 +629,9 @@ def values(size_dir: Path, events: list[dict[str, Any]], seed: int) -> tuple[lis
                 # the uniqueness check reads; past that, only different from its pair.
                 clash = (
                     shown in taken
-                    if tries <= UNIQUE_TRIES
+                    if tries <= wide
                     else (scope, shown) in taken_in
-                    if tries <= 10 * UNIQUE_TRIES
+                    if tries <= wide + 10 * UNIQUE_TRIES
                     else False
                 )
                 if not (clash or same_pair) or (kinds[0] in ("TIME", "DATE") and not same_pair):

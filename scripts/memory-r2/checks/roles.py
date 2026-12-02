@@ -90,6 +90,16 @@ def check(data: Data) -> Result:
                 row[f"ks_{name}"] = round(d, 3)
                 if len(planted) >= MIN_PLANTED and d > 0.15:
                     problems.append(f"{kind}: KS D {d:.2f} on {name}, above 0.15")
+        if planted:
+            # Counted by chat or thread, not by record (reported, no gate): a key sample of 30 to 50 records often
+            # sits in a dozen chats, and every record of a chat shares its size (review data-10x DATA-15).
+            mine = {r["thread"] for r in planted}
+            others = {r["thread"] for r in records} - mine
+            row["threads_with_keys"] = len(mine)
+            if others:
+                row["ks_thread_size_by_thread (reported)"] = round(
+                    ks([float(thread_size[t]) for t in mine], [float(thread_size[t]) for t in others]), 3
+                )
         numbers[kind] = row
     months: dict[str, list[bool]] = defaultdict(list)
     for record in data.corpus:

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import random
 import sys
 from collections import Counter, defaultdict
@@ -34,7 +35,7 @@ from checks.common import BURST_GAP, Data, bursts, has_form, lemmas
 
 from wcatbench.core import dataset_files
 from wcatbench.core.types import AnswerKey, DatasetManifest, Privacy
-from wcatbench.datasets.archive_round.ledger import entity_of
+from wcatbench.datasets.archive_round.ledger import MONTHS, entity_of
 
 QUOTA = {
     "single": 7,
@@ -73,9 +74,44 @@ AIM = {
     "task": 3,
 }
 KIND_CAP = 0.20
+# At 10x and 100x (review data-10x DATA-8, DATA-9): each rare kind holds the evidence of at least one key, and about
+# 30 % of the keys with evidence are older than a year (design 4.2).
+RARE = ("call", "transcript", "task")
+OLD_SHARE = 0.3
+RECENT = "2025-11-16"
+# A subject shared this much with a record about the asked project makes an unanswerable key answerable (DATA-1, 2).
+TOPIC_SHARE = 0.6
+# Words that tie a plan to a near day: a cancellation days later comes after the plan already happened (DATA-6).
+NEAR_DAY = {
+    "завтра",
+    "послезавтра",
+    "сегодня",
+    "вечером",
+    "утром",
+    "понедельник",
+    "вторник",
+    "среда",
+    "четверг",
+    "пятница",
+    "суббота",
+    "воскресенье",
+    "выходной",
+    "выходные",
+    "праздник",
+    "праздничный",
+    "каникулы",
+    "новогодний",
+}
+MEETING = ("calendar", "video", "transcript", "call")
 # Evidence plus traps per month above 10x (the roles check, design review M6).
 MONTH_CAP = 0.05
 STOP = {"и", "в", "на", "с", "по", "за", "не", "до", "от", "для", "у", "к", "о"}
+
+
+def signature(cand: dict[str, Any]) -> str:
+    """A key by its evidence events (by its lure when it has none), the same before numbering and after a near-value
+    trap is added."""
+    return "+".join(cand["evidence"]) or "lure:" + cand["traps"][0][0]
 
 
 def distinctive(form: str) -> bool:
@@ -102,6 +138,12 @@ class Picker:
         self.kind_count = Counter(r["kind"] for r in corpus)
         self.month_count = Counter(r["timestamp"][:7] for r in corpus)
         self.large = folder.name in ("10x", "100x")
+        # Keys the agent check found a second answer for, by their events (scripts/memory-r2/second_answers.py).
+        self.flagged: set[str] = set()
+        for path in sorted((folder / "second-answers").glob("*.json")) if (folder / "second-answers").exists() else []:
+            verdict = json.loads(path.read_text())
+            if verdict.get("flag"):
+                self.flagged.add(verdict["signature"])
         self.quota = QUOTA_A3 if self.large else QUOTA
         self.rejected: Counter[str] = Counter()
 
@@ -234,11 +276,47 @@ class Picker:
         options.sort(key=lambda e: e.get("number") != ev[0].get("number"))
         return str(options[0]["id"])
 
+    def topic_records(self, event: dict[str, Any], entity: str | None, allowed: set[str]) -> list[str]:
+        """Records outside `allowed` that name the entity and share most of the event's subject. For an unanswerable
+        key any such record may answer it (review data-10x DATA-1, DATA-2). For answerable keys words alone do not
+        tell a second answer from talk around the topic, so the agent check (second_answers.py) decides those."""
+        subject = lemmas(event.get("subject", "")) - STOP
+        if not subject or not entity:
+            return []
+        need = max(min(2, len(subject)), math.ceil(TOPIC_SHARE * len(subject)))
+        return [
+            rid
+            for rid, record in self.by_id.items()
+            if rid not in allowed and len(subject & self.data.lemmas_of(record)) >= need and self.mentions(rid, entity)
+        ]
+
+    def late_cancel(self, cancel: dict[str, Any]) -> bool:
+        """A cancellation dated after the plan it cancels already took place (DATA-6): the plan was a meeting on its
+        own date, named a near day or a clock time, or named a date that had passed."""
+        plan = self.ledger[cancel["pair"]]
+        gap = (date.fromisoformat(cancel["date"]) - date.fromisoformat(plan["date"])).days
+        if plan["family"] in MEETING:
+            return True
+        if plan.get("number") == "TIME" or (lemmas(plan.get("text", "")) & NEAR_DAY and gap > 3):
+            return True
+        shown = plan.get("shown") if plan.get("number") == "DATE" else None
+        if shown:
+            day, month = shown.split()
+            year = int(plan["date"][:4]) + (MONTHS.index(month) + 1 < int(plan["date"][5:7]))
+            return date(year, MONTHS.index(month) + 1, int(day)).isoformat() < cancel["date"]
+        return False
+
+    def old(self, cand: dict[str, Any]) -> bool:
+        rids = [rid for i in cand["evidence"] for rid in self.records[i]]
+        return bool(rids) and all(self.by_id[rid]["timestamp"][:10] < RECENT for rid in rids)
+
     def same_subject(self, a: dict[str, Any], b: dict[str, Any]) -> bool:
         """A pair's trap competes only when both sides talk about the same thing (review BUG-2)."""
         return bool((lemmas(a.get("subject", "")) - STOP) & (lemmas(b.get("subject", "")) - STOP))
 
     def check(self, cand: dict[str, Any], used_events: set[str], used_records: set[str]) -> str:
+        if signature(cand) in self.flagged:
+            return "second answer (agent check)"
         ids = cand["evidence"] + [t for t, _ in cand["traps"]]
         if set(ids) & used_events:
             return "overlap"
@@ -254,15 +332,25 @@ class Picker:
             target = self.ledger[cand["evidence"][0]]
             if not any(self.mentions(rid, self.entity(target)) for rid in self.records[target["id"]]):
                 return "near-name person not in the evidence"
+        if cand["type"] == "cancel" and self.late_cancel(self.ledger[cand["evidence"][0]]):
+            return "cancel after the plan"
+        # An event said in two threads may be said two ways (DATA-5, k26: the scarf was for mom in one, for Мила in
+        # the other).
+        if cand["type"] in ("single", "update", "lookalike", "nearname") and any(
+            len(self.ledger[i].get("places") or []) > 1 for i in cand["evidence"]
+        ):
+            return "said in two threads"
         if cand["type"] == "unanswerable":
             lure = self.ledger[cand["traps"][0][0]]
             asked = cand["asked"]
-            subject = lemmas(lure.get("subject", "")) - STOP
+            # A lure that names no project is no look-alike: nothing tells the reader it is not the asked one
+            # (review data-10x-keys-4, KEY4-3).
+            if not any(self.mentions(rid, self.entity(lure)) for rid in self.records[lure["id"]]):
+                return "lure names no project"
+            # The asked project may hold another fact on the same subject: then it is answerable (RISK-6, DATA-1).
+            if self.topic_records(lure, asked, allowed):
+                return "unanswerable"
             for rid in self.by_id:
-                # The asked project may hold another value on the same subject: then it is answerable (RISK-6).
-                record_lemmas = self.data.lemmas_of(self.by_id[rid])
-                if rid not in allowed and subject and subject <= record_lemmas and self.mentions(rid, asked):
-                    return "unanswerable"
                 if self.holds(rid, lure) and self.mentions(rid, asked) and rid not in allowed:
                     return "unanswerable"
                 if rid in allowed and self.mentions(rid, asked) and self.holds(rid, lure):
@@ -349,6 +437,7 @@ class Picker:
         used_records: set[str] = set()
         role_kinds: Counter[str] = Counter()
         role_months: Counter[str] = Counter()
+        old_keys = 0
         evidence_kinds: Counter[str] = Counter()
         report: dict[str, Any] = {"pool": {t: len(v) for t, v in pools.items()}, "quota": quota}
         eligible = {
@@ -363,11 +452,20 @@ class Picker:
             self.rng.shuffle(pool)
             got = 0
             while pool and got < quota[kind]:
-                # Kinds under the design's aim go first; within that, the seeded random order holds.
+                # Preferences narrow the seeded random order, each only when some candidate meets it: a rare kind
+                # without a key yet, then old evidence while under its share (10x and 100x), then kinds under aim.
+                with_evidence = sum(1 for c in picked if c["evidence"])
+                rare = [k for k in RARE if self.large and evidence_kinds[k] == 0]
+                want_old = self.large and old_keys < OLD_SHARE * (with_evidence + 1)
+                narrowed = [c for c in pool if any(k in rare for k in self.kinds(c["evidence"]))] or pool
+                narrowed = [c for c in narrowed if want_old and self.old(c)] or narrowed
                 under = [
-                    c for c in pool if any(evidence_kinds[k] < AIM.get(k, 0) * scale for k in self.kinds(c["evidence"]))
+                    c
+                    for c in narrowed
+                    if any(evidence_kinds[k] < AIM.get(k, 0) * scale for k in self.kinds(c["evidence"]))
                 ]
-                cand = (under or pool)[0]
+                narrowed = under or narrowed
+                cand = narrowed[0]
                 pool.remove(cand)
                 why = self.check(cand, used_events, used_records)
                 if not why and not cand["traps"]:
@@ -393,13 +491,19 @@ class Picker:
                 picked.append(cand)
                 used_events |= set(ids)
                 used_records |= {rid for i in ids for rid in self.records[i]}
+                # The burst neighbours become evidence at write time: no later key may take them as a trap.
+                used_records |= set(self.burst_of([rid for i in cand["evidence"] for rid in self.records[i]]))
                 role_kinds += self.kinds(ids)
                 role_months += months
                 evidence_kinds += self.kinds(cand["evidence"])
+                old_keys += self.old(cand)
         report["rejected"] = {k: dict(v) for k, v in rejected.items()}
         report["picked"] = dict(Counter(c["type"] for c in picked))
         report["evidence by kind"] = dict(evidence_kinds)
         report["evidence and trap records by kind"] = dict(role_kinds)
+        report["old keys (all evidence before " + RECENT + ")"] = (
+            f"{old_keys} of {sum(1 for c in picked if c['evidence'])}"
+        )
         return picked, report
 
 
@@ -474,6 +578,8 @@ def write(p: Picker, picked: list[dict[str, Any]], report: dict[str, Any]) -> No
                 "absent_forms": p.forms(traps[0][0]) if kind == "unanswerable" else [],
                 "event": cand["evidence"][0] if cand["evidence"] else cand["traps"][0][0],
                 "events": cand["evidence"],
+                "signature": signature(cand),
+                "subject": (ev[0] if ev else traps[0][0]).get("subject", ""),
                 "trap_events": [i for i, _ in cand["traps"]],
                 "evidence": evidence,
                 "traps": trap_ids,

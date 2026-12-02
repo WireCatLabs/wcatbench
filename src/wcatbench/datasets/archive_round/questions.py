@@ -41,6 +41,11 @@ Wording rules per key ("flags"):
 - "two_asks": two questions in one, both answered by this key.
 Never date the question relative to now («сегодня», «вчера», «в прошлом месяце»): he asks weeks or months later,
 so name the day or the month when the question needs one.
+For an unanswerable key, ask exactly "ask_about": that subject for that project. Never put the answer's value in
+the question or the second wording, not even as a misremembered guess («вроде 99»). Its second wording also asks
+about that project only and never names the trap's project, league or chat.
+He asks about himself in the first person («я перевёл», «мне писали»), never by his own name. A second wording never
+names a part of the answer.
 Type meanings: single = one fact; update = what is the current value (it changed); cancel = what happened with the
 plan (it was cancelled); lookalike = the value for this project, not its look-alike; nearname = what this person
 said, not the other person with a near name; temporal = how long between two steps; aggregation = a total over the
@@ -95,6 +100,10 @@ def write(
             "flags": flags[key["id"]]["flags"],
             "second": bool(flags[key["id"]].get("second")),
         }
+        if key["type"] == "unanswerable" and key.get("subject"):
+            # Without the subject the writer invented a topic of its own, which the archive may well answer
+            # (review data-10x-keys-3, KEY3-3 to KEY3-8).
+            item["ask_about"] = f"{key['subject']}, для «{name}», не для проекта из ловушки"
         lines.append(json.dumps(item, ensure_ascii=False))
     raw = size_dir / ("questions.raw.txt" if only is None else f"questions.raw-{'-'.join(sorted(only))}.txt")
     if raw.exists():
@@ -105,8 +114,12 @@ def write(
         raw.write_text(text)
     got = {q["id"]: q for q in world.parse(text).get("questions", [])}
     if only is not None:
-        first = world.parse((size_dir / "questions.raw.txt").read_text()).get("questions", [])
-        got = {q["id"]: q for q in first if q["id"] not in only} | {i: q for i, q in got.items() if i in only}
+        # Each id takes its newest wording: rounds of `only` each rewrote the keys that changed at that time.
+        earlier: dict[str, Any] = {}
+        for path in sorted(size_dir.glob("questions.raw*.txt"), key=lambda x: x.stat().st_mtime):
+            if path != raw:
+                earlier |= {q["id"]: q for q in world.parse(path.read_text()).get("questions", [])}
+        got = {i: q for i, q in earlier.items() if i not in only} | {i: q for i, q in got.items() if i in only}
     bank = []
     for key in keys:
         q = got.get(key["id"], {})
@@ -121,5 +134,9 @@ def write(
     )
     second = [{"id": f"{k['id']}-2", "text": k["second"], "category": k["type"]} for k in bank if k["second"]]
     dataset_files.write_json(size_dir / "questions-second.json", second)
+    manifest_path = size_dir / dataset_files.MANIFEST
+    if manifest_path.exists():
+        manifest = json.loads(manifest_path.read_text())
+        dataset_files.write_json(manifest_path, manifest | {"questions": len(questions)})
     print(f"{len(questions)} questions, {len(second)} second wordings")  # noqa: T201
     return bank

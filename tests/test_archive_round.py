@@ -544,3 +544,54 @@ def describe_resume() -> None:
         assert not write.readable(tmp_path / "b0001.json")
         assert write.readable(tmp_path / "b0002.json")
         assert not write.readable(tmp_path / "b0003.json")
+
+
+def describe_key_rules() -> None:
+    def _picker(built: Path) -> Any:
+        sys.path.insert(0, str(Path(__file__).parents[1] / "scripts" / "memory-r2"))
+        import pick_keys
+
+        return pick_keys.Picker(built, 3)
+
+    def it_rejects_a_cancellation_after_the_plan_took_place(built: Path) -> None:
+        p = _picker(built)
+        p.ledger |= {
+            "m1": {"id": "m1", "family": "calendar", "date": "2026-06-11", "text": "прогон регресса"},
+            "n1": {"id": "n1", "family": "message", "date": "2026-02-04", "text": "во вторник играем на дальнем корте"},
+            "d1": {
+                "id": "d1",
+                "family": "message",
+                "date": "2026-03-01",
+                "text": "сдача макета 20 марта",
+                "number": "DATE",
+                "shown": "20 марта",
+            },
+            "l1": {"id": "l1", "family": "human", "date": "2026-01-07", "text": "предложил заменить поддоны"},
+        }
+        cancel = {"m1": "2026-08-18", "n1": "2026-02-13", "d1": "2026-03-25", "l1": "2026-02-08"}
+        late = {plan: p.late_cancel({"pair": plan, "date": when}) for plan, when in cancel.items()}
+        assert late == {"m1": True, "n1": True, "d1": True, "l1": False}
+
+    def it_rejects_a_key_the_agent_check_flagged(built: Path) -> None:
+        bank = json.loads((built / "keys.json").read_text())
+        key = next(k for k in bank if k["type"] != "unanswerable")
+        (built / "second-answers").mkdir()
+        verdict = {"flag": True, "signature": key["signature"], "key": key["id"]}
+        (built / "second-answers" / "x.json").write_text(json.dumps(verdict))
+        p = _picker(built)
+        cand = {"type": key["type"], "evidence": key["events"], "traps": []}
+        assert p.check(cand, set(), set()) == "second answer (agent check)"
+
+    def it_keeps_counts_near_their_draw_past_10x(tmp_path: Path) -> None:
+        events = [
+            {"id": f"e{n:04d}", "rel": "single", "project": f"p{n % 40}", "date": "2025-05-01", "number": "COUNT"}
+            for n in range(1, 801)
+        ]
+        written = [{"id": e["id"], "subject": "число", "text": "всего {COUNT}", "value": "{COUNT}"} for e in events]
+        medians = {}
+        for size in ("10x", "100x"):
+            (tmp_path / size / "ledger-raw").mkdir(parents=True)
+            (tmp_path / size / "ledger-raw" / "fill-01.json").write_text(json.dumps({"events": written}))
+            out, _ = ledger.values(tmp_path / size, [dict(e) for e in events], 1)
+            medians[size] = sorted(int(e["shown"]) for e in out)[len(out) // 2]
+        assert medians["100x"] < 80 < medians["10x"]
