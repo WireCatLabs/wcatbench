@@ -320,5 +320,8 @@ amendments:
       sets the cutoff at ratings 1-3, below four stars; the May calendar value «ниже трёх звёзд» becomes the stale
       one. k16: a second planted episode under a synonym (худи «Север», 31 May to Friday 17 July, 47 days) fits the
       question as written; an answer that names its episode is right for either. The overlay can now also set
-      stale_answers, value_forms, stale_forms and the judge's required parts. The report reads the data checks of
+      stale_answers, value_forms, stale_forms and the judge's required parts. From the key audit of batch 2 before its
+      judging: k14 (the earlier value was 500 ₽, not a courier's question about 102 000 ₽; the current value stands),
+      k30 (a second episode, «оставь во дворе», 2025-06-27, is right when named) and k31 (the calendar entry is
+      Игорь's, not Алина's; the topic stands). The report reads the data checks of
       its own size (checks/<size>.md, not always 1x).
