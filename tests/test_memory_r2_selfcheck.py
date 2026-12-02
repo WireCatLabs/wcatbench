@@ -196,8 +196,8 @@ class DescribeProvenance:
 class DescribeConfiguration:
     def it_reads_the_declared_values_from_the_round_config(self):
         found = config.declared(config.ROUND_CONFIG.read_text())
-        assert found["wcat.version"] == "3.4.0"
-        assert found["wcat.tools.tg-cli"] == "0.144.0"
+        assert found["wcat.version"] == "3.10.8"
+        assert found["wcat.tools.tg-cli"] == "0.144.1"
         assert found["mem0.infer"] == "false"
         assert found["openviking.embedding"] == "qwen3-embedding:0.6b"
 

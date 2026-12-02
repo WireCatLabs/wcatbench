@@ -562,6 +562,10 @@ class JailedWcat(WcatStore):
     node: Path
     FOLDERS: ClassVar[dict[str, str]] = {**NOTE_FOLDERS, **NOTE_KINDS, **FILE_KINDS}
 
+    def step_timeout(self) -> tuple[str, ...]:
+        """wcat 3.10 ends a command after 30 s unless told otherwise; one embed share at 10x took longer."""
+        return ("--timeout", "30m")
+
     def inside(self, value: str) -> str:
         base = str(self.base)
         if value.startswith(str(self.home)):

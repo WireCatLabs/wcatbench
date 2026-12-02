@@ -382,16 +382,20 @@ class WcatStore:
                 return
         raise PermanentError("mail messages import still had emails left after 1000 runs")
 
+    def step_timeout(self) -> tuple[str, ...]:
+        """No `--timeout` by default: the older pinned wcat other rounds use keeps its own limits."""
+        return ()
+
     def sync(self) -> None:
         """Each embed run does a bounded share and says what is left, so each runs until nothing is."""
         for _ in range(500):
-            item = self.wcat("tg", PROFILE, "conversations", "embed")["item"]
+            item = self.wcat("tg", PROFILE, "conversations", "embed", *self.step_timeout())["item"]
             if not item.get("left") and not (item.get("messages") or {}).get("left"):
                 break
         else:
             raise PermanentError("tg conversations embed still had chunks left after 500 runs")
         for _ in range(500):
-            item = self.wcat("sync")["item"]
+            item = self.wcat("sync", *self.step_timeout())["item"]
             parts = [value for value in item.values() if isinstance(value, dict) and "left" in value]
             if not any(part["left"] for part in parts):
                 return

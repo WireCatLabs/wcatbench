@@ -166,12 +166,19 @@ def who(record: dict[str, Any]) -> list[str]:
     return [p for p in dict.fromkeys(people) if p]
 
 
-# Second parts some 1x questions ask for that no value form names (stage-2 re-review RISK-1). The bank is 1x only;
-# 10x and 100x keys get their own list when their questions are read.
-EXTRA_REQUIRED: dict[str, list[str]] = {
-    "k12": ["2026-04-17", "2026-05-01"],
-    "k24": ["остаются прежние"],
-    "k28": ["встретить их дома", "купить рыбу и зелень"],
+# Second parts a question asks for that no value form names (1x: stage-2 re-review RISK-1), per data folder: question
+# ids name different questions at every size (10x calibration failed k12, k24 and k28 on the 1x parts).
+EXTRA_REQUIRED: dict[str, dict[str, list[str]]] = {
+    "1x": {
+        "k12": ["2026-04-17", "2026-05-01"],
+        "k24": ["остаются прежние"],
+        "k28": ["встретить их дома", "купить рыбу и зелень"],
+    },
+    # Read 2026-12-02: k28 asks which courts and where, k29 asks about Tikhon and about Gorshkov.
+    "10x": {
+        "k28": ["рядом с метро"],
+        "k29": ["встречу по паделу переносят"],
+    },
 }
 
 
@@ -228,7 +235,7 @@ class Bank:
             parts = [str(slot["value_forms"][0])]
         elif kind == "multisource":
             parts = [str(c["forms"][0]) for c in slot.get("components", []) if c.get("forms")]
-        return parts + [p for p in EXTRA_REQUIRED.get(qid, []) if parts]
+        return parts + [p for p in EXTRA_REQUIRED.get(self.dataset.name, {}).get(qid, []) if parts]
 
     def sheet(self, qid: str, answers: list[tuple[str, str]]) -> dict[str, Any]:
         key = self.keys[qid]

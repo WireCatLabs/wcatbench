@@ -50,7 +50,11 @@ def known(dataset: Path, qid: str = PROBE_QUESTION) -> Known:
 def search_command(kind: str, probe: Known) -> list[str]:
     query = shlex.quote(probe.query)
     return {
-        "wcat": [f"wcat search all {query} --json --limit 10", "wcat doctor --json"],
+        "wcat": [
+            f"wcat search all {query} --json --limit 10",
+            "wcat doctor --json",
+            "wcat memories list --json --limit 1",
+        ],
         "archive": [f"rg -l -F {shlex.quote(probe.marker)} archive"],
         "mem0": [f"mem0 search {query}"],
         "openviking": [f"ov -o json find {query}"],
@@ -71,11 +75,20 @@ def parse(output: str) -> dict[str, Any]:
     return found if isinstance(found, dict) else {}
 
 
+def expected_gap(missing: dict[str, Any], memories: int | None) -> bool:
+    """The bench imports chats offline, so wcat says they were never fetched; and 3.10 says memories match by words
+    only while none has vectors, which is no loss when the store holds no memory at all."""
+    if missing.get("field") == "coverage":
+        return True
+    return memories == 0 and str(missing.get("why", "")).startswith("Memories by words only")
+
+
 def wcat_checks(outputs: list[str], probe: Known, messages: int) -> list[dict[str, Any]]:
     found = parse(outputs[0])
     items = found.get("items") or []
     hit = next((i for i in items if probe.marker in str(i.get("excerpt", ""))), None)
     doctor = (parse(outputs[1]).get("item") or {}).get("store") or {}
+    memories = len(parse(outputs[2]).get("items") or []) if len(outputs) > 2 else None
     return [
         check("search finds the known record", hit is not None, f"{len(items)} items; marker {probe.marker!r}"),
         check(
@@ -84,9 +97,9 @@ def wcat_checks(outputs: list[str], probe: Known, messages: int) -> list[dict[st
             f"found_by {hit.get('found_by') if hit else None}",
         ),
         check(
-            "search reports nothing missing but the bench's never-synced chats",
-            bool(found) and not [m for m in found.get("missing") or [] if m.get("field") != "coverage"],
-            f"missing {[m.get('field') for m in found.get('missing') or []]}",
+            "search reports nothing missing but what this store has none of",
+            bool(found) and not [m for m in found.get("missing") or [] if not expected_gap(m, memories)],
+            f"missing {[m.get('field') for m in found.get('missing') or []]}; memories {memories}",
         ),
         check(
             "store healthy and holds every message",

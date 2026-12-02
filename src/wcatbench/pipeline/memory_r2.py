@@ -58,6 +58,9 @@ DB_INSIDE = f"{INSIDE_HOME}/.local/share/WireCat"
 # Hermes keeps 50,000 characters of a terminal output and saves the whole of it here, telling the model to read the
 # file: a read of it is a memory read. The session cache is mounted at HERMES_HOME/cache and also sits in /out.
 SPILL = (f"{HERMES_HOME}/cache/terminal-output", "/out/hermes-cache/terminal-output")
+# Files an agent writes from a tool's output (a whole Mem0 store dumped by `mem0 list`, then read by Python): reading
+# them is reading the store (AM-9; review MINOR-6 of full31).
+SCRATCH = (f"{HERMES_HOME}/cache/scratch", "/out/hermes-cache/scratch")
 ARCHIVE_INSIDE = "/work/archive"
 RELAY_INSIDE = "/run/relay"
 RIVALS = TOOLS / "rivals"
@@ -69,7 +72,9 @@ RIVAL_SKILLS = {"mem0": RIVALS / "skills" / "mem0-cli", "openviking": RIVALS / "
 HOME_SKIP: tuple[str, ...] = (".local/share/WireCat", ".local/share/wcat/runs", ".local/share/tg-cli/runs")
 HOME_SKIP += (".local/share/mail-cli/runs", ".local/share/files-cli/runs")
 PROMPT_VERSION = "r2-1"
-SESSION_TZ = "UTC"
+# The synthetic owner lives in Moscow (every record carries +03:00), as a real user's machine would. In UTC wcat
+# printed 01:44 on 20 October as 19 October and cost k10 in every run (AM-9).
+SESSION_TZ = "Europe/Moscow"
 MAX_TURNS = 25
 
 PROMPT = (
@@ -116,13 +121,13 @@ ROWS = {
 RELAYED = {"mem0": "mem0", "openviking": "ov"}
 # wcat's store is also read by its own code: a direct `node /opt/wcat/...` run is a memory read like `wcat`.
 VIEWS = {
-    "wcat": MemoryView(roots=(DB_INSIDE, "/opt/wcat", *SPILL)),
-    "archive": MemoryView(roots=(ARCHIVE_INSIDE, *SPILL), relative=("archive",), in_workspace=True),
-    "key": MemoryView(roots=("/work/memory", *SPILL), relative=("memory",), in_workspace=True),
+    "wcat": MemoryView(roots=(DB_INSIDE, "/opt/wcat", *SPILL, *SCRATCH)),
+    "archive": MemoryView(roots=(ARCHIVE_INSIDE, *SPILL, *SCRATCH), relative=("archive",), in_workspace=True),
+    "key": MemoryView(roots=("/work/memory", *SPILL, *SCRATCH), relative=("memory",), in_workspace=True),
     "none": MemoryView(),
     # Hermes' saved copies of long outputs are memory for every row (review BUG-1: mem0-b read them free).
-    "mem0": MemoryView(roots=(RELAY_INSIDE, *SPILL)),
-    "openviking": MemoryView(roots=(RELAY_INSIDE, *SPILL)),
+    "mem0": MemoryView(roots=(RELAY_INSIDE, *SPILL, *SCRATCH)),
+    "openviking": MemoryView(roots=(RELAY_INSIDE, *SPILL, *SCRATCH)),
 }
 
 # One Hermes config for every row (DESIGN 5.1, 5.2): the skills toolset reads the session HOME's .agents/skills,
