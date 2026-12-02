@@ -1,8 +1,8 @@
 {
  "version": 1,
  "size": "1x",
- "harness_commit": "a0c21506d4fb78a06493bd8c2db2590406aee871",
- "harness_dirty": true,
+ "harness_commit": "83a5adb77b867d3a0ea637163b4a715c8a55d215",
+ "harness_dirty": false,
  "counting_sha256": "0427c1f6f938874dcf94b77628ebe7be9d7608577f07815c968d265251970f2d",
  "bank_sha256": "656c3422211e637b1aba4a5f6752190d4d306e0380f11ae26be5b1184b6e2303",
  "sources": [
