@@ -50,7 +50,17 @@ class DescribePreflight:
 
         checks = preflight.wcat_checks([search([HIT], missing), doctor()], PROBE, 708)
 
-        assert failed(checks) == ["search reports nothing missing but the bench's never-synced chats"]
+        assert failed(checks) == ["search reports nothing missing but what this store has none of"]
+
+    def it_accepts_memories_by_words_only_when_the_store_has_no_memory(self):
+        words_only = {"field": "found_by", "why": "Memories by words only: no memory has vectors of embeddinggemma yet"}
+        none, one = json.dumps({"items": []}), json.dumps({"items": [{"ref": "memory:1"}]})
+
+        empty = preflight.wcat_checks([search([HIT], [words_only]), doctor(), none], PROBE, 708)
+        holding = preflight.wcat_checks([search([HIT], [words_only]), doctor(), one], PROBE, 708)
+
+        assert failed(empty) == []
+        assert failed(holding) == ["search reports nothing missing but what this store has none of"]
 
     def it_fails_wcat_when_the_store_lost_messages(self):
         checks = preflight.wcat_checks([search([HIT]), doctor(messages=700)], PROBE, 708)

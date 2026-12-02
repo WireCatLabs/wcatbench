@@ -193,12 +193,12 @@ known_risks:
 # Gate G0 compares these with each stage's config.json before any session (memory_r2_config). One key per line; a
 # key that is missing here or in the stage is a G0 problem. A change needs an amendment that names the key.
 g0:
-  wcat.version: 3.4.0
-  wcat.tools.tg-cli: 0.144.0
-  wcat.tools.mail-cli: 0.42.0
-  wcat.tools.files-cli: 0.5.0
+  wcat.version: 3.10.8
+  wcat.tools.tg-cli: 0.144.1
+  wcat.tools.mail-cli: 0.43.1
+  wcat.tools.files-cli: 0.6.3
   wcat.tools.whatsapp-cli: 0.55.0
-  wcat.tools.max-cli: 0.129.0
+  wcat.tools.max-cli: 0.129.1
   agent.commit: 8fc03744
   agent.model: gpt-5.6-terra
   agent.provider: openai-codex
@@ -277,3 +277,14 @@ amendments:
       updated, and G0 now compares it before every stage. Reference expectations for 1x are in
       memory-r2-expectations-1x.json, derived from full31-run-1..3; how they carry over to 10x is in that file. The
       values G0 checks are in the `g0` block above, rivals and judges included (review of the self-checks, BUG-4).
+
+  - id: AM-8
+    date: 2026-12-02
+    ruling: owner, 2026-12-02 (relayed by the coordinator), re-measure 1x on the new wcat before 10x
+    what: >-
+      wcat moves to npm @wirecat/wirecat 3.10.8 with the companion CLIs a user installs with it today: wcat.version,
+      wcat.tools.tg-cli, wcat.tools.mail-cli, wcat.tools.files-cli and wcat.tools.max-cli change
+      (wcat.tools.whatsapp-cli stays 0.55.0). The 3.4.0 install is set aside as tools/wcat-3.4.0. 3.10.8 reads the
+      1x store as schema 81 and speaks 85, so the 1x wcat store and the wcat-a and wcat-b homes are rebuilt with it
+      (the 3.4.0 ones are set aside). Only wcat-a and wcat-b get new sessions; ceiling, gate-key, gate-none, mem0-b
+      and openviking-b sessions of full31-run-1..3 are reused unchanged and judged again on joint sheets.
