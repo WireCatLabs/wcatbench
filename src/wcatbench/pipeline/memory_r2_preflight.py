@@ -22,6 +22,7 @@ from typing import Any
 
 from wcatbench.core.secrets import service_key
 from wcatbench.pipeline import memory_r2_archive as archive
+from wcatbench.pipeline import memory_r2_hindsight as hindsight_
 from wcatbench.pipeline import memory_r2_mem0 as mem0_
 from wcatbench.pipeline import memory_r2_openviking as viking
 from wcatbench.pipeline.memory_r2 import ROWS, R2Round, folder_digest
@@ -58,6 +59,12 @@ def search_command(kind: str, probe: Known) -> list[str]:
         "archive": [f"rg -l -F {shlex.quote(probe.marker)} archive"],
         "mem0": [f"mem0 search {query}"],
         "openviking": [f"ov -o json find {query}"],
+        "hindsight": [f"hindsight -o json memory recall me {query}"],
+        "memory-bank": [
+            "find memory-bank -name '*.md' | wc -l",
+            "grep -m1 'MEMORY BANK START' AGENTS.md",
+            f"rg -l -F {shlex.quote(probe.marker)} memory-bank; echo rg-exit=$?",
+        ],
     }.get(kind, [])
 
 
@@ -201,6 +208,52 @@ def openviking_checks(outputs: list[str], probe: Known, root: Path, logs: dict[P
     ]
 
 
+def hindsight_checks(outputs: list[str], probe: Known, root: Path, seconds: float) -> list[dict[str, Any]]:
+    found = parse(outputs[0])
+    results = found.get("results") or []
+    texts = " ".join(str(r.get("text", "")) + " " + str(r.get("chunk_text", "")) for r in results)
+    chunks = " ".join(str(c.get("text", "")) for c in (found.get("chunks") or {}).values()) if found else ""
+    client = hindsight_.api()
+    try:
+        held = hindsight_.stats(client).get("total_documents")
+    finally:
+        client.close()
+    recorded = json.loads((root / "build.json").read_text()).get("documents")
+    loaded = hindsight_.effective(hindsight_.paths(root)["log"])
+    want = {
+        "embeddings": hindsight_.SETTINGS["embeddings"],
+        "reranker": hindsight_.SETTINGS["reranker"],
+        "llm_provider": hindsight_.SETTINGS["llm_provider"],
+        "llm_model": hindsight_.SETTINGS["llm_model"],
+    }
+    return [
+        check("recall answers with memories", bool(results), outputs[0][:200].replace("\n", " ")),
+        check(
+            "a recalled memory or its chunk holds the known record",
+            probe.marker in texts or probe.marker in chunks,
+            f"marker {probe.marker!r}; {len(results)} memories",
+        ),
+        check("the server loaded the declared models (its log)", loaded == want, f"{loaded}"),
+        check("documents match the build", held == recorded, f"{held} held vs {recorded} at build"),
+        check("one recall under 120 s (relay timeout 180 s)", seconds < 120, f"{seconds:.1f} s for the probe"),
+    ]
+
+
+def bank_checks(outputs: list[str], store: Path) -> list[dict[str, Any]]:
+    """The bank's search is the agent's own `rg` over the files. Whether the curating session kept the known record
+    is a result of curation (coverage.json), not of the wiring, so a miss is reported and does not fail the row."""
+    recorded = json.loads((store / "build.json").read_text())["files"]
+    listed = next((int(w) for w in outputs[0].split() if w.isdigit()), -1)
+    code = outputs[2].rsplit("rg-exit=", 1)[-1].strip()
+    hits = [line for line in outputs[2].splitlines() if line.startswith("memory-bank/")]
+    found = f"found in {', '.join(hits)}" if hits else "not in the bank: the curation left it out"
+    return [
+        check("the bank is mounted with every file of the build", listed == recorded, f"{listed} vs {recorded}"),
+        check("AGENTS.md holds the bank's managed block", "MEMORY BANK START" in outputs[1], outputs[1][:120]),
+        check("rg searches the mounted bank", code in ("0", "1"), f"exit {code}; the known record {found}"),
+    ]
+
+
 def row_checks(round_: R2Round, name: str, into: Path, probe: Known) -> dict[str, Any]:
     row = ROWS[name]
     commands = search_command(row.kind, probe)
@@ -219,6 +272,10 @@ def row_checks(round_: R2Round, name: str, into: Path, probe: Known) -> dict[str
         checks = wcat_checks(outputs, probe, messages)
     elif row.kind == "archive":
         checks = ceiling_checks(outputs, round_.dataset, round_.stores / "ceiling")
+    elif row.kind == "hindsight":
+        checks = hindsight_checks(outputs, probe, hindsight_.root_for(round_.size), time.monotonic() - started)
+    elif row.kind == "memory-bank":
+        checks = bank_checks(outputs, round_.stores / "memory-bank")
     elif row.kind == "mem0":
         recorded = json.loads((round_.stores / "mem0-raw" / "build.json").read_text()).get("memories")
         checks = mem0_checks(outputs, probe, mem0_held(mem0_.user_for(round_.dataset) + "-raw"), recorded)

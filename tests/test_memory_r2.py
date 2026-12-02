@@ -18,6 +18,8 @@ from wcatbench.pipeline.memory_r2_calls import (
 FIXTURE = Path(__file__).parent / "fixtures" / "memory_r2_tiny"
 WCAT = memory_r2.VIEWS["wcat"]
 ARCHIVE = memory_r2.VIEWS["archive"]
+HINDSIGHT = memory_r2.VIEWS["hindsight"]
+BANK = memory_r2.VIEWS["memory-bank"]
 
 
 def state(path: Path, calls: list[tuple[str, str, int, float, float]]) -> Path:
@@ -71,6 +73,19 @@ def describe_classify_piece():
             ("echo hi", ARCHIVE, "free"),
             ("rg foo", WCAT, "free"),
             ("cat /etc/hostname", MemoryView(), "free"),
+            ("hindsight memory recall me смета", HINDSIGHT, "memory"),
+            ("hindsight memory --help", HINDSIGHT, "orientation"),
+            ("rg смета", HINDSIGHT, "free"),
+            ("rg смета memory-bank", BANK, "memory"),
+            ("cat /work/memory-bank/decisions/ADR-001.md", BANK, "memory"),
+            ("ls memory-bank", BANK, "orientation"),
+            ("sed -n '1,220p' AGENTS.md", BANK, "orientation"),
+            ("cat memory-bank/README.md /work/memory-bank/dna/README.md", BANK, "orientation"),
+            ("head -n 50 memory-bank/flows/routing.md", BANK, "orientation"),
+            ("cat AGENTS.md memory-bank/adr/README.md", BANK, "memory"),
+            ("rg смета AGENTS.md", BANK, "memory"),
+            ("cat memory/README.md", WCAT, "free"),
+            ("rg смета", BANK, "memory"),
         ],
     )
     def it_follows_the_rule(piece: str, view: MemoryView, kind: str):

@@ -1,8 +1,14 @@
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from wcatbench.core.errors import WcatbenchError
+from wcatbench.core.relay import verb_of
+from wcatbench.pipeline import memory_r2_hindsight as hindsight
 from wcatbench.pipeline import memory_r2_mem0 as mem0
+from wcatbench.pipeline import memory_r2_memory_bank as bank
 from wcatbench.pipeline import memory_r2_openviking as viking
 
 
@@ -142,3 +148,217 @@ def describe_openviking_setup():
             viking.subprocess, "Popen", lambda *a, **k: (_ for _ in ()).throw(AssertionError("started"))
         )
         viking.start_ollama()
+
+
+def describe_hindsight():
+    def it_keeps_models_local_and_offline_and_codex_calls_narrow(tmp_path):
+        environment = hindsight.server_env(tmp_path)
+        assert environment["HF_HUB_OFFLINE"] == "1"
+        assert environment["DBUS_SESSION_BUS_ADDRESS"] == "disabled:"
+        assert environment["HINDSIGHT_API_LLM_MAX_CONCURRENT"] == "5"
+        assert environment["HINDSIGHT_API_EMBEDDINGS_LOCAL_MODEL"] == "BAAI/bge-m3"
+        assert environment["HINDSIGHT_API_TEXT_SEARCH_EXTENSION_NATIVE_LANGUAGE"] == "russian"
+        assert environment["HOME"] == str(tmp_path / "home")
+
+    def it_sends_one_item_per_unit_with_its_date():
+        unit = {
+            "id": "u1",
+            "iso": "2026-06-24T09:00:00+00:00",
+            "messages": [{"content": "Нонна забирает Алису"}, {"content": "Купи рыбу"}],
+            "metadata": {"kind": "message", "chat": "Семья", "n": 2},
+        }
+        sent = hindsight.item(unit)
+        assert sent["content"] == "Нонна забирает Алису\n\nКупи рыбу"
+        assert sent["timestamp"] == "2026-06-24T09:00:00+00:00"
+        assert sent["document_id"] == "u1"
+        assert sent["metadata"]["n"] == "2"
+
+    def it_dates_each_unit_by_its_first_record(tmp_path):
+        found = hindsight.all_units(dataset(tmp_path))
+        assert {u["iso"] for u in found} >= {"2026-06-24T09:00:00+00:00", "2026-06-20T08:00:00+00:00"}
+
+    def it_reads_the_models_the_last_start_loaded(tmp_path):
+        log = tmp_path / "server.log"
+        log.write_text(
+            "LLM: provider=openai, model=old\n"
+            "Embeddings: initializing local provider with model BAAI/bge-small-en-v1.5\n"
+            "LLM: provider=openai-codex, model=gpt-5.6-luna\n"
+            "Embeddings: initializing local provider with model BAAI/bge-m3\n"
+            "Reranker: initializing local provider with model BAAI/bge-reranker-v2-m3\n"
+        )
+        assert hindsight.effective(log) == {
+            "embeddings": "BAAI/bge-m3",
+            "reranker": "BAAI/bge-reranker-v2-m3",
+            "llm_provider": "openai-codex",
+            "llm_model": "gpt-5.6-luna",
+        }
+        assert hindsight.effective(tmp_path / "missing.log") == {}
+
+    def it_relays_reads_and_refuses_writes_and_other_servers(tmp_path, monkeypatch):
+        monkeypatch.setattr(hindsight, "start", lambda root: None)
+        tool = hindsight.relay_tool(tmp_path)
+        assert tool.env["HINDSIGHT_API_URL"] == hindsight.URL
+        assert not tool.secrets
+        assert verb_of(tool, ["-o", "json", "memory", "recall", "me", "смета"]) == "memory recall"
+        assert verb_of(tool, ["memory", "list", "me", "-o", "json"]) == "memory list"
+        assert verb_of(tool, ["memory", "--help"]) == "help"
+        assert verb_of(tool, ["memory"]) == "help"
+        for argv in (
+            ["memory", "retain", "me", "x"],
+            ["-o", "json", "memory", "clear", "me"],
+            ["bank", "delete", "me"],
+            ["document", "delete", "me", "d1"],
+            ["memory", "recall", "me", "q", "--api-url", "http://elsewhere.example"],
+            ["memory", "recall", "me", "q", "-pother"],
+            ["memory", "list", "me", "--out", "copy.json"],
+            ["--api-key", "k", "memory", "recall", "me", "q"],
+            ["config", "set", "api_url", "x"],
+        ):
+            assert verb_of(tool, argv).startswith("refused:"), argv
+
+
+def describe_memory_bank_curation():
+    def it_runs_codex_without_the_owners_config_or_web_search():
+        argv = bank.codex_argv(Path("/w"), Path("/w/last.txt"))
+        assert {"--ignore-user-config", "--ignore-rules", "--ephemeral"} <= set(argv)
+        assert 'web_search="disabled"' in argv
+        assert argv[argv.index("-m") + 1] == "gpt-5.6-terra"
+        assert argv[argv.index("-s") + 1] == "workspace-write"
+        assert argv[-1] == "-"
+        assert all(f in argv for f in ("memories", "multi_agent", "plugins"))
+
+    def it_sums_the_usage_of_every_turn():
+        events = "\n".join(
+            [
+                json.dumps({"type": "turn.completed", "usage": {"input_tokens": 100, "output_tokens": 7}}),
+                "not json",
+                json.dumps({"type": "item.completed"}),
+                json.dumps({"type": "turn.completed", "usage": {"input_tokens": 50, "output_tokens": 3}}),
+            ]
+        )
+        assert bank.usage_of(events) == {"turns": 2, "input_tokens": 150, "output_tokens": 10}
+
+    def it_finds_which_answer_values_reached_the_bank(tmp_path):
+        folder = tmp_path / "data"
+        folder.mkdir()
+        keys = [{"id": "k1", "type": "fact", "answer": "9:40: в банк"}, {"id": "k2", "answer": "Марина: она"}]
+        (folder / "keys.json").write_text(json.dumps(keys, ensure_ascii=False))
+        (tmp_path / "curated" / "memory-bank").mkdir(parents=True)
+        (tmp_path / "curated" / "memory-bank" / "adr.md").write_text("Реестр уходит в 9:40")
+        found = {row["id"]: row["in_bank"] for row in bank.coverage(folder, tmp_path / "curated")}
+        assert found == {"k1": True, "k2": False}
+
+
+class FakeHindsight:
+    def __init__(self):
+        self.posted = []
+        self.polls = [{"pending_operations": 2, "pending_consolidation": 1}]
+
+    def request(self, method, path, body=None, timeout=None):
+        if method == "POST":
+            self.posted.append([i["document_id"] for i in body["items"]])
+            return {}
+        if path.endswith("/stats"):
+            done = {"pending_operations": 0, "pending_consolidation": 0, "total_documents": 4, "failed_operations": 0}
+            return self.polls.pop() if self.polls else done
+        if "llm-requests" in path:
+            return {"buckets": [{"total": 3, "tokens": {"input": 100, "output": 9}}, {"total": 1, "tokens": {}}]}
+        return {"api_version": "1.3.0"} if path == "/version" else {}
+
+    def close(self):
+        pass
+
+
+def describe_hindsight_build():
+    def it_retains_every_unit_once_and_records_the_build(tmp_path, monkeypatch):
+        client = FakeHindsight()
+        monkeypatch.setattr(hindsight, "start", lambda root: None)
+        monkeypatch.setattr(hindsight, "api", lambda: client)
+        monkeypatch.setattr(hindsight.time, "sleep", lambda _: None)
+        monkeypatch.setattr(hindsight, "BATCH", 3)
+        root = tmp_path / "store"
+        data = dataset(tmp_path)
+
+        pilot = hindsight.build(data, root, limit=2)
+        result = hindsight.build(data, root)
+
+        assert pilot["units"] == 2
+        assert (root / "build-pilot.json").exists()
+        posted = [i for batch in client.posted for i in batch]
+        assert len(posted) == len(set(posted)) == len(hindsight.all_units(data))
+        assert result["llm"] == {"requests": 4, "input": 100, "output": 9}
+        assert result["version"] == {"api_version": "1.3.0"}
+        assert json.loads((root / "build.json").read_text())["documents"] == 4
+        assert result["first_sent"] == pilot["first_sent"]
+
+    def it_stops_waiting_after_the_deadline(monkeypatch):
+        busy = SimpleNamespace(request=lambda *a, **k: {"pending_operations": 1})
+        monkeypatch.setattr(hindsight.time, "sleep", lambda _: None)
+        with pytest.raises(WcatbenchError, match="still busy"):
+            hindsight.settle(busy, -1, 0.0)
+
+    def it_stops_the_server_group_and_forgets_it(tmp_path, monkeypatch):
+        killed = []
+        monkeypatch.setattr(hindsight.os, "killpg", lambda pid, sig: killed.append(pid))
+        (tmp_path / "server.pid").write_text("4242")
+        hindsight.stop(tmp_path)
+        assert killed == [4242]
+        assert not (tmp_path / "server.pid").exists()
+
+
+def curation(tmp_path, monkeypatch, code=0, said=""):
+    data = tmp_path / "data"
+    data.mkdir()
+    ceiling = tmp_path / "ceiling"
+    ceiling.mkdir()
+    (ceiling / "mail.mbox").write_text("From: Марина")
+    monkeypatch.setattr(bank, "prompt", lambda dataset: "перенеси")
+
+    def upstream(into):
+        (into / "template" / "memory-bank").mkdir(parents=True)
+        (into / "template" / "memory-bank" / "README.md").write_text("шаблон")
+
+    monkeypatch.setattr(bank, "upstream_copy", upstream)
+
+    def run(argv, stdout, stderr, **_):
+        workspace = Path(argv[argv.index("-C") + 1])
+        assert (workspace / "raw" / "mail.mbox").exists()
+        assert (workspace / bank.UPSTREAM / "template").exists()
+        if code == 0:
+            (workspace / "memory-bank").mkdir()
+            (workspace / "memory-bank" / "README.md").write_text("шаблон")
+            (workspace / "memory-bank" / "adr.md").write_text("Решение: смета")
+        stdout.write(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 10}}) + "\n")
+        stderr.write(said)
+        if code == 0:
+            Path(argv[argv.index("-o") + 1]).write_text("готово")
+        return SimpleNamespace(returncode=code)
+
+    monkeypatch.setattr(bank.subprocess, "run", run)
+    return data, tmp_path / "store", ceiling
+
+
+def describe_memory_bank_build():
+    def it_keeps_a_block_the_session_wrote(tmp_path):
+        agents = tmp_path / "AGENTS.md"
+        agents.write_text("# rules\n<!-- MEMORY BANK START -->\nv3\n<!-- MEMORY BANK END -->\n")
+        assert bank.managed(agents) == "session"
+        assert agents.read_text().count("MEMORY BANK START") == 1
+
+    def it_keeps_the_curated_bank_and_drops_the_export(tmp_path, monkeypatch):
+        data, store, ceiling = curation(tmp_path, monkeypatch)
+        result = bank.build(data, store, ceiling)
+        assert result["usage"] == {"turns": 1, "input_tokens": 10}
+        assert result["files"] == result["template_files"] + 1
+        assert result["managed_block"] == "harness"
+        assert "MEMORY BANK START" in (store / "curated" / "AGENTS.md").read_text()
+        assert not (store / "curation" / "workspace" / "raw").exists()
+        assert not (store / "curation" / "workspace" / bank.UPSTREAM).exists()
+        assert bank.build(data, store, ceiling) == result
+
+    def it_sets_a_failed_curation_aside(tmp_path, monkeypatch):
+        data, store, ceiling = curation(tmp_path, monkeypatch, code=1, said="You've hit your usage limit")
+        with pytest.raises(WcatbenchError, match="limit"):
+            bank.build(data, store, ceiling)
+        assert not (store / "curated").exists()
+        assert any(p.name.startswith("curation.failed-") for p in store.iterdir())

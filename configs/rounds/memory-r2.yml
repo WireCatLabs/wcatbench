@@ -58,6 +58,22 @@ rows:
     memory: OpenViking 0.5.6, own server, archive as one Markdown file per conversation unit (AM-5)
     skill: volcengine/OpenViking agent-plugins/skills/ov-resources at v0.5.6 (written for its MCP tools; the session has `ov`)
     ranked: "no, until the owner rules on AM-5"
+  hindsight-b:
+    memory: >-
+      Hindsight 1.3.0 (hindsight-api, own server, embedded pg0), the archive retained as the 773 conversation units Mem0
+      and OpenViking get, each with its date as `timestamp` (AM-11). LLM openai-codex gpt-5.6-luna (the provider's
+      default) on the Codex subscription; embeddings BAAI/bge-m3 and reranker BAAI/bge-reranker-v2-m3, local; keyword
+      index on PostgreSQL's Russian dictionary (its multilingual page). Queried with its `hindsight` CLI 1.3.0 behind
+      the relay, bank `me`.
+    skill: hindsightai/hindsight skills/hindsight-self-hosted at 9378861 (v1.3.0), whole folder, into the session HOME
+    ranked: "no: unranked pilot until a fresh reviewer checks its config against its docs (AM-11)"
+  memory-bank-b:
+    memory: >-
+      Memory Bank (dapi/memory-bank e1b428d), installed and filled from the raw export by one Codex CLI 0.172.0 session
+      (gpt-5.6-terra, Codex subscription) given its README's existing-project prompt, which follows its brownfield
+      protocol from a local copy of the repository (AM-11). Sessions get memory-bank/ read-only and AGENTS.md in /work.
+    skill: the bank's managed AGENTS.md block, which Hermes loads as project context from /work
+    ranked: "no: unranked pilot until a fresh reviewer checks its build against its docs (AM-11)"
 
 allowed_differences:
   - the tool sentence of the prompt
@@ -203,7 +219,7 @@ g0:
   agent.model: gpt-5.6-terra
   agent.provider: openai-codex
   prompt.version: r2-1
-  prompt.sha256: 21b62c1f947191ae5fdcc982dcd3fabaa3266473080e5806ea9a4fc1f73cade4
+  prompt.sha256: 1674c54fe6a6e95c9bbd772af18ed1fa7e43909d06f74630a06d77e6d2f367fe
   tz: Europe/Moscow
   judges.claude_model: opus
   judges.gpt_model: gpt-5.6-terra
@@ -211,6 +227,14 @@ g0:
   mem0.infer: false
   openviking.embedding: qwen3-embedding:0.6b
   openviking.vlm: gpt-5.6-terra
+  hindsight.version: 1.3.0
+  hindsight.llm: openai-codex/gpt-5.6-luna
+  hindsight.embeddings: BAAI/bge-m3
+  hindsight.reranker: BAAI/bge-reranker-v2-m3
+  hindsight.text_search_language: russian
+  memory_bank.commit: e1b428dd7aed66eda99b3cbc6073c29f7da921de
+  memory_bank.curated_by: codex @openai/codex@0.172.0 gpt-5.6-terra
+  memory_bank.sha256: f94ea1b3486f789387dfd0c943bb340eddce0202b7eca4c3ce8b9033d1348b78
 
 amendments:
   - id: AM-1
@@ -326,3 +350,25 @@ amendments:
       Игорь's, not Алина's; the topic stands) For k12 the May calendar entry becomes the stale trap in place of the
       March message, which now states the current value (the 10x calibration flagged it); the overlay can set traps. The report reads the data checks of
       its own size (checks/<size>.md, not always 1x).
+  - id: AM-11
+    date: 2026-12-02
+    ruling: none yet; the owner asked for more rivals at 1x ("почему мы не сравнивали hindsight и др?", "нет memory bank")
+    what: >-
+      Two more rival rows at 1x, both unranked pilots: hindsight-b (Hindsight 1.3.0) and memory-bank-b (Memory Bank
+      e1b428d), each as its own docs set it up for a Russian archive (plan: rivals/PLAN.md in the round folder). Their
+      tool sentences change prompt.sha256 from 21b62c1f… to 1674c54f…; every other row's prompt text is byte for byte
+      the same. Their sessions run in Europe/Moscow like every row (AM-9, AM-9a). Deviations, named: Hindsight's
+      embeddings, reranker and keyword language are its multilingual page's choices, not its English defaults; its
+      Hermes plugin (recall before every turn) is not used, the CLI is; `reflect` is allowed and its host-side LLM
+      tokens are reported apart from the agent's. Memory Bank's bank is what one Codex session wrote under its
+      brownfield protocol, which is written for code repositories; the README's `--search` is off (no network), so the
+      protocol is a local copy at the pinned commit. Reading the files the bank's managed block names (AGENTS.md,
+      memory-bank/README.md, dna/README.md, flows/routing.md) with cat, head, tail or sed counts as orientation, as
+      reading a skill does (review stage-1-rivals-2 MAJ-3); this changes counting_sha256, not any other row's count.
+      The new rows run in their own folder runs/1x/rivals-2 (stage.py --family rivals-2) with their own HALT.md,
+      canary and G0 baseline, and are judged with the other rows' finished sessions on shared sheets
+      (scripts/memory-r2/joint.py, no old session reruns); every reused verdict that changes is listed. Against the rows' own UTC pilot (stage-1-rivals), the stages
+      that follow change tz and counting_sha256 (AM-9) and bank_sha256 (the key-fix overlay grew for 10x, AM-10; the
+      1x keys are unchanged). New g0 keys:
+      hindsight.version, hindsight.llm, hindsight.embeddings, hindsight.reranker, hindsight.text_search_language,
+      memory_bank.commit, memory_bank.curated_by, memory_bank.sha256.

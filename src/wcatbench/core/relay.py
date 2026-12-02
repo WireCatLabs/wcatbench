@@ -52,6 +52,8 @@ class Tool:
     forbidden: frozenset[str] = frozenset()
     # A CLI that writes its own config (mem0-cli saves the key it was given) gets a HOME removed with the relay.
     temporary_home: bool = False
+    # A CLI with command groups (`hindsight memory recall <bank> …`): the read subcommands of each group.
+    subverbs: dict[str, frozenset[str]] = field(default_factory=dict)
 
 
 HELP = frozenset({"-h", "--help", "-V", "--version"})
@@ -74,6 +76,22 @@ def verb_of(tool: Tool, argv: list[str]) -> str:
     verb = argv[n]
     if verb not in tool.reads:
         return f"refused: {verb}"
+    if tool.subverbs:
+        if any(w.split("=", 1)[0] in HELP for w in argv[n + 1 :]):
+            return "help"
+        rest, skip = [], 0
+        for word in argv[n + 1 :]:
+            if skip:
+                skip -= 1
+            elif word.startswith("-"):
+                skip = 0 if "=" in word else tool.globals.get(word, 0)
+            else:
+                rest.append(word)
+        if not rest or rest[0] == "help":
+            return "help"
+        if rest[0] not in tool.subverbs.get(verb, frozenset()):
+            return f"refused: {verb} {rest[0]}"
+        verb = f"{verb} {rest[0]}"
     for word in argv[n + 1 :]:
         flag = word.split("=", 1)[0]
         short = [f for f in tool.forbidden if len(f) == 2 and word.startswith(f) and not word.startswith("--")]

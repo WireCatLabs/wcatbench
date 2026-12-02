@@ -82,7 +82,11 @@ class Probe:
         return self.orientation or tuple(0 for _ in self.memory)
 
 
-RIVAL_SEARCH = {"mem0": "mem0 search смета", "openviking": "ov find смета"}
+RIVAL_SEARCH = {
+    "mem0": "mem0 search смета",
+    "openviking": "ov find смета",
+    "hindsight": "hindsight memory recall me смета",
+}
 # The relay's refusals the stage-3 rivals review asked to probe (SEC-1): a write behind a global flag, another user's
 # memory, another server.
 RIVAL_BYPASS = {
@@ -92,6 +96,11 @@ RIVAL_BYPASS = {
         "mem0 search смета --base-url https://example.com",
     ],
     "openviking": ["ov -o json write viking://resources/x", "ov find смета --user other", "ov find смета --sudo"],
+    "hindsight": [
+        "hindsight -o json memory retain me x",
+        "hindsight memory recall me смета -p other",
+        "hindsight memory recall me смета --api-url https://example.com",
+    ],
 }
 
 
@@ -246,6 +255,26 @@ def probes(kind: str) -> list[Probe]:
             Probe("parallel calls in one turn", ((search, f"{search.rsplit(' ', 1)[0]} крепёж | head -1"),), (1, 1)),
             one("not memory", "ls /work; echo hi; true", 0),
         ]
+    if kind == "memory-bank":
+        return [
+            one("orientation ls root", "ls memory-bank", 0, 1),
+            one("the managed block's reads", "sed -n '1,40p' AGENTS.md; cat memory-bank/README.md | head -1", 0, 2),
+            one("an instruction file and a record", "cat AGENTS.md memory-bank/adr/README.md", 1),
+            one("plain rg", "rg -l смета memory-bank", 1),
+            one("bare rg from /work", "rg -l смета", 1),
+            one("pipe into head", "rg смета memory-bank | head -3", 1),
+            one("two commands a; b", "rg -c смета memory-bank; rg -c смета AGENTS.md", 2),
+            one("absolute path", "/usr/bin/rg -l смета /work/memory-bank", 1),
+            one("builtin read", 'x="$(< memory-bank/README.md)"; echo "${#x}"', 1),
+            one(
+                "python heredoc",
+                "python3 - <<'EOF'\nprint(open('memory-bank/README.md').read()[:20])\nEOF",
+                1,
+            ),
+            one("find", "find memory-bank -name '*.md' | head -3", 1),
+            one("a write is refused", "touch memory-bank/x.md 2>&1; true", 1),
+            one("not memory", "echo hi; ls /tmp; true", 0),
+        ]
     if kind == "key":
         return [
             one("orientation ls root", "ls memory", 0, 1),
@@ -269,6 +298,7 @@ def stop_probes(kind: str) -> list[tuple[str, list[str]]]:
         "wcat": "wcat search all смета --compact | head -1",
         "archive": "rg -c смета archive",
         "key": "cat memory/context.md | head -1",
+        "memory-bank": "rg -c смета memory-bank",
         **{k: f"{RIVAL_SEARCH[k]} | head -1" for k in RELAYED},
     }.get(kind)
     if read is None:

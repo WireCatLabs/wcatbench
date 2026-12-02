@@ -35,8 +35,10 @@ from wcatbench.core.relay import Relay
 from wcatbench.pipeline import memory_r2_canary as canary_
 from wcatbench.pipeline import memory_r2_config as config_
 from wcatbench.pipeline import memory_r2_expect as expect_
+from wcatbench.pipeline import memory_r2_hindsight as hindsight_
 from wcatbench.pipeline import memory_r2_judge as judge
 from wcatbench.pipeline import memory_r2_mem0 as mem0_
+from wcatbench.pipeline import memory_r2_memory_bank as bank_
 from wcatbench.pipeline import memory_r2_openviking as viking
 from wcatbench.pipeline import memory_r2_preflight as preflight_
 from wcatbench.pipeline import memory_r2_provenance as provenance
@@ -47,6 +49,18 @@ MODEL = "gpt-5.6-terra"
 FREE_ROWS = ["wcat-a", "wcat-b", "ceiling", "gate-key", "gate-none"]
 RIVAL_ROWS = ["mem0-b", "openviking-b"]
 EXPECTATIONS = Path(__file__).resolve().parents[2] / "configs" / "rounds"
+
+
+def runs_of(args: argparse.Namespace) -> Path:
+    """The size's run folder, or a family's own folder inside it: a family keeps its own HALT.md, canary and G0
+    baseline, so it neither stops nor is stopped by the stages another session runs at the same size."""
+    base = ROOT / "runs" / args.size
+    return base / args.family if getattr(args, "family", "") else base
+
+
+def calibration_of(args: argparse.Namespace) -> Path:
+    """Judge calibration is per size and shared by every family (it depends on the keys, not the rows)."""
+    return ROOT / "runs" / args.size / "calibration"
 
 
 def rows_of(args: argparse.Namespace) -> list[str]:
@@ -72,6 +86,8 @@ def start_relay(round_: R2Round, rows: list[str], dataset: Path) -> None:
         tools["mem0"] = mem0_.relay_tool(mem0_.user_for(dataset) + "-raw")
     if "openviking" in kinds:
         tools["ov"] = viking.relay_tool(viking.root_for(round_.size))
+    if "hindsight" in kinds:
+        tools["hindsight"] = hindsight_.relay_tool(hindsight_.root_for(round_.size))
     if tools:
         round_.relay = Relay(tools)
         round_.relay.start()
@@ -83,10 +99,13 @@ def agent() -> HermesAgent:
 
 def build(args: argparse.Namespace) -> R2Round:
     # A repeat runs fresh sessions in a folder of its own, so the first run's trials stay as they were.
-    run = ROOT / "runs" / args.size / f"repeat-{args.repeat}" if getattr(args, "repeat", 0) else None
+    run = runs_of(args) / f"repeat-{args.repeat}" if getattr(args, "repeat", 0) else None
+    if run is None and getattr(args, "family", ""):
+        run = runs_of(args)
     round_ = R2Round(dataset=Path(args.dataset), size=args.size, agent=agent(), run=run)
-    built = round_.build()
-    print(json.dumps({"wcat": built}, ensure_ascii=False)[:600])
+    if args.step == "build" or {ROWS[r].kind for r in rows_of(args)} & {"wcat", "archive"}:
+        built = round_.build()
+        print(json.dumps({"wcat": built}, ensure_ascii=False)[:600])
     return round_
 
 
@@ -95,12 +114,9 @@ def canary(args: argparse.Namespace) -> dict[str, Any]:
     rows = rows_of(args)
     start_relay(round_, rows, Path(args.dataset))
     try:
-        result = canary_.canary(round_, rows, ROOT / "runs" / args.size / f"canary{tag(rows)}")
+        result = canary_.canary(round_, rows, runs_of(args) / f"canary{tag(rows)}")
     finally:
-        if round_.relay:
-            round_.relay.stop()
-        if any(ROWS[r].kind == "openviking" for r in rows_of(args)):
-            viking.stop(viking.root_for(args.size))
+        stop_rivals(round_, rows, args.size)
     for name, row in result["rows"].items():
         failed = [c["probe"] for c in row["checks"] if not c["ok"]]
         print(name, "pass" if row["passed"] else f"FAIL {failed} stop={row['stop']} big={row['big']}")
@@ -116,7 +132,7 @@ def preflight(args: argparse.Namespace, round_: R2Round | None = None, into: Pat
     if own:
         start_relay(round_, rows, Path(args.dataset))
     try:
-        result = preflight_.preflight(round_, rows, into or ROOT / "runs" / args.size / "preflight")
+        result = preflight_.preflight(round_, rows, into or runs_of(args) / "preflight")
     finally:
         if own:
             stop_rivals(round_, rows, args.size)
@@ -133,12 +149,14 @@ def stop_rivals(round_: R2Round, rows: list[str], size: str) -> None:
         round_.relay = None
     if any(ROWS[r].kind == "openviking" for r in rows):
         viking.stop(viking.root_for(size))
+    if any(ROWS[r].kind == "hindsight" for r in rows):
+        hindsight_.stop(hindsight_.root_for(size))
 
 
 def calibrate(args: argparse.Namespace) -> dict[str, Any]:
     bank = judge.Bank(Path(args.dataset))
     questions = args.questions.split(",")
-    folder = ROOT / "runs" / args.size / "calibration"
+    folder = calibration_of(args)
     folder.mkdir(parents=True, exist_ok=True)
     items = judge.calibration_items(bank, questions)
     (folder / "items.json").write_text(json.dumps(items, ensure_ascii=False, indent=1))
@@ -163,11 +181,11 @@ def calibrate(args: argparse.Namespace) -> dict[str, Any]:
 
 def stage(args: argparse.Namespace) -> int:
     questions = args.questions.split(",")
-    runs = ROOT / "runs" / args.size
+    runs = runs_of(args)
     suffix = tag(rows_of(args))
     folder = runs / (args.report or f"stage-{args.stage}{f'-repeat-{args.repeat}' if args.repeat else suffix}")
     folder.mkdir(parents=True, exist_ok=True)
-    checks = gate_files(runs, args.stage, questions, suffix)
+    checks = gate_files(runs, args.stage, questions, suffix, calibration_of(args))
     checks += [f"key lint: {p}" for p in judge.key_lint(judge.Bank(Path(args.dataset)), questions)]
     if checks:
         (folder / "BLOCKED.md").write_text(
@@ -297,7 +315,7 @@ def stage(args: argparse.Namespace) -> int:
         f"Agent: Hermes, {MODEL}, provider {results[0]['provider'] if results else '?'}. One session per row and "
         "question. Pilot numbers decide nothing (DESIGN 2).",
         "",
-        *inputs_state(runs, Path(args.dataset), suffix),
+        *inputs_state(runs, Path(args.dataset), suffix, calibration_of(args)),
         "",
         "Finished sessions are recounted under the current counting rule whenever a report is written "
         "(memory_r2.recount), so a stage's numbers can differ from a report written under an older rule.",
@@ -307,8 +325,9 @@ def stage(args: argparse.Namespace) -> int:
         f"Wall time of this run: sessions {session_seconds:.0f} s ({len(results)} sessions, cached ones included, "
         f"{round_.workers} at a time), judging {judge_seconds:.0f} s ({len(sheets)} sheets per judge, "
         f"{judge.JUDGE_WORKERS} at a time per judge). The review's time is in reviews/.",
-        f"Preflight: every row's own search found the known record ({checked['question']}, «{checked['marker']}») "
-        f"and every store matched its build, in {checked['seconds']} s ({folder / 'preflight' / 'preflight.json'}).",
+        f"Preflight passed: every row's own search ran on the known record ({checked['question']}, "
+        f"«{checked['marker']}») and every store matched its build, in {checked['seconds']} s; what each row found is "
+        f"in {folder / 'preflight' / 'preflight.json'}.",
         "",
         "Run dates (UTC) per row: "
         + "; ".join(
@@ -351,7 +370,7 @@ def configuration(args: argparse.Namespace, folder: Path, rows: list[str]) -> li
         {"version": hermes.version(), "model": hermes.model, "provider": hermes.provider},
     )
     text = config_.ROUND_CONFIG.read_text()
-    previous = config_.previous_configs(ROOT / "runs" / args.size, folder)
+    previous = config_.previous_configs(runs_of(args), folder)
     drift = config_.compare(config_.declared(text), now, previous)
     if args.amendment:
         if not config_.amendment_text(text, args.amendment):
@@ -377,7 +396,7 @@ def tool_replies(trial: Path) -> str:
     return str(tool_activity(trial / "hermes-home-after")["outputs"])
 
 
-def inputs_state(runs: Path, dataset: Path, suffix: str = "") -> list[str]:
+def inputs_state(runs: Path, dataset: Path, suffix: str = "", calibration_dir: Path | None = None) -> list[str]:
     """The canary, calibration and data checks this stage stands on, as lines for the report."""
     canary_rows = {}
     for name in canaries(suffix):
@@ -386,7 +405,7 @@ def inputs_state(runs: Path, dataset: Path, suffix: str = "") -> list[str]:
     probes = ", ".join(
         f"{name} {sum(c['ok'] for c in row['checks'])}/{len(row['checks'])}" for name, row in canary_rows.items()
     )
-    calibration = json.loads((runs / "calibration" / "result.json").read_text())
+    calibration = json.loads(((calibration_dir or runs / "calibration") / "result.json").read_text())
     judged = ", ".join(
         f"{name} {v['items'] - len(v['failures'])}/{v['items']}"
         for name, v in calibration.items()
@@ -411,7 +430,9 @@ def inputs_state(runs: Path, dataset: Path, suffix: str = "") -> list[str]:
     ]
 
 
-def gate_files(runs: Path, number: int, questions: list[str], suffix: str = "") -> list[str]:
+def gate_files(
+    runs: Path, number: int, questions: list[str], suffix: str = "", calibration_dir: Path | None = None
+) -> list[str]:
     problems = []
     if (runs / "HALT.md").exists():
         problems.append(f"the last batch stopped the next one: {runs / 'HALT.md'}")
@@ -419,7 +440,7 @@ def gate_files(runs: Path, number: int, questions: list[str], suffix: str = "") 
         canary_file = runs / name / "canary.json"
         if not canary_file.exists() or not json.loads(canary_file.read_text()).get("passed"):
             problems.append(f"canary not passed: {canary_file}")
-    calibration = runs / "calibration" / "result.json"
+    calibration = (calibration_dir or runs / "calibration") / "result.json"
     if not calibration.exists():
         problems.append(f"calibration not run: {calibration}")
     else:
@@ -437,10 +458,26 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "step",
-        choices=["build", "mem0-build", "openviking-build", "canary", "calibrate", "keycheck", "preflight", "stage"],
+        choices=[
+            "build",
+            "mem0-build",
+            "openviking-build",
+            "hindsight-build",
+            "memory-bank-build",
+            "canary",
+            "calibrate",
+            "keycheck",
+            "preflight",
+            "stage",
+        ],
     )
-    parser.add_argument("--limit", type=int, default=0, help="openviking-build: add only this many files (a pilot)")
+    parser.add_argument(
+        "--limit", type=int, default=0, help="openviking-build, hindsight-build: only this many files or units"
+    )
     parser.add_argument("--pilot", action="store_true", help="mem0-build: only the pilot units")
+    parser.add_argument(
+        "--wait-hours", type=float, default=4.0, help="hindsight-build: how long to wait for retain and consolidation"
+    )
     parser.add_argument("--rows", default="", help="canary, stage: rows (default the free rows)")
     parser.add_argument("--dataset", required=True)
     parser.add_argument("--size", required=True)
@@ -448,6 +485,9 @@ def main() -> int:
     parser.add_argument("--questions", default="")
     parser.add_argument("--repeat", type=int, default=0, help="stage: fresh sessions in runs/<size>/repeat-<n>")
     parser.add_argument("--report", default="", help="stage: the report folder's name under runs/<size>")
+    parser.add_argument(
+        "--family", default="", help="canary, preflight, stage: a folder of its own under runs/<size> (rivals-2)"
+    )
     parser.add_argument("--amendment", default="", help="stage: the round config's amendment that allows a G0 change")
     args = parser.parse_args()
     if args.step == "build":
@@ -460,6 +500,21 @@ def main() -> int:
         return 0
     if args.step == "openviking-build":
         print(json.dumps(viking.build(Path(args.dataset), viking.root_for(args.size), args.limit)))
+        return 0
+    if args.step == "hindsight-build":
+        root = hindsight_.root_for(args.size)
+        try:
+            built = hindsight_.build(Path(args.dataset), root, args.limit, int(args.wait_hours * 3600))
+            print(json.dumps(built, ensure_ascii=False))
+        finally:
+            hindsight_.stop(root)
+        return 0
+    if args.step == "memory-bank-build":
+        store = STORES / args.size / "memory-bank"
+        built = bank_.build(Path(args.dataset), store, STORES / args.size / "ceiling" / "archive")
+        found = bank_.coverage(Path(args.dataset), store / "curated")
+        (store / "coverage.json").write_text(json.dumps(found, ensure_ascii=False, indent=1))
+        print(json.dumps(built | {"key_values_in_bank": sum(f["in_bank"] for f in found)}, ensure_ascii=False))
         return 0
     if args.step == "canary":
         return 0 if canary(args)["passed"] else 1

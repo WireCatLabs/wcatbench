@@ -46,7 +46,9 @@ from wcatbench.stores.wcat import last_json
 ROOT = Path(os.environ.get("WCATBENCH_R2_ROOT", "/home/leemour/.cache/wcat-bench2"))
 TOOLS = ROOT / "tools"
 WCAT_PREFIX = TOOLS / "wcat"
-SHIMS = TOOLS / "shim"
+# A stage family that runs beside another session's stages keeps its own shim folder, so writing the shims for its
+# rows never changes the folder the other session's running jails mount.
+SHIMS = Path(os.environ.get("WCATBENCH_R2_SHIMS", str(TOOLS / "shim")))
 LAUNCHER = TOOLS / "launcher"
 NODE = Path(os.environ.get("WCATBENCH_NODE", "/home/leemour/.nvm/versions/node/v24.19.0"))
 STORES = ROOT / "stores"
@@ -67,7 +69,15 @@ RIVALS = TOOLS / "rivals"
 # Pinned agent instructions: mem0ai/mem0 skills/mem0-cli at cae3d8c; volcengine/OpenViking agent-plugins/skills/
 # ov-resources at v0.5.6, the skill for documents added as resources, which is how the archive goes in. OpenViking's
 # skills name its MCP tools; the session has the terminal, where `ov` has the same verbs (deviation in the config).
-RIVAL_SKILLS = {"mem0": RIVALS / "skills" / "mem0-cli", "openviking": RIVALS / "skills" / "ov-resources"}
+# Hindsight: hindsightai/hindsight skills/hindsight-self-hosted at v1.3.0, the skill for its `hindsight` CLI against a
+# self-hosted server (its setup and retain parts meet a read-only relay: named in the round config).
+RIVAL_SKILLS = {
+    "mem0": RIVALS / "skills" / "mem0-cli",
+    "openviking": RIVALS / "skills" / "ov-resources",
+    "hindsight": RIVALS / "skills" / "hindsight-self-hosted",
+}
+# Memory Bank's curated bank (memory_r2_memory_bank): mounted read-only at /work/memory-bank, AGENTS.md copied in.
+BANK_INSIDE = "/work/memory-bank"
 # wcat's argv logs hold earlier commands, so a session's HOME copy leaves them out (DESIGN 3.2).
 HOME_SKIP: tuple[str, ...] = (".local/share/WireCat", ".local/share/wcat/runs", ".local/share/tg-cli/runs")
 HOME_SKIP += (".local/share/mail-cli/runs", ".local/share/files-cli/runs")
@@ -95,6 +105,10 @@ TOOL_SENTENCE = {
     # DESIGN 5.1 named Mem0's MCP tools; the session has the terminal only, so Mem0's own CLI is the tool.
     "mem0": f"Мои {KINDS_LIST} — в памяти Mem0 (команда `mem0`).",
     "openviking": f"Мои {KINDS_LIST} — в OpenViking (команда `ov`).",
+    "hindsight": f"Мои {KINDS_LIST} — в памяти Hindsight (команда `hindsight`, банк `me`).",
+    "memory-bank": (
+        f"Мои {KINDS_LIST} — в Memory Bank: папка `memory-bank/`, как с ней работать, сказано в `AGENTS.md`."
+    ),
 }
 
 
@@ -117,8 +131,11 @@ ROWS = {
     # Rivals: their real CLI runs on the host behind the relay (core/relay.py), so `hosts` stays empty.
     "mem0-b": Row("mem0-b", "mem0", skill=True, ranked=False),
     "openviking-b": Row("openviking-b", "openviking", skill=True, ranked=False),
+    "hindsight-b": Row("hindsight-b", "hindsight", skill=True, ranked=False),
+    # The bank's own instructions are AGENTS.md in the work folder, which Hermes loads as project context.
+    "memory-bank-b": Row("memory-bank-b", "memory-bank", skill=True, ranked=False),
 }
-RELAYED = {"mem0": "mem0", "openviking": "ov"}
+RELAYED = {"mem0": "mem0", "openviking": "ov", "hindsight": "hindsight"}
 # wcat's store is also read by its own code: a direct `node /opt/wcat/...` run is a memory read like `wcat`.
 VIEWS = {
     "wcat": MemoryView(roots=(DB_INSIDE, "/opt/wcat", *SPILL, *SCRATCH)),
@@ -128,6 +145,13 @@ VIEWS = {
     # Hermes' saved copies of long outputs are memory for every row (review BUG-1: mem0-b read them free).
     "mem0": MemoryView(roots=(RELAY_INSIDE, *SPILL, *SCRATCH)),
     "openviking": MemoryView(roots=(RELAY_INSIDE, *SPILL, *SCRATCH)),
+    "hindsight": MemoryView(roots=(RELAY_INSIDE, *SPILL, *SCRATCH)),
+    "memory-bank": MemoryView(
+        roots=(BANK_INSIDE, "/work/AGENTS.md", *SPILL, *SCRATCH),
+        relative=("memory-bank", "AGENTS.md"),
+        in_workspace=True,
+        guides=("/work/AGENTS.md", *(f"{BANK_INSIDE}/{f}" for f in ("README.md", "dna/README.md", "flows/routing.md"))),
+    ),
 }
 
 # One Hermes config for every row (DESIGN 5.1, 5.2): the skills toolset reads the session HOME's .agents/skills,
@@ -198,6 +222,7 @@ def install_tools() -> list[str]:
             "node": "/opt/node/bin/node",
             "mem0": f"{RELAY_INSIDE}/mem0",
             "ov": f"{RELAY_INSIDE}/ov",
+            "hindsight": f"{RELAY_INSIDE}/hindsight",
         },
     )
     write_executable(SHIMS / "hermes", HERMES_LAUNCHER)
@@ -341,6 +366,9 @@ class R2Round:
         into.mkdir(parents=True)
         if row.kind == "archive":
             (into / "archive").mkdir()
+        elif row.kind == "memory-bank":
+            (into / "memory-bank").mkdir()
+            shutil.copy2(self.stores / "memory-bank" / "curated" / "AGENTS.md", into / "AGENTS.md")
         elif row.kind == "key":
             (into / "memory").mkdir()
             (into / "memory" / "context.md").write_text(archive.key_context(self.dataset, qid))
@@ -366,12 +394,15 @@ class R2Round:
             "HOME": INSIDE_HOME,
             "TZ": SESSION_TZ,
             "WCATBENCH_MEMORY_ROOTS": view.env(),
+            "WCATBENCH_MEMORY_GUIDES": ":".join(view.guides),
         }
         read_only_at: tuple[tuple[Path, str], ...] = ((SHIMS, SHIM_INSIDE),)
         overlays: tuple[tuple[Path, str], ...] = ()
         if row.kind == "archive":
             # Read-only over the workspace: a session's write would change the one export every later session reads.
             read_only_at += ((self.stores / "ceiling" / "archive", ARCHIVE_INSIDE),)
+        if row.kind == "memory-bank":
+            read_only_at += ((self.stores / "memory-bank" / "curated" / "memory-bank", BANK_INSIDE),)
         if row.kind in RELAYED:
             if self.relay is None:
                 raise PermanentError(f"{row.name}: start the relay (R2Round.relay) before its sessions")
