@@ -3,7 +3,7 @@ Amendment A1). A spec may carry ledger events; the writer tags each record with 
 key when it is written: keys are picked from the ledger after the write.
 
 Status: `batches.csv` (batch id, status, detail, time), one row per batch, flushed at once; a restart skips batches
-marked done. Progress prints every 10 batches or 10 seconds. At most `workers` calls run at once (owner: 3). A limit
+marked done. Progress prints every 10 batches or 10 seconds. At most `workers` calls run at once. A limit
 or sign-in failure stops the run at once and leaves the rest for a restart.
 """
 
@@ -20,7 +20,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from wcatbench.datasets.archive_round import llm
+from wcatbench.datasets.archive_round import llm, usage_prefix
 from wcatbench.datasets.archive_round.specs import PROFILE_ROW, chat_style, load_profile
 
 # Characters of output a batch aims at, and the most specs in one batch, per kind.
@@ -387,6 +387,15 @@ def done_batches(path: Path) -> set[str]:
         return {row["batch"] for row in csv.DictReader(handle) if row["status"] == "done"}
 
 
+def readable(path: Path) -> bool:
+    """A batch file that holds JSON. A crash right after a batch was marked done left five empty files at 10x."""
+    try:
+        json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return False
+    return True
+
+
 def check_reply(batch: dict[str, Any], reply: dict[str, Any]) -> str:
     """Problems that make a batch unusable; an empty string means keep it."""
     got = {t["spec"]: t["records"] for t in reply.get("threads", [])}
@@ -438,7 +447,7 @@ def run(
     if not status_path.exists():
         with status_path.open("w", newline="") as handle:
             csv.writer(handle).writerow(STATUS_FIELDS)
-    finished = done_batches(status_path)
+    finished = {b for b in done_batches(status_path) if readable(size_dir / "written" / f"{b}.json")}
     todo = [b for b in all_batches if b["id"] not in finished]
     if limit:
         ledger_path = size_dir / "ledger.json"
@@ -448,6 +457,7 @@ def run(
         todo = [b for b in todo if b["id"] in chosen]
     out = size_dir / "written"
     out.mkdir(exist_ok=True)
+    prefix = usage_prefix(size_dir.name)
     lock = threading.Lock()
     progress = {"done": 0, "failed": 0, "last": time.monotonic()}
 
@@ -468,7 +478,9 @@ def run(
         problem = ""
         for attempt in (1, 2):
             try:
-                text = call(writer, prompt(batch, plan), model, effort, ledger, f"a1-{batch['id']}#{attempt}", schema)
+                text = call(
+                    writer, prompt(batch, plan), model, effort, ledger, f"{prefix}{batch['id']}#{attempt}", schema
+                )
             except RuntimeError as error:
                 problem = str(error)
                 continue
@@ -485,8 +497,8 @@ def run(
         mark(batch["id"], "failed", problem)
 
     print(f"{len(todo)} batches to write, {len(finished)} already done", flush=True)  # noqa: T201
-    # Owner's limits: at most 3 Codex calls at once, and 1 Claude call.
-    with ThreadPoolExecutor(max_workers=1 if writer == "claude" else min(workers, 3)) as pool:
+    # Owner's limits: Claude calls 5 or more at once (2026-12-01), Codex at most 3.
+    with ThreadPoolExecutor(max_workers=max(1, workers) if writer == "claude" else min(workers, 3)) as pool:
         futures = [pool.submit(one, batch) for batch in todo]
         finished_futures, _ = wait(futures, return_when=FIRST_EXCEPTION)
         for future in finished_futures:

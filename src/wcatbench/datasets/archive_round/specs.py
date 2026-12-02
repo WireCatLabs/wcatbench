@@ -17,7 +17,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
-from wcatbench.datasets.archive_round import COUNTS, MAIL_HUMAN_SHARE, MESSENGER, world
+from wcatbench.datasets.archive_round import COUNTS, MAIL_HUMAN_SHARE, messenger, world
 
 RECENT = date(2025, 11, 16)
 SPARE = 1.04
@@ -232,7 +232,7 @@ def build_specs(
     def mention(work: bool) -> str | None:
         return rng.choice(list(projects)) if work and rng.random() < MENTION_SHARE else None
 
-    for bucket, want in MESSENGER.items():
+    for bucket, want in messenger(size).items():
         subs = ["tg_group", "tg_large"] if bucket == "tg_group" else [bucket]
         for sub in subs:
             pool = [c for c in chats.values() if chat_sub(c) == sub]

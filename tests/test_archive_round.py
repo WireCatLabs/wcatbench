@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from wcatbench.core import dataset_files
+from wcatbench.datasets import archive_round
 from wcatbench.datasets.archive_round import COUNTS, export, ledger, llm, questions, specs, world, write
 
 
@@ -251,8 +252,9 @@ def built(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
             "payment": 5,
         },
     )
-    monkeypatch.setattr(specs, "MESSENGER", {"tg_group": 40, "tg_channel": 8, "tg_dialog": 6, "whatsapp": 4, "max": 2})
-    monkeypatch.setattr(export, "MESSENGER", specs.MESSENGER)
+    monkeypatch.setattr(
+        archive_round, "MESSENGER", {"tg_group": 40, "tg_channel": 8, "tg_dialog": 6, "whatsapp": 4, "max": 2}
+    )
     monkeypatch.setattr(specs, "PROFILE", tmp_path / "no-profile.json")
     monkeypatch.setattr(ledger, "RUN_SIZES", [3])
     monkeypatch.setattr(ledger, "DEBIT_SHARE", 1.0)
@@ -496,3 +498,49 @@ def describe_pilot() -> None:
         assert first == write.pilot_batches(all_batches, 18, 5)
         families = {b["id"]: b["family"] for b in all_batches}
         assert {"message", "human", "auto"} <= {families[i] for i in first}
+
+
+def describe_sizes() -> None:
+    def it_scales_the_messenger_mix_to_the_exact_message_count() -> None:
+        for size in ("1x", "10x"):
+            assert sum(archive_round.messenger(size).values()) == COUNTS[size]["message"]
+        assert archive_round.messenger("1x") == archive_round.MESSENGER
+
+    def it_names_usage_rows_by_size() -> None:
+        assert archive_round.usage_prefix("1x") == "a1-"
+        assert archive_round.usage_prefix("10x") == "a10-"
+
+    def it_keeps_a_pair_in_one_fill_call_past_event_9999() -> None:
+        plan = small_plan()
+        events = [{"id": f"e{n:04d}", "rel": "single", "project": None} for n in range(9990, 10000)]
+        events += [
+            {"id": "e10000", "rel": "update", "project": None, "side": "a", "pair": "e10001"},
+            {"id": "e10001", "rel": "update", "project": None, "side": "b", "pair": "e10000"},
+        ]
+        order = [e["id"] for chunk in ledger.clusters(events, plan) for e in chunk]
+        assert order[-2:] == ["e10000", "e10001"]
+
+    def it_ends_the_value_draw_when_the_value_space_runs_out(tmp_path: Path) -> None:
+        raw = tmp_path / "ledger-raw"
+        raw.mkdir()
+        events = [
+            {"id": f"e{n:04d}", "rel": "single", "project": f"p{n % 3}", "date": "2025-05-01", "number": "PCT"}
+            for n in range(1, 121)
+        ]
+        written = [{"id": e["id"], "subject": "доля", "text": "скидка {PCT}", "value": "{PCT}"} for e in events]
+        (raw / "fill-01.json").write_text(json.dumps({"events": written}, ensure_ascii=False))
+        out, problems = ledger.values(tmp_path, events, 1)
+        assert problems == []
+        assert len(out) == 120
+        for project in ("p0", "p1", "p2"):
+            shown = [e["shown"] for e in out if e["project"] == project]
+            assert len(set(shown)) == len(shown)
+
+
+def describe_resume() -> None:
+    def it_rewrites_a_batch_marked_done_whose_file_is_empty(tmp_path: Path) -> None:
+        (tmp_path / "b0001.json").write_text("")
+        (tmp_path / "b0002.json").write_text('{"threads": []}')
+        assert not write.readable(tmp_path / "b0001.json")
+        assert write.readable(tmp_path / "b0002.json")
+        assert not write.readable(tmp_path / "b0003.json")

@@ -19,12 +19,13 @@ from __future__ import annotations
 import json
 import random
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
+from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
-from wcatbench.datasets.archive_round import llm, world
+from wcatbench.datasets.archive_round import COUNTS, llm, usage_prefix, world
 from wcatbench.datasets.archive_round.specs import people_index
 
 # Event slots per spec: (chance of at least one, events per written record beyond the first).
@@ -103,8 +104,11 @@ def family(spec: dict[str, Any]) -> str:
 
 
 class Assign:
-    def __init__(self, plan: dict[str, Any], specs: list[dict[str, Any]], seed: int) -> None:
+    def __init__(self, plan: dict[str, Any], specs: list[dict[str, Any]], seed: int, scale: float = 1.0) -> None:
         self.plan = plan
+        # Relations grow with the size, so a bigger set keeps 1x's share of them (the bank's types stay fillable).
+        self.want = {r: round(n * scale) for r, n in WANT.items()}
+        self.scale = scale
         self.specs = specs
         self.rng = random.Random(seed + 14)  # noqa: S311  # nosec B311
         self.people = people_index(plan)
@@ -112,6 +116,13 @@ class Assign:
         self.projects = {p["key"]: p for p in plan["projects"]}
         self.events: list[dict[str, Any]] = []
         self.free: dict[str, int] = {}
+        # Spec order kept inside each index, so a filtered scan returns what a full scan would (same seeded draw).
+        self.by_project: dict[Any, list[dict[str, Any]]] = defaultdict(list)
+        self.by_person: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for item in specs:
+            self.by_project[item.get("project")].append(item)
+            for person in dict.fromkeys(item["people"]):
+                self.by_person[person].append(item)
 
     def slots(self) -> None:
         for item in self.specs:
@@ -125,7 +136,14 @@ class Assign:
 
     def open(self, **want: Any) -> list[dict[str, Any]]:
         out = []
-        for item in self.specs:
+        scan = (
+            self.by_project.get(want["project"], [])
+            if "project" in want
+            else self.by_person.get(want["person"], [])
+            if "person" in want
+            else self.specs
+        )
+        for item in scan:
             if self.free[item["id"]] <= 0:
                 continue
             if "project" in want and item.get("project") != want["project"]:
@@ -194,10 +212,10 @@ class Assign:
         made: dict[str, int] = defaultdict(int)
         want = {
             r: n
-            for r, n in WANT.items()
+            for r, n in self.want.items()
             if (r not in ("lookalike", "oneside") or lookalike) and (r != "nearname" or near)
         }
-        while any(made[r] < n for r, n in want.items()) and tries < 20000:
+        while any(made[r] < n for r, n in want.items()) and tries < 20000 * self.scale:
             tries += 1
             rel = self.rng.choice([r for r, n in want.items() if made[r] < n])
             if rel in ("update", "cancel", "sequel", "link"):
@@ -341,8 +359,12 @@ def entity_of(event: dict[str, Any]) -> str | None:
     return next((str(p) for p in event.get("people") or [] if p != "owner"), None)
 
 
-def assign(plan: dict[str, Any], specs: list[dict[str, Any]], seed: int) -> list[dict[str, Any]]:
-    return Assign(plan, specs, seed).run()
+def assign(plan: dict[str, Any], specs: list[dict[str, Any]], seed: int, scale: float = 1.0) -> list[dict[str, Any]]:
+    return Assign(plan, specs, seed, scale).run()
+
+
+def number(event_id: str) -> int:
+    return int(event_id[1:])
 
 
 FILL_SYSTEM = (
@@ -432,7 +454,8 @@ def clusters(events: list[dict[str, Any]], plan: dict[str, Any]) -> list[list[di
         groups[name].append(event)
     out = []
     for items in groups.values():
-        items.sort(key=lambda e: e["id"] if e.get("side") != "b" else e["pair"] + "b")
+        # By number, not text: past e9999 a text sort splits a pair across calls.
+        items.sort(key=lambda e: (number(e["id"]), 0) if e.get("side") != "b" else (number(e["pair"]), 1))
         chunk: list[dict[str, Any]] = []
         for event in items:
             if len(chunk) >= 60 and event.get("side") != "b":
@@ -451,8 +474,10 @@ def fill(
     specs: list[dict[str, Any]],
     model: str,
     ledger: llm.Ledger,
+    workers: int = 1,
 ) -> None:
-    """Claude writes subject, text and value of every slot, one call per cluster, each reply kept on disk."""
+    """Claude writes subject, text and value of every slot, one call per cluster, each reply kept on disk, `workers`
+    calls at a time. A limit stops the run; a restart skips the clusters already on disk."""
     plan = json.loads((world_dir / "world-a1.json").read_text())
     story = json.loads((world_dir / "story.json").read_text())["events"]
     by_spec = {s["id"]: s for s in specs}
@@ -466,10 +491,10 @@ def fill(
         ],
         "people": [{k: p.get(k) for k in ("key", "name", "short", "role", "org", "projects")} for p in plan["people"]],
     }
-    for n, chunk in enumerate(clusters(events, plan)):
+    prefix = usage_prefix(size_dir.name)
+
+    def one(n: int, chunk: list[dict[str, Any]]) -> None:
         path = raw_dir / f"fill-{n + 1:02d}.json"
-        if path.exists():
-            continue
         projects = {e.get("project") for e in chunk}
         lines = "\n".join(slot_line(e, plan, by_spec) for e in chunk)
         prompt = FILL.format(
@@ -477,10 +502,21 @@ def fill(
             story=json.dumps([s for s in story if s["project"] in projects][:40], ensure_ascii=False),
             slots=lines,
         )
-        text = llm.claude(prompt, FILL_SYSTEM, model, ledger, f"a1-ledger-fill-{n + 1:02d}", timeout=2400)
+        text = llm.claude(prompt, FILL_SYSTEM, model, ledger, f"{prefix}ledger-fill-{n + 1:02d}", timeout=2400)
         reply = world.parse(text)
         path.write_text(json.dumps(reply, ensure_ascii=False, indent=1))
         print(f"fill {n + 1}: {len(reply.get('events', []))} of {len(chunk)} slots", flush=True)  # noqa: T201
+
+    todo = [(n, c) for n, c in enumerate(clusters(events, plan)) if not (raw_dir / f"fill-{n + 1:02d}.json").exists()]
+    print(f"{len(todo)} fill calls to make", flush=True)  # noqa: T201
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        futures = [pool.submit(one, n, c) for n, c in todo]
+        done, _ = wait(futures, return_when=FIRST_EXCEPTION)
+        for future in done:
+            if future.exception() is not None:
+                for pending in futures:
+                    pending.cancel()
+                raise future.exception()  # type: ignore[misc]
 
 
 MONTHS = [
@@ -497,6 +533,8 @@ MONTHS = [
     "ноября",
     "декабря",
 ]
+# Draws of a value before ledger-wide uniqueness gives way to uniqueness within the entity.
+UNIQUE_TRIES = 200
 PLACEHOLDER = re.compile(r"\{(SUM|DATE|TIME|COUNT|PCT)\}")
 
 
@@ -539,6 +577,7 @@ def values(size_dir: Path, events: list[dict[str, Any]], seed: int) -> tuple[lis
             written[item["id"]] = item
     problems = []
     taken: set[str] = set()
+    taken_in: set[tuple[str, str]] = set()
     by_id = {e["id"]: e for e in events}
     out = []
     for event in events:
@@ -559,13 +598,27 @@ def values(size_dir: Path, events: list[dict[str, Any]], seed: int) -> tuple[lis
             # The date a change or cancellation is about lies after the change itself (review BUG-3).
             later = by_id.get(event.get("pair") or "") if event["rel"] in ("update", "cancel") else None
             anchor = event | {"date": later["date"]} if later and event.get("side") == "a" else event
+            scope = event.get("entity") or entity_of(event) or ""
+            tries = 0
             while True:
+                tries += 1
                 shown, forms = draw_value(kinds[0], anchor, rng)
-                clash = shown in taken or (pair and pair.get("shown") == shown)
-                if not clash or (kinds[0] in ("TIME", "DATE") and not (pair and pair.get("shown") == shown)):
+                same_pair = bool(pair and pair.get("shown") == shown)
+                # Unique in the whole ledger while the value space allows; past that (PCT has 43 values, and 10x has
+                # about 250 PCT events: the old loop never ended), unique within the event's entity, which is what
+                # the uniqueness check reads; past that, only different from its pair.
+                clash = (
+                    shown in taken
+                    if tries <= UNIQUE_TRIES
+                    else (scope, shown) in taken_in
+                    if tries <= 10 * UNIQUE_TRIES
+                    else False
+                )
+                if not (clash or same_pair) or (kinds[0] in ("TIME", "DATE") and not same_pair):
                     break
             if kinds[0] in ("SUM", "COUNT", "PCT"):
                 taken.add(shown)
+                taken_in.add((scope, shown))
             event["shown"] = shown
             text = PLACEHOLDER.sub(shown, text, count=1)
             value = shown
@@ -589,7 +642,7 @@ def values(size_dir: Path, events: list[dict[str, Any]], seed: int) -> tuple[lis
     return out, problems
 
 
-def build(world_dir: Path, size_dir: Path, seed: int, model: str, usage: llm.Ledger) -> list[str]:
+def build(world_dir: Path, size_dir: Path, seed: int, model: str, usage: llm.Ledger, workers: int = 1) -> list[str]:
     """assign → fill → values; writes ledger.json and puts each event into the specs that say it. Returns problems."""
     plan = json.loads((world_dir / "world-a1.json").read_text())
     specs = [json.loads(line) for line in (size_dir / "specs.jsonl").read_text().splitlines()]
@@ -599,9 +652,13 @@ def build(world_dir: Path, size_dir: Path, seed: int, model: str, usage: llm.Led
     if slots_path.exists():
         events = json.loads(slots_path.read_text())
     else:
-        events = assign(plan, specs, seed)
+        scale = max(1.0, sum(COUNTS.get(size_dir.name, COUNTS["1x"]).values()) / sum(COUNTS["1x"].values()))
+        events = assign(plan, specs, seed, scale)
+        made = Counter(e["rel"] for e in events if e.get("side") != "b")
+        want = {r: round(n * scale) for r, n in WANT.items()}
+        print(json.dumps({"made": dict(made), "want": want}, ensure_ascii=False), flush=True)  # noqa: T201
         slots_path.write_text(json.dumps(events, ensure_ascii=False, indent=1))
-    fill(world_dir, size_dir, events, specs, model, usage)
+    fill(world_dir, size_dir, events, specs, model, usage, workers)
     final, problems = values(size_dir, events, seed)
     by_spec = {s["id"]: s for s in specs}
     people = people_index(plan)
