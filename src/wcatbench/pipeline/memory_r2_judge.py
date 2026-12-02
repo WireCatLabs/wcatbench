@@ -225,6 +225,8 @@ class Bank:
         sum holds the breakdown and for a multi-source key holds who decided (stage 2 at 1x, GPT judge on k01, k05).
         """
         slot = self.slot(qid)
+        if slot.get("required"):
+            return [str(p) for p in slot["required"]]
         kind, answer = slot.get("type"), str(slot.get("answer", ""))
         parts: list[str] = []
         if kind == "aggregation" and answer:

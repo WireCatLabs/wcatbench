@@ -253,6 +253,10 @@ def describe_judge():
         assert "анкерами" in memory_r2_archive.key_context(data, "q1")
         fixes.write_text(json.dumps({"1x": {"q1": {"ask": "сколько секций поставили 1 апреля"}}}))
         assert memory_r2_judge.Bank(data).questions["q1"]["text"] == "сколько секций поставили 1 апреля"
+        fixes.write_text(json.dumps({"1x": {"q1": {"stale_answers": ["12 секций"], "required": ["16 или 18 секций"]}}}))
+        rekeyed = memory_r2_judge.Bank(data)
+        assert rekeyed.keys["q1"]["stale_answers"] == ["12 секций"]
+        assert rekeyed.required("q1") == ["16 или 18 секций"]
         assert not [f for f in memory_r2_judge.split_evidence(bank) if f["carries"]]
 
     def it_plants_calibration_items_and_scores_them():

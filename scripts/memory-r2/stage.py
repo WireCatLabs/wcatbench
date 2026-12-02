@@ -392,7 +392,7 @@ def inputs_state(runs: Path, dataset: Path, suffix: str = "") -> list[str]:
         for name, v in calibration.items()
         if isinstance(v, dict)
     )
-    checks = dataset / "checks" / "1x.md"
+    checks = dataset / "checks" / f"{dataset.name}.md"
     failing = (
         [
             line.split("|")[1].strip()

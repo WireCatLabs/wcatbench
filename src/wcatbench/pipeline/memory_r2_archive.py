@@ -80,6 +80,8 @@ def load_keys(dataset: Path) -> dict[str, dict[str, Any]]:
             keys[qid]["sources"] = [*keys[qid]["sources"], *fix.get("add_sources", [])]
             if "answer" in fix:
                 keys[qid]["answers"] = [fix["answer"], *keys[qid]["answers"][1:]]
+            if "stale_answers" in fix:
+                keys[qid]["stale_answers"] = list(fix["stale_answers"])
     return keys
 
 
@@ -101,6 +103,9 @@ def load_plan(dataset: Path) -> dict[str, dict[str, Any]]:
             plan[qid]["evidence"] = [*plan[qid].get("evidence", []), *fix.get("add_sources", [])]
             if "answer" in fix:
                 plan[qid]["answer"] = fix["answer"]
+            for field in ("value_forms", "stale_forms", "required"):
+                if field in fix:
+                    plan[qid][field] = list(fix[field])
     return plan
 
 

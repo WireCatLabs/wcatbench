@@ -301,3 +301,27 @@ amendments:
       row, and the big-output form (a call's output counts as ceil(characters / 12,000) calls) is the headline, as
       DESIGN 5.2 asks. (3) Reads of the Hermes scratch folder (cache/scratch, where an agent dumps a tool's output)
       count as memory reads for every row with a store.
+  - id: AM-9a
+    date: 2026-12-02
+    ruling: correction to AM-9 by the run lead, 2026-12-02, after G3
+    what: >-
+      AM-9's reuse of gate-key, gate-none, mem0-b and openviking-b does not hold. Hermes writes the zone into every
+      row's system prompt («Conversation started … (UTC, UTC+00:00)» against «(MSK, UTC+03:00)») and into env TZ, so
+      every row depends on the zone and G3 refused the mixed pilot. All rows run again under Europe/Moscow. mem0-b
+      is left out of the 1x re-measure: the Mem0 free plan allows 1,000 reads a month, about 570 were used since
+      2026-12-01 and three runs need about 440 more (sum of reads in the 93 earlier sessions plus pilot and
+      preflights). Its FULL-31 numbers stay as a UTC reference.
+  - id: AM-10
+    date: 2026-12-02
+    ruling: run lead, 2026-12-02, from the independent review reviews/stage-1-10x.md (MAJOR-1, MAJOR-2)
+    what: >-
+      10x key fixes in memory-r2-key-fixes.json, keys only (no data change, no session reruns; batch 1 is judged
+      again). k12: a newer document (bad47a57a8, 2026-10-11, the zone rules v3, which replace the chat agreements)
+      sets the cutoff at ratings 1-3, below four stars; the May calendar value «ниже трёх звёзд» becomes the stale
+      one. k16: a second planted episode under a synonym (худи «Север», 31 May to Friday 17 July, 47 days) fits the
+      question as written; an answer that names its episode is right for either. The overlay can now also set
+      stale_answers, value_forms, stale_forms and the judge's required parts. From the key audit of batch 2 before its
+      judging: k14 (the earlier value was 500 ₽, not a courier's question about 102 000 ₽; the current value stands),
+      k30 (a second episode, «оставь во дворе», 2025-06-27, is right when named) and k31 (the calendar entry is
+      Игорь's, not Алина's; the topic stands). The report reads the data checks of
+      its own size (checks/<size>.md, not always 1x).
