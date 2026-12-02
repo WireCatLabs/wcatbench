@@ -316,7 +316,7 @@ amendments:
     ruling: run lead, 2026-12-02, from the independent review reviews/stage-1-10x.md (MAJOR-1, MAJOR-2)
     what: >-
       10x key fixes in memory-r2-key-fixes.json, keys only (no data change, no session reruns; batch 1 is judged
-      again). k12: a newer document (bad47a57a8, 2026-10-11, the zone rules v3, which replace the chat agreements)
+      again). The 10x bank_sha256 changes with them. k12: a newer document (bad47a57a8, 2026-10-11, the zone rules v3, which replace the chat agreements)
       sets the cutoff at ratings 1-3, below four stars; the May calendar value «ниже трёх звёзд» becomes the stale
       one. k16: a second planted episode under a synonym (худи «Север», 31 May to Friday 17 July, 47 days) fits the
       question as written; an answer that names its episode is right for either. The overlay can now also set
