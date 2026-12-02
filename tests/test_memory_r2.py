@@ -257,6 +257,8 @@ def describe_judge():
         rekeyed = memory_r2_judge.Bank(data)
         assert rekeyed.keys["q1"]["stale_answers"] == ["12 секций"]
         assert rekeyed.required("q1") == ["16 или 18 секций"]
+        fixes.write_text(json.dumps({"1x": {"q1": {"traps": ["m07"], "trap_kinds": ["stale"]}}}))
+        assert memory_r2_judge.Bank(data).slot("q1")["traps"] == ["m07"]
         assert not [f for f in memory_r2_judge.split_evidence(bank) if f["carries"]]
 
     def it_plants_calibration_items_and_scores_them():

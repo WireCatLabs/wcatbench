@@ -103,7 +103,7 @@ def load_plan(dataset: Path) -> dict[str, dict[str, Any]]:
             plan[qid]["evidence"] = [*plan[qid].get("evidence", []), *fix.get("add_sources", [])]
             if "answer" in fix:
                 plan[qid]["answer"] = fix["answer"]
-            for field in ("value_forms", "stale_forms", "required"):
+            for field in ("value_forms", "stale_forms", "required", "traps", "trap_kinds"):
                 if field in fix:
                     plan[qid][field] = list(fix[field])
     return plan

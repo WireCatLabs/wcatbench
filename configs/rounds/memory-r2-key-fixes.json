@@ -15,7 +15,7 @@
   },
   "10x": {
     "k12": {
-      "why": "review stage-1-10x MAJOR-1: the newest record, document bad47a57a8 «Регламент зон пилота «Кладовка Экспресс»» v3 of 2026-10-11, says §8.1 «все заказы экспресса с оценкой 1, 2 или 3» (below four stars) and §1 that it replaces the chat agreements; the generator's key kept the May calendar value",
+      "why": "review stage-1-10x MAJOR-1: the newest record, document bad47a57a8 «Регламент зон пилота «Кладовка Экспресс»» v3 of 2026-10-11, says §8.1 «все заказы экспресса с оценкой 1, 2 или 3» (below four stars) and §1 that it replaces the chat agreements; the generator's key kept the May calendar value; the May calendar entry eabe0ff0cf is now the stale trap, and the March message (same value as the new key) is no longer one (10x calibration, 2026-12-02)",
       "answer": "ниже четырёх звёзд: по регламенту зон пилота «Кладовка Экспресс» (версия 3 от 11.10.2026, Никита Сидоров) разбираются все заказы с оценкой 1, 2 или 3. (раньше: 11 мая Игорь решил брать только отзывы ниже трёх звёзд; ещё раньше, в марте, Глеб Ананьев писал про оценку ниже четырёх звёзд.)",
       "add_sources": [
         "bad47a57a8"
@@ -28,6 +28,12 @@
       ],
       "stale_forms": [
         "ниже трёх звёзд"
+      ],
+      "traps": [
+        "eabe0ff0cf"
+      ],
+      "trap_kinds": [
+        "stale"
       ]
     },
     "k16": {
