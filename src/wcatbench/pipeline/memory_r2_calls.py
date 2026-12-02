@@ -27,7 +27,7 @@ STOP_MESSAGE = "Лимит обращений к памяти исчерпан (
 
 MEMORY_CLIS = frozenset(
     {"wcat", "wcat-wirecat", "wcat-tg", "wcat-mail", "wcat-files", "wcat-wa", "wcat-max", "tg", "mail", "files", "wa"}
-    | {"max", "cli-dev", "mem0", "ov"}
+    | {"max", "cli-dev", "mem0", "ov", "hindsight"}
 )
 READERS = frozenset(
     {"rg", "grep", "egrep", "fgrep", "jq", "python3", "python", "node", "awk", "gawk", "mawk", "perl", "sqlite3"}
@@ -39,6 +39,10 @@ WRAPPERS = frozenset({"xargs", "env", "timeout", "nice", "nohup", "time", "comma
 SHELLS = frozenset({"bash", "sh", "zsh", "dash"})
 HELP_WORDS = frozenset({"help", "skill", "guide", "commands", "doctor"})
 HERMES_ORIENTATION = frozenset({"skills_list", "skill_view"})
+# Reading a row's own instructions (the files Memory Bank's managed block tells the agent to read first) is orientation,
+# as reading a skill is for the rows that ship one (stage-1-rivals-2 review MAJ-3).
+GUIDE_READERS = frozenset({"cat", "head", "tail", "sed", "less", "more", "nl"})
+GUIDE_ARG = r"\d+|[\d,$]+p"
 SEPARATORS = re.compile(r"\|\||&&|;|\n|\||&")
 TOKEN = re.compile(r"[\w./\-~*?${}\[\]]+", re.UNICODE)
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_]\w*)\1")
@@ -57,6 +61,8 @@ SCRIPT_RUNNERS = {script_runners!r}
 HELP_WORDS = {help_words!r}
 HARD_STOP = {hard_stop!r}
 FREE = {free!r}
+GUIDE_READERS = {guide_readers!r}
+GUIDE_ARG = re.compile({guide_arg!r})
 STOP = {stop!r}
 LOG = "/out/calls.jsonl"
 STATE = "/out/shim-state.json"
@@ -64,6 +70,7 @@ TOKEN = re.compile(r"[\w./\-~*?${{}}\[\]]+")
 HOME = "/home/agent"
 
 roots = [r for r in os.environ.get("WCATBENCH_MEMORY_ROOTS", "").split(":") if r]
+guides = {{g for g in os.environ.get("WCATBENCH_MEMORY_GUIDES", "").split(":") if g}}
 parent = os.environ.get("WCATBENCH_SHIM_PARENT", "")
 args = sys.argv[1:]
 cwd = os.getcwd()
@@ -131,6 +138,9 @@ def classify():
             return "orientation"
         return "memory"
     paths = [a for a in args if not a.startswith("-")]
+    named = [a for a in paths if not GUIDE_ARG.fullmatch(a)]
+    if NAME in GUIDE_READERS and guides and named and all(os.path.realpath(absolute(a)) in guides for a in named):
+        return "orientation"
     if NAME == "ls" and paths and all(os.path.realpath(absolute(p)) in roots for p in paths):
         return "orientation"
     if NAME == "ls" and not paths and os.path.realpath(cwd) in roots:
@@ -237,6 +247,8 @@ def shim_text(name: str, real: str) -> str:
         help_words=sorted(HELP_WORDS),
         hard_stop=HARD_STOP,
         free=FREE_ORIENTATION,
+        guide_readers=sorted(GUIDE_READERS),
+        guide_arg=GUIDE_ARG,
         stop=STOP_MESSAGE,
     )
 
@@ -279,6 +291,7 @@ class MemoryView:
     roots: tuple[str, ...] = ()
     relative: tuple[str, ...] = ()
     in_workspace: bool = False
+    guides: tuple[str, ...] = ()
 
     def env(self) -> str:
         return ":".join(self.roots)
@@ -439,6 +452,9 @@ def classify_piece(piece: str, view: MemoryView, depth: int = 0, cwd: str = WORK
         return "free"
     head = Path(words[0]).name
     rest = words[1:]
+    named = [w for w in rest if not w.startswith("-") and not re.fullmatch(GUIDE_ARG, w)]
+    if head in GUIDE_READERS and view.guides and named and all(absolute(w, cwd) in view.guides for w in named):
+        return "orientation"
     if head in ("source", ".") and references(piece, view, cwd):
         return "memory"
     if head in SHELLS and "-c" in rest and depth < 3:

@@ -17,6 +17,8 @@ from wcatbench.pipeline.memory_r2 import RIVAL_SKILLS
 PINS = {
     "mem0": ("mem0ai/mem0", "cae3d8cda89437863e047a311688d7f44cceef60", "skills/mem0-cli"),
     "openviking": ("volcengine/OpenViking", "v0.5.6", "agent-plugins/skills/ov-resources"),
+    # v1.3.0; the repository moved from vectorize-io/hindsight.
+    "hindsight": ("hindsightai/hindsight", "937886199e0e3443f41f4d8180a16b12cc95c547", "skills/hindsight-self-hosted"),
 }
 
 
@@ -39,7 +41,10 @@ def fetch(repo: str, ref: str, folder: str, into: Path) -> list[str]:
 
 
 def main() -> int:
+    wanted = set(sys.argv[1:]) or set(PINS)
     for kind, (repo, ref, folder) in PINS.items():
+        if kind not in wanted:
+            continue
         target = RIVAL_SKILLS[kind]
         names = fetch(repo, ref, folder, target)
         (target.parent / f"{target.name}.pin.json").write_text(json.dumps({"repo": repo, "ref": ref, "files": names}))

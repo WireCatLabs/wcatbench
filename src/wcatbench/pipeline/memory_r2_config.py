@@ -14,6 +14,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from wcatbench.pipeline import memory_bank
+from wcatbench.pipeline import memory_r2_hindsight as hindsight_
 from wcatbench.pipeline import memory_r2_judge as judge
 from wcatbench.pipeline import memory_r2_openviking as viking
 from wcatbench.pipeline.memory_r2 import (
@@ -23,6 +25,7 @@ from wcatbench.pipeline.memory_r2 import (
     SESSION_TZ,
     STORES,
     WCAT_PREFIX,
+    folder_digest,
     prompt_hash,
 )
 from wcatbench.pipeline.memory_r2_provenance import REPO, bank_sha, counting_sha
@@ -31,7 +34,13 @@ ROUND_CONFIG = REPO / "configs" / "rounds" / "memory-r2.yml"
 JUDGE_TEXT = REPO / "configs" / "judges" / "memory-r2.md"
 G0_BLOCK = re.compile(r"^g0:\n((?:[ \t]+.*\n?|[ \t]*\n)+)", re.MULTILINE)
 # What a row kind needs declared: a key of another kind's row is not checked when that row does not run.
-KIND_PREFIX = {"wcat": "wcat.", "mem0": "mem0.", "openviking": "openviking."}
+KIND_PREFIX = {
+    "wcat": "wcat.",
+    "mem0": "mem0.",
+    "openviking": "openviking.",
+    "hindsight": "hindsight.",
+    "memory-bank": "memory_bank.",
+}
 # Recorded but not compared: any edit of the yml changes its hash, and the `g0` block holds what matters in it.
 BOOKKEEPING = ("rows", "network", "previous", "amendment", "blocked", "round_config_sha256")
 
@@ -115,6 +124,31 @@ def effective(rows: list[str], dataset: Path, size: str, agent: dict[str, str]) 
             "embedding": ((written.get("embedding") or {}).get("dense") or {}).get("model"),
             "vlm": (written.get("vlm") or {}).get("model"),
             "root": str(viking.root_for(size)),
+        }
+    if "hindsight" in kinds:
+        root = hindsight_.root_for(size)
+        build = root / "build.json"
+        recorded = json.loads(build.read_text()) if build.exists() else {}
+        loaded = hindsight_.effective(hindsight_.paths(root)["log"])
+        out["hindsight"] = {
+            "version": (recorded.get("version") or {}).get("api_version"),
+            "llm": f"{loaded.get('llm_provider')}/{loaded.get('llm_model')}",
+            "embeddings": loaded.get("embeddings"),
+            "reranker": loaded.get("reranker"),
+            "text_search_language": hindsight_.running_env(root).get(
+                "HINDSIGHT_API_TEXT_SEARCH_EXTENSION_NATIVE_LANGUAGE"
+            ),
+            "documents": recorded.get("documents"),
+        }
+    if "memory-bank" in kinds:
+        build = STORES / size / "memory-bank" / "build.json"
+        recorded = json.loads(build.read_text()) if build.exists() else {}
+        out["memory_bank"] = {
+            "commit": memory_bank.COMMIT,
+            "curated_by": f"{recorded.get('agent')} {recorded.get('model')}",
+            "files": recorded.get("files"),
+            # The bank's content, not only its file count: a rebuilt bank is a change to name (review MIN-3).
+            "sha256": folder_digest(STORES / size / "memory-bank" / "curated"),
         }
     return out
 

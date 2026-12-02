@@ -1,5 +1,6 @@
 import json
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -10,6 +11,7 @@ from wcatbench.pipeline import memory_r2_provenance as provenance
 from wcatbench.pipeline import memory_r2_report as report
 
 EMBEDDER_DOWN = '{"ok":false,"error":{"code":"UNAVAILABLE","message":"Upstream model service unavailable"}}'
+FIXTURE = Path(__file__).parent / "fixtures" / "memory_r2_tiny"
 TYPES = {"q1": "single", "q2": "single", "q3": "unanswerable"}
 
 
@@ -221,6 +223,34 @@ class DescribeConfiguration:
         assert config.compare(want, {"rows": ["mem0-b"], "mem0": {"infer": True}}, []) == [
             "mem0.infer: round config says false, the stage has true"
         ]
+
+    def it_reads_the_new_rivals_values_the_way_the_round_config_declares_them(self, tmp_path, monkeypatch):
+        root = tmp_path / "hindsight"
+        root.mkdir()
+        (root / "build.json").write_text(json.dumps({"version": {"api_version": "1.3.0"}, "documents": 773}))
+        (root / "server.log").write_text(
+            "LLM: provider=openai-codex, model=gpt-5.6-luna\n"
+            "Embeddings: initializing local provider with model BAAI/bge-m3\n"
+            "Reranker: initializing local provider with model BAAI/bge-reranker-v2-m3\n"
+        )
+        language = {"HINDSIGHT_API_TEXT_SEARCH_EXTENSION_NATIVE_LANGUAGE": "russian"}
+        monkeypatch.setattr(config.hindsight_, "root_for", lambda size: root)
+        monkeypatch.setattr(config.hindsight_, "running_env", lambda _: language)
+        monkeypatch.setattr(config, "STORES", tmp_path)
+        (tmp_path / "1x" / "memory-bank").mkdir(parents=True)
+        curated = {"agent": "codex @openai/codex@0.172.0", "model": "gpt-5.6-terra", "files": 40}
+        (tmp_path / "1x" / "memory-bank" / "build.json").write_text(json.dumps(curated))
+        rows = ["hindsight-b", "memory-bank-b"]
+        now = {"rows": rows} | {
+            k: v for k, v in config.effective(rows, FIXTURE, "1x", {}).items() if k in ("hindsight", "memory_bank")
+        }
+        want = {
+            k: v
+            for k, v in config.declared(config.ROUND_CONFIG.read_text()).items()
+            if k.startswith(("hindsight.", "memory_bank."))
+        }
+        assert len(want) == 7
+        assert config.compare(want, now, []) == []
 
     def it_compares_each_value_with_the_newest_stage_that_recorded_it(self):
         now = {"rows": ["openviking-b"], "openviking": {"embedding": "qwen3-embedding:8b"}, "tz": "UTC"}

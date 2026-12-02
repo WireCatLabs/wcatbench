@@ -171,6 +171,61 @@ class DescribeOpenVikingChecks:
         ]
 
 
+class DescribeNewRivals:
+    LOG = (
+        "LLM: provider=openai-codex, model=gpt-5.6-luna\n"
+        "Embeddings: initializing local provider with model BAAI/bge-m3\n"
+        "Reranker: initializing local provider with model BAAI/bge-reranker-v2-m3\n"
+    )
+
+    def setup_hindsight(self, monkeypatch, tmp_path, held=773):
+        (tmp_path / "build.json").write_text(json.dumps({"documents": 773}))
+        (tmp_path / "server.log").write_text(self.LOG)
+        client = SimpleNamespace(close=lambda: None)
+        monkeypatch.setattr(preflight.hindsight_, "api", lambda: client)
+        monkeypatch.setattr(preflight.hindsight_, "stats", lambda _: {"total_documents": held})
+
+    def it_passes_hindsight_when_recall_finds_the_record(self, monkeypatch, tmp_path):
+        self.setup_hindsight(monkeypatch, tmp_path)
+        found = json.dumps({"entities": {}, "results": [{"text": "Итоговый реестр уйдёт в банк в 9:40", "id": "1"}]})
+
+        assert failed(preflight.hindsight_checks([found], PROBE, tmp_path, 8.0)) == []
+
+    def it_fails_hindsight_on_a_miss_a_lost_document_or_a_slow_recall(self, monkeypatch, tmp_path):
+        self.setup_hindsight(monkeypatch, tmp_path, held=700)
+        found = json.dumps({"results": [{"text": "другое"}]})
+
+        assert failed(preflight.hindsight_checks([found], PROBE, tmp_path, 130.0)) == [
+            "a recalled memory or its chunk holds the known record",
+            "documents match the build",
+            "one recall under 120 s (relay timeout 180 s)",
+        ]
+
+    def it_fails_hindsight_when_the_server_loaded_other_models(self, monkeypatch, tmp_path):
+        self.setup_hindsight(monkeypatch, tmp_path)
+        (tmp_path / "server.log").write_text(self.LOG.replace("bge-m3", "bge-small-en-v1.5"))
+        found = json.dumps({"results": [{"text": "в 9:40"}]})
+
+        assert failed(preflight.hindsight_checks([found], PROBE, tmp_path, 8.0)) == [
+            "the server loaded the declared models (its log)"
+        ]
+
+    def it_checks_the_bank_is_mounted_whole_with_its_block(self, tmp_path):
+        (tmp_path / "build.json").write_text(json.dumps({"files": 42}))
+
+        block = "<!-- MEMORY BANK START -->"
+        missed = preflight.bank_checks(["42\n", block, "rg-exit=1"], tmp_path)
+
+        assert failed(missed) == []
+        assert "the curation left it out" in missed[2]["detail"]
+        assert failed(preflight.bank_checks(["42\n", block, "memory-bank/adr/ADR-006.md\nrg-exit=0"], tmp_path)) == []
+        assert failed(preflight.bank_checks(["41\n", "", "rg: command not found\nrg-exit=127"], tmp_path)) == [
+            "the bank is mounted with every file of the build",
+            "AGENTS.md holds the bank's managed block",
+            "rg searches the mounted bank",
+        ]
+
+
 class DescribeRun:
     def it_fails_the_whole_preflight_when_one_row_fails_or_crashes(self, monkeypatch, tmp_path):
         def row_checks(_round, name, _into, _probe):
