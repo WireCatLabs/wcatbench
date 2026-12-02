@@ -357,18 +357,18 @@ amendments:
       Two more rival rows at 1x, both unranked pilots: hindsight-b (Hindsight 1.3.0) and memory-bank-b (Memory Bank
       e1b428d), each as its own docs set it up for a Russian archive (plan: rivals/PLAN.md in the round folder). Their
       tool sentences change prompt.sha256 from 21b62c1f… to 1674c54f…; every other row's prompt text is byte for byte
-      the same, so no session is affected. The
-      sessions run in Europe/Moscow like every row (AM-9, AM-9a). Deviations, named: Hindsight's embeddings, reranker
-      and keyword language are its multilingual page's choices, not its English defaults; its Hermes plugin (recall before every turn) is
-      not used, the CLI is; `reflect` is allowed and its host-side LLM tokens are reported apart from the agent's.
-      Memory Bank's bank is what one curation session wrote under its brownfield protocol, which is written for code
-      repositories; the README's `--search` is off (no network), so the protocol is a local copy at the pinned commit.
-      Reading the files the bank's managed block names (AGENTS.md, memory-bank/README.md, dna/README.md,
-      flows/routing.md) with cat, head, tail or sed counts as orientation, as reading a skill does (review
-      stage-1-rivals-2 MAJ-3); this changes counting_sha256, not any other row's count. G0 also records the bank's
-      content hash (memory_bank.sha256). The new rows
-      run in their own folder runs/1x/rivals-2 (stage.py --family rivals-2) with their own HALT.md, canary and G0
-      baseline, and are judged with the 7 earlier rows on shared sheets built from full31-run-1..3 (no old session
-      reruns); every old verdict that changes is listed. Other new keys: hindsight.version, hindsight.llm,
-      hindsight.embeddings, hindsight.reranker, hindsight.text_search_language, memory_bank.commit,
-      memory_bank.curated_by, memory_bank.sha256.
+      the same. Their sessions run in Europe/Moscow like every row (AM-9, AM-9a). Deviations, named: Hindsight's
+      embeddings, reranker and keyword language are its multilingual page's choices, not its English defaults; its
+      Hermes plugin (recall before every turn) is not used, the CLI is; `reflect` is allowed and its host-side LLM
+      tokens are reported apart from the agent's. Memory Bank's bank is what one Codex session wrote under its
+      brownfield protocol, which is written for code repositories; the README's `--search` is off (no network), so the
+      protocol is a local copy at the pinned commit. Reading the files the bank's managed block names (AGENTS.md,
+      memory-bank/README.md, dna/README.md, flows/routing.md) with cat, head, tail or sed counts as orientation, as
+      reading a skill does (review stage-1-rivals-2 MAJ-3); this changes counting_sha256, not any other row's count.
+      The new rows run in their own folder runs/1x/rivals-2 (stage.py --family rivals-2) with their own HALT.md,
+      canary and G0 baseline, and are judged with the other rows' finished sessions on shared sheets
+      (scripts/memory-r2/joint.py, no old session reruns); every reused verdict that changes is listed. Against the rows' own UTC pilot (stage-1-rivals), the stages
+      that follow change tz and counting_sha256 (AM-9) and bank_sha256 (the key-fix overlay grew for 10x, AM-10; the
+      1x keys are unchanged). New g0 keys:
+      hindsight.version, hindsight.llm, hindsight.embeddings, hindsight.reranker, hindsight.text_search_language,
+      memory_bank.commit, memory_bank.curated_by, memory_bank.sha256.
