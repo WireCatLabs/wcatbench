@@ -204,7 +204,7 @@ g0:
   agent.provider: openai-codex
   prompt.version: r2-1
   prompt.sha256: 21b62c1f947191ae5fdcc982dcd3fabaa3266473080e5806ea9a4fc1f73cade4
-  tz: UTC
+  tz: Europe/Moscow
   judges.claude_model: opus
   judges.gpt_model: gpt-5.6-terra
   judges.text_sha256: f361365610c1e4554f2f5074988568afc690c8d406bc69cdc73690a1820fa61d

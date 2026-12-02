@@ -205,6 +205,7 @@ class DescribeConfiguration:
         found = config.declared(config.ROUND_CONFIG.read_text())
         assert found["prompt.sha256"] == config.prompt_hash()
         assert found["judges.text_sha256"] == config.hashlib.sha256(config.JUDGE_TEXT.read_bytes()).hexdigest()
+        assert found["tz"] == config.SESSION_TZ
 
     def it_blocks_a_value_that_differs_and_one_that_is_missing(self):
         want = {"wcat.version": "3.4.0", "agent.commit": "8fc03744", "tz": "UTC"}
