@@ -262,8 +262,9 @@ class Bank:
 # Words that need a "today" the session does not have: the session clock is the run's date, not the archive's (k28
 # asked «сегодня» and every row answered for the wrong day, 2026-12-01).
 RELATIVE_TIME = re.compile(
-    r"(?<!\w)(сегодня|вчера|завтра|позавчера|послезавтра|на этой неделе|на прошлой неделе|в этом месяце|"
-    r"в прошлом месяце|today|yesterday|tomorrow|this week|last week)(?!\w)",
+    r"(?<!\w)(сегодн\w*|вчера\w*|завтра\w*|позавчера\w*|послезавтра\w*|на днях|недавн\w*|"
+    r"в последний раз|(?:на|за|в|с)\s+(?:эт|прошл|следующ|текущ)\w*\s+(?:недел|месяц|год|квартал)\w*|"
+    r"today|yesterday|tomorrow|recently|(?:this|last|next) (?:week|month|year))(?!\w)",
     re.IGNORECASE,
 )
 MULTI_PART = frozenset({"aggregation", "multisource", "temporal", "cancel"})

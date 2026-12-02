@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import json
 import random
+import signal
 import sys
 import time
 from datetime import datetime
@@ -181,8 +182,15 @@ def stage(args: argparse.Namespace) -> int:
         return 2
     round_ = build(args)
     row_names = rows_of(args)
-    start_relay(round_, row_names, Path(args.dataset))
+    # The watchdog stops a stage with SIGTERM: exit through `finally`, so the rivals' servers stop too.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     try:
+        try:
+            start_relay(round_, row_names, Path(args.dataset))
+        except PermanentError as error:
+            (folder / "BLOCKED.md").write_text(f"# Stage blocked: a rival's service did not start\n\n- {error}\n")
+            print(error)
+            return 2
         drift = configuration(args, folder, row_names)
         if drift:
             (folder / "BLOCKED.md").write_text(
@@ -247,7 +255,7 @@ def stage(args: argparse.Namespace) -> int:
         {q: str(bank.slot(q).get("type") or "") for q in questions},
     )
     expected = (
-        expect_.check(reference[0], run, reference[1])
+        expect_.check(reference[0], run, reference[1], row_names)
         if reference
         else {"ok": True, "scope": "none", "halt": [], "report": [], "counts": {"halt": 0, "report": 0}}
     )
@@ -327,7 +335,7 @@ def stage(args: argparse.Namespace) -> int:
 
 def configuration(args: argparse.Namespace, folder: Path, rows: list[str]) -> list[str]:
     """G0: write config.json and return what differs from the round config or the previous stage. A change named by
-    --amendment, which the round config must hold, is recorded instead of blocking."""
+    --amendment is accepted only for the keys that amendment's text names."""
     hermes = agent()
     now = config_.effective(
         rows,
@@ -335,14 +343,16 @@ def configuration(args: argparse.Namespace, folder: Path, rows: list[str]) -> li
         args.size,
         {"version": hermes.version(), "model": hermes.model, "provider": hermes.provider},
     )
-    source, previous = config_.previous_config(ROOT / "runs" / args.size, folder)
-    now["previous"] = str(source) if source else None
-    drift = config_.compare(config_.declared(config_.ROUND_CONFIG.read_text()), now, previous)
+    text = config_.ROUND_CONFIG.read_text()
+    previous = config_.previous_configs(ROOT / "runs" / args.size, folder)
+    drift = config_.compare(config_.declared(text), now, previous)
     if args.amendment:
-        if f"id: {args.amendment}" not in config_.ROUND_CONFIG.read_text():
-            return [f"--amendment {args.amendment} is not in {config_.ROUND_CONFIG}"]
-        now["amendment"] = {"id": args.amendment, "accepted": [d for d in drift if "previous stage" in d]}
-        drift = [d for d in drift if "previous stage" not in d]
+        if not config_.amendment_text(text, args.amendment):
+            drift.append(f"--amendment {args.amendment} is not in {config_.ROUND_CONFIG}")
+        drift, named = config_.accepted(drift, args.amendment, text)
+        now["amendment"] = {"id": args.amendment, "accepted": named}
+    # A blocked configuration is kept for reading but never becomes the next stage's baseline.
+    now["blocked"] = drift
     (folder / "config.json").write_text(json.dumps(now, ensure_ascii=False, indent=1))
     return drift
 

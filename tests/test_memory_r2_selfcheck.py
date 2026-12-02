@@ -197,24 +197,59 @@ class DescribeConfiguration:
     def it_reads_the_declared_values_from_the_round_config(self):
         found = config.declared(config.ROUND_CONFIG.read_text())
         assert found["wcat.version"] == "3.4.0"
-        assert found["agent.model"] == "gpt-5.6-terra"
-        assert found["prompt.version"] == "r2-1"
-        assert found["wcat.tools"]["tg-cli"] == "0.144.0"
+        assert found["wcat.tools.tg-cli"] == "0.144.0"
+        assert found["mem0.infer"] == "false"
+        assert found["openviking.embedding"] == "qwen3-embedding:0.6b"
 
-    def it_matches_the_prompt_the_code_sends(self):
-        assert config.declared(config.ROUND_CONFIG.read_text())["prompt.sha256"] == config.prompt_hash()
+    def it_matches_the_prompt_and_judge_text_the_code_uses(self):
+        found = config.declared(config.ROUND_CONFIG.read_text())
+        assert found["prompt.sha256"] == config.prompt_hash()
+        assert found["judges.text_sha256"] == config.hashlib.sha256(config.JUDGE_TEXT.read_bytes()).hexdigest()
 
-    def it_blocks_a_value_that_differs_from_the_round_config(self):
-        declared = {"wcat.version": "3.4.0", "agent.commit": "8fc03744", "wcat.tools": {"tg-cli": "0.144.0"}}
-        now = {"wcat.version": "3.5.0", "agent.commit": "8fc0374", "wcat.tools": {"tg-cli": "0.144.0", "x": "1"}}
-        assert config.compare(declared, now, None) == ["wcat.version: round config says 3.4.0, the stage has 3.5.0"]
+    def it_blocks_a_value_that_differs_and_one_that_is_missing(self):
+        want = {"wcat.version": "3.4.0", "agent.commit": "8fc03744", "tz": "UTC"}
+        now = {"rows": ["wcat-a"], "wcat": {"version": "3.5.0"}, "agent": {"commit": "8fc0374"}}
+        assert config.compare(want, now, []) == [
+            "wcat.version: round config says 3.4.0, the stage has 3.5.0",
+            "tz: declared UTC, not found in the stage",
+        ]
 
-    def it_blocks_a_rival_without_its_embedder_or_a_silent_change_since_the_last_stage(self):
-        now = {"openviking": {"embedding": "qwen3-embedding:0.6b", "embedder_answers": False}, "tz": "UTC"}
-        previous = {"openviking": {"embedding": "qwen3-embedding:8b", "embedder_answers": True}, "tz": "UTC"}
-        problems = config.compare({}, now, previous)
-        assert any("does not answer" in p for p in problems)
-        assert any(p.startswith("openviking changed since the previous stage") for p in problems)
+    def it_checks_a_rival_value_only_when_the_rival_runs(self):
+        want = {"mem0.infer": "false"}
+        assert config.compare(want, {"rows": ["wcat-a"]}, []) == []
+        assert config.compare(want, {"rows": ["mem0-b"], "mem0": {"infer": True}}, []) == [
+            "mem0.infer: round config says false, the stage has true"
+        ]
+
+    def it_compares_each_value_with_the_newest_stage_that_recorded_it(self):
+        now = {"rows": ["openviking-b"], "openviking": {"embedding": "qwen3-embedding:8b"}, "tz": "UTC"}
+        free_rows_stage = {"tz": "UTC"}
+        rivals_stage = {"openviking": {"embedding": "qwen3-embedding:0.6b"}, "tz": "UTC"}
+        problems = config.compare({}, now, [free_rows_stage, rivals_stage])
+        assert problems == [
+            "the round config has no g0 block: nothing to compare",
+            "openviking.embedding changed since the previous stage: qwen3-embedding:0.6b -> qwen3-embedding:8b",
+        ]
+
+    def it_never_takes_a_blocked_or_set_aside_stage_as_the_baseline(self, tmp_path):
+        for name, values in (("stage-1", {"tz": "UTC"}), ("stage-2", {"tz": "X", "blocked": ["tz"]})):
+            (tmp_path / name).mkdir()
+            (tmp_path / name / "config.json").write_text(json.dumps(values))
+        (tmp_path / "aside-old").mkdir()
+        (tmp_path / "aside-old" / "config.json").write_text(json.dumps({"tz": "Y"}))
+        assert config.previous_configs(tmp_path, tmp_path / "stage-3") == [{"tz": "UTC"}]
+
+    def it_accepts_only_the_changes_an_amendment_names(self):
+        text = (
+            "amendments:\n  - id: AM-8\n    what: bank_sha256 changed by the k22 overlay\n  - id: AM-9\n    what: x\n"
+        )
+        problems = [
+            "bank_sha256 changed since the previous stage: a -> b",
+            "tz changed since the previous stage: a -> b",
+        ]
+        rest, named = config.accepted(problems, "AM-8", text)
+        assert named == [problems[0]]
+        assert rest == [problems[1]]
 
 
 class DescribeWatchdog:
@@ -261,6 +296,8 @@ class DescribeKeyLint:
         from wcatbench.pipeline.memory_r2_judge import key_lint
 
         assert "«сегодня»" in key_lint(bank("Кто сегодня забирает Алису?", "single", ["r1"]))[0]
+        assert key_lint(bank("что решили на прошлой неделе", "single", ["r1"]))
+        assert key_lint(bank("Какая сейчас смета?", "single", ["r1"])) == []
 
     def it_flags_a_multi_part_key_without_required_parts_and_evidence_faults(self, bank):
         from wcatbench.pipeline.memory_r2_judge import key_lint

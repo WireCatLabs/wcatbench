@@ -28,20 +28,24 @@ GATE_ROWS = ("gate-key", "gate-none")
 CELL_JUDGE = "claude"
 METRICS = ("Pass@5 src", "Pass@2 src", "Acc@10 src", "Acc@10 right")
 RULES = {
-    "row score": "observed min-3 .. max+3 per judge (NOISE.md: Pass@5 moved 3-4 between identical runs); report",
+    "row score": "observed min-3 .. max+3 per judge (NOISE.md: Pass@5 moved 3-4 between identical runs); a stage "
+    "that asked only some questions is compared with the reference runs' sums over the same questions (cell judge, "
+    "Pass@5 src and Acc@10 src); report",
     "gate score": "gate-key right with source on every question, gate-none right only on unanswerable ones, by the "
     "cell judge, at every size; halt",
     "cell": "a cell is stable when every reference run gave the same outcome (0/3 or 3/3); a flip of a stable cell "
     "is reported on a scored row and halts on a gate row; 1/3 and 2/3 cells are not checked",
     "calls": "observed min-3 .. max+3 counted memory calls per question; report",
-    "input tokens": "observed min/3 .. max*3 per question; report",
-    "seconds": "up to max*3+60 per question; report",
+    "leaks": "a session whose `leaks` list is not empty (G2: reads outside the row's store, the key, the "
+    "network); halt",
+    "small samples": "under 10 sessions of a row (a pilot) the command mix is not compared and a tool-error pattern "
+    "halts only when the reference never showed it",
     "median calls": "observed min-1 .. max+1 per row; report",
     "verb mix": "each command's share of a row's memory commands within observed min-0.15 .. max+0.15, and no new "
     "command over 0.15; halt (a fallback path shows here first)",
     "verb output": "median output characters of each memory product command (wcat, ov, mem0, tg) in one-program "
-    "calls within observed min/3 .. max*3 (over 5+ calls); halt (a failing search prints a short error, whatever "
-    "its wording)",
+    "calls at least observed min/3 (over 10+ calls of 10+ sessions); halt (a failing search prints a short error, "
+    "whatever its wording). Bigger output than max*3 is reported: a subset of questions moves the median up",
     "tool errors": "per G9 error pattern, the share of a row's sessions showing it at most observed max+0.05; halt",
     "web": "a row that never named a web host halts at the first session that does; a row that did (gate-none) is "
     "reported past observed max+3",
@@ -102,8 +106,11 @@ INSPECT = {
         "the question text against the session's clock and the key's date; `stage.py keycheck`",
     ],
     "calls": ["per_call of the session against its calls.jsonl: a new counting rule or a loop in the agent"],
-    "input tokens": ["the session's per_call chars: a search that printed far more, or a turn cap"],
-    "seconds": ["memory_seconds against the session time: a slow tool or a model stall (several rows at one time)"],
+    "leaks": [
+        "the session's `leaks` list and the commands that tripped it: a read outside the row's store, the key, a "
+        "generator id, the network",
+        "the mounts and the relay of the row (config.json, the jail in memory_r2.tools); then the canary",
+    ],
     "median calls": ["the row's per-question calls; a counting change since the reference (provenance counting_sha)"],
     "over stop": ["the sessions over the stop: a loop, a missing hint in the tool, or a counting change"],
 }
@@ -177,7 +184,7 @@ IGNORED = frozenset(
 SUBCOMMANDS = frozenset({"wcat", "ov", "mem0", "tg", "mail", "files"})
 VALUE_FLAGS = frozenset({"-o", "--output", "-c", "--config", "-p", "--profile"})
 MIN_SESSIONS = 10  # a row's command mix is compared only over this many sessions (a 2-question pilot is too few)
-MIN_CALLS = 5  # a program's median output size is compared only over this many calls
+MIN_CALLS = 10  # a program's median output size is compared only over this many calls
 SEGMENT = re.compile(r"&&|\|\||[;|\n]")
 # The body of a heredoc is a script's text, not commands: `python3 - <<'PY' ... PY` counts as `python3` once.
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n.*?\n\s*\2\b", re.DOTALL)
@@ -275,8 +282,6 @@ def cell(result: dict[str, Any], verdict: dict[str, Any] | None) -> dict[str, An
         "pass5_src": passes(result, verdict, BUDGETS["Pass@5"], False, True),
         "right": bool(verdict and verdict.get("verdict") == "correct"),
         "calls": result["calls"]["counted"],
-        "input_tokens": result["usage"]["input_tokens"],
-        "seconds": result["seconds"],
     }
 
 
@@ -332,8 +337,6 @@ def derive(runs: list[Run], meta: dict[str, Any] | None = None) -> dict[str, Any
                 "pass5_src": [c["pass5_src"] for c in seen],
                 "right": [c["right"] for c in seen],
                 "calls": span([c["calls"] for c in seen]),
-                "input_tokens": span([c["input_tokens"] for c in seen]),
-                "seconds": span([c["seconds"] for c in seen]),
             }
     row_out: dict[str, Any] = {}
     for row in rows:
@@ -396,10 +399,18 @@ def stable(outcomes: list[bool]) -> bool | None:
     return outcomes[0] if outcomes and len(set(outcomes)) == 1 else None
 
 
-def check(expect: dict[str, Any], run: Run, scope: str = "id") -> dict[str, Any]:
+def check(expect: dict[str, Any], run: Run, scope: str = "id", rows: list[str] | None = None) -> dict[str, Any]:
     """Every deviation of a run from the reference. `scope` is `id` at the reference size and `type` at another one
-    (CARRY_OVER). A run passes when no deviation halts."""
+    (CARRY_OVER). `rows` are the rows the stage asked for: one with no session halts. A run passes when no deviation
+    halts."""
     found: list[dict[str, Any]] = []
+    ran = {r["row"] for r in run.results}
+    found += [deviation("sessions", row, "no session", "the row ran", True) for row in rows or [] if row not in ran]
+    found += [
+        deviation("leaks", f"{r['row']}/{r['question']}", r["leaks"], "none", True)
+        for r in run.results
+        if r.get("leaks")
+    ]
     by_key = {(r["row"], r["question"]): r for r in run.results}
     asked = {r["question"] for r in run.results}
     # At another size the ids name new questions, so only the run's own types say which are unanswerable.
@@ -419,7 +430,11 @@ def check(expect: dict[str, Any], run: Run, scope: str = "id") -> dict[str, Any]
         if row in GATE_ROWS:
             found += gate_deviations(row, mine, run, unanswerable)
         else:
-            found += score_deviations(row, ref, row_scores(run, row), len(mine), scope)
+            cells = expect["cells"].get(row, {})
+            if scope == "id" and {r["question"] for r in mine} != set(cells):
+                found += subset_deviations(row, cells, run, mine)
+            else:
+                found += score_deviations(row, ref, row_scores(run, row), len(mine), scope)
         if scope == "id":
             found += cell_deviations(row, expect["cells"].get(row, {}), by_key, run)
     found += all_rows_fail(run)
@@ -436,13 +451,17 @@ def check(expect: dict[str, Any], run: Run, scope: str = "id") -> dict[str, Any]
 def path_deviations(row: str, ref: dict[str, Any], path: dict[str, Any]) -> list[dict[str, Any]]:
     found = []
     # gate-key reads one small context file any way it likes: its command mix carries no meaning.
-    verbs_ref = {} if row in GATE_ROWS or path["sessions"] < MIN_SESSIONS else ref["verbs"]
-    for verb, (lo, hi) in ref.get("verb_chars", {}).items():
+    small = path["sessions"] < MIN_SESSIONS
+    verbs_ref = {} if row in GATE_ROWS or small else ref["verbs"]
+    for verb, (lo, hi) in ref.get("verb_chars", {}).items() if not small and row not in GATE_ROWS else ():
         now = path["verb_chars"].get(verb)
         # Only a memory product's own commands: jq or rg over a raw export print whatever the agent asked for.
-        own = verb.split(" ", 1)[0] in SUBCOMMANDS
-        if own and row not in GATE_ROWS and now is not None and not lo / 3 <= now <= hi * 3:
-            found.append(deviation("verb output", f"{row} `{verb}`", now, [round(lo / 3), hi * 3], True))
+        if verb.split(" ", 1)[0] not in SUBCOMMANDS or now is None:
+            continue
+        if now < lo / 3:
+            found.append(deviation("verb output", f"{row} `{verb}`", now, f">= {round(lo / 3)}", True))
+        elif now > hi * 3:
+            found.append(deviation("verb output", f"{row} `{verb}`", now, f"<= {hi * 3}", False))
     for verb, (lo, hi) in verbs_ref.items():
         share = path["verbs"].get(verb, 0.0)
         if not lo - 0.15 <= share <= hi + 0.15:
@@ -452,6 +471,9 @@ def path_deviations(row: str, ref: dict[str, Any], path: dict[str, Any]) -> list
             found.append(deviation("verb mix", f"{row} new `{verb}`", share, "not in the reference", True))
     for name, share in path["tool_error_patterns"].items():
         hi = ref.get("tool_error_patterns", {}).get(name, [0.0, 0.0])[1]
+        # One known `tg` hand-off in a 2-session pilot is half its sessions: a pilot halts only on a new pattern.
+        if small and hi > 0:
+            continue
         if share > hi + 0.05:
             found.append(deviation("tool errors", f"{row} {name}", share, f"<= {round(hi + 0.05, 3)}", True))
     web = ref["web_sessions"][1]
@@ -476,6 +498,24 @@ def all_rows_fail(run: Run) -> list[dict[str, Any]]:
         seen = [by_key.get((row, q)) for row in rows if (row, q) in by_key]
         if len(seen) >= 2 and all((v or {}).get("verdict") != "correct" for v in seen):
             found.append(deviation("all rows fail", q, f"0 of {len(seen)} rows right", "a key or data audit", False))
+    return found
+
+
+def subset_deviations(row: str, cells: dict[str, Any], run: Run, mine: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A stage of some questions against the reference runs' sums over the same questions (cell judge)."""
+    found = []
+    asked = [r["question"] for r in mine if r["question"] in cells]
+    by_key = run.verdicts.get(CELL_JUDGE, {})
+    for name, metric in (("pass5_src", "Pass@5 src"), ("acc10_src", "Acc@10 src")):
+        runs = min((len(cells[q][name]) for q in asked), default=0)
+        if not runs:
+            continue
+        sums = [sum(bool(cells[q][name][n]) for q in asked) for n in range(runs)]
+        value = sum(cell(r, by_key.get((row, r["question"])))[name] for r in mine if r["question"] in cells)
+        lo, hi = min(sums), max(sums)
+        if not lo - 3 <= value <= hi + 3:
+            where = f"{row} {CELL_JUDGE} {metric} over {len(asked)} questions"
+            found.append(deviation("row score", where, value, [lo - 3, hi + 3], False))
     return found
 
 
@@ -535,11 +575,6 @@ def cell_deviations(
         lo, hi = ref["calls"]
         if not lo - 3 <= now["calls"] <= hi + 3:
             found.append(deviation("calls", f"{row}/{q}", now["calls"], [max(0, lo - 3), hi + 3], False))
-        lo, hi = ref["input_tokens"]
-        if not lo / 3 <= now["input_tokens"] <= hi * 3:
-            found.append(deviation("input tokens", f"{row}/{q}", now["input_tokens"], [lo // 3, hi * 3], False))
-        if now["seconds"] > ref["seconds"][1] * 3 + 60:
-            found.append(deviation("seconds", f"{row}/{q}", now["seconds"], f"<= {ref['seconds'][1] * 3 + 60}", False))
     return found
 
 

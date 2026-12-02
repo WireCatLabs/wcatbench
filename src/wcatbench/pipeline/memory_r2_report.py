@@ -218,10 +218,11 @@ def tool_errors(
         for name in found:
             entry["patterns"].setdefault(name, []).append(question)
     for row, entry in rows.items():
+        # Under 10 sessions (a pilot) one known hand-off is a big share: a known pattern is allowed at any share.
         allowed = {
             name: share
             for name, share in (known or {}).get(row, {}).items()
-            if len(entry["patterns"].get(name, [])) / entry["sessions"] <= share
+            if entry["sessions"] < 10 or len(entry["patterns"].get(name, [])) / entry["sessions"] <= share
         }
         entry["known"] = sorted(allowed)
         entry["hit"] = sum(bool(set(found) - set(allowed)) for found in entry.pop("found"))

@@ -8,6 +8,7 @@ hung writer or a looping build does not sit unnoticed for hours.
 from __future__ import annotations
 
 import collections
+import contextlib
 import os
 import signal
 import subprocess  # nosec B404
@@ -45,9 +46,10 @@ def watch(
     report: Path,
     poll_seconds: float = 10.0,
     tail_lines: int = 40,
+    max_seconds: float = 0.0,
 ) -> int:
-    """Run argv, echo its output, and stop it after idle_seconds without output or a change under progress.
-    Returns the step's exit code, or STALLED when the watchdog stopped it."""
+    """Run argv, echo its output, and stop it after idle_seconds without output or a change under progress, or after
+    max_seconds in all (a loop that keeps printing is progress forever). Returns the step's exit code, or STALLED."""
     started = time.time()
     tail: collections.deque[str] = collections.deque(maxlen=tail_lines)
     last = {"output": started}
@@ -73,7 +75,8 @@ def watch(
             if changed > seen:
                 seen, last_change = changed, time.time()
             idle = time.time() - max(last["output"], last_change)
-            if idle >= idle_seconds:
+            over = bool(max_seconds) and time.time() - started >= max_seconds
+            if idle >= idle_seconds or over:
                 stop(child)
                 reader.join(timeout=5)
                 report.parent.mkdir(parents=True, exist_ok=True)
@@ -87,17 +90,19 @@ def stop(child: subprocess.Popen[str]) -> None:
     """SIGTERM to the step's own process group, SIGKILL after a grace period. Never by name."""
     try:
         os.killpg(child.pid, signal.SIGTERM)
-        child.wait(timeout=GRACE_SECONDS)
-    except subprocess.TimeoutExpired:
-        os.killpg(child.pid, signal.SIGKILL)
-        child.wait()
     except ProcessLookupError:
         return
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        child.wait(timeout=GRACE_SECONDS)
+    # Children that ignore SIGTERM outlive the leader: the group gets SIGKILL either way.
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(child.pid, signal.SIGKILL)
+    child.wait()
 
 
 def stalled_text(argv: list[str], pid: int, idle: float, total: float, progress: list[Path], tail: list[str]) -> str:
     lines = [
-        "# Step stopped by the watchdog: no progress",
+        "# Step stopped by the watchdog: no progress, or over its time budget",
         "",
         f"- When: {datetime.now(UTC).isoformat(timespec='seconds')}",
         f"- Command: `{' '.join(argv)[:400]}`",

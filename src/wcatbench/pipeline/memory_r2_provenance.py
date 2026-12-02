@@ -9,6 +9,7 @@ on render can change an old folder's numbers. A number is publishable only with 
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import re
 import subprocess  # nosec B404
@@ -40,8 +41,12 @@ def harness() -> dict[str, Any]:
 
 
 def counting_sha() -> str:
-    """The code that turns a transcript into counted calls and a verdict into a pass."""
-    return sha256_files([Path(memory_r2_calls.__file__), Path(memory_r2_report.__file__)])
+    """The code that turns a transcript into counted calls and a verdict into a pass: the counting module and the
+    scoring rule only, so a reworded gate message does not mark every table stale."""
+    digest = hashlib.sha256(Path(memory_r2_calls.__file__).read_bytes())
+    digest.update(inspect.getsource(memory_r2_report.passes).encode())
+    digest.update(json.dumps(memory_r2_report.BUDGETS, sort_keys=True).encode())
+    return digest.hexdigest()
 
 
 def bank_sha(dataset: Path) -> str:
