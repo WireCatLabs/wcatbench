@@ -259,6 +259,40 @@ class Bank:
         }
 
 
+# Words that need a "today" the session does not have: the session clock is the run's date, not the archive's (k28
+# asked «сегодня» and every row answered for the wrong day, 2026-12-01).
+RELATIVE_TIME = re.compile(
+    r"(?<!\w)(сегодн\w*|вчера\w*|завтра\w*|позавчера\w*|послезавтра\w*|на днях|недавн\w*|"
+    r"(?:на|за|в|с)\s+(?:эт|прошл|следующ|текущ)\w*\s+(?:недел|месяц|год|квартал)\w*|"
+    r"today|yesterday|tomorrow|recently|(?:this|last|next) (?:week|month|year))(?!\w)",
+    re.IGNORECASE,
+)
+MULTI_PART = frozenset({"aggregation", "multisource", "temporal", "cancel"})
+
+
+def key_lint(bank: Bank, questions: list[str] | None = None) -> list[str]:
+    """Key and question faults found before any session, each a mistake an earlier stage paid for: a relative date,
+    a multi-part key the judge would demand whole, an unanswerable question with evidence, an answer without one."""
+    problems = []
+    for qid in questions or sorted(bank.keys):
+        kind = str(bank.slot(qid).get("type") or "")
+        ask = str(bank.questions.get(qid, {}).get("text") or "")
+        sources = bank.keys.get(qid, {}).get("sources", [])
+        found = RELATIVE_TIME.search(ask)
+        if found:
+            problems.append(f"{qid}: the question says «{found.group(0)}», which depends on the session's date")
+        if kind in MULTI_PART and not bank.required(qid):
+            problems.append(f"{qid}: a {kind} key without required parts: the judge would demand the whole key")
+        if kind == "unanswerable" and sources:
+            problems.append(f"{qid}: unanswerable, yet the key cites {len(sources)} evidence record(s)")
+        if kind and kind != "unanswerable" and not sources:
+            problems.append(f"{qid}: a {kind} key with no evidence record")
+        missing = [s for s in sources if s not in bank.records]
+        if missing:
+            problems.append(f"{qid}: evidence not in the data: {', '.join(missing[:5])}")
+    return problems
+
+
 def split_evidence(bank: Bank, window: int = 600) -> list[dict[str, Any]]:
     """Messages or mail by the same writer in the same thread within `window` seconds (the data's 10-minute burst)
     of a key's evidence that the key leaves out. `carries` marks one that holds a required part or two words of the

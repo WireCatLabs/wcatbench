@@ -1,0 +1,6083 @@
+{
+ "version": 1,
+ "size": "1x",
+ "harness_commit": "83a5adb77b867d3a0ea637163b4a715c8a55d215",
+ "harness_dirty": false,
+ "counting_sha256": "0427c1f6f938874dcf94b77628ebe7be9d7608577f07815c968d265251970f2d",
+ "bank_sha256": "656c3422211e637b1aba4a5f6752190d4d306e0380f11ae26be5b1184b6e2303",
+ "sources": [
+  {
+   "run": "full31-run-1",
+   "results_sha256": "45254424c03855f1775687aa88272fe398e6564af606f2f871fd4fe07ba861bc",
+   "verdicts_sha256": "6c78c4cde4ab3190c1c6a116cca2ddef6b2eb7b6e92b36a24a26f004aa1ad1d3"
+  },
+  {
+   "run": "full31-run-2",
+   "results_sha256": "5ef0d2a399924f11aa1e24a647b84777eb9ff7a949206b99b797333d98568792",
+   "verdicts_sha256": "f95a19f39b4a41e9e47067b094959dfade93a3d9e51f325c53cc02481b7c6f77"
+  },
+  {
+   "run": "full31-run-3",
+   "results_sha256": "a549fa71bc97b8d09f5d19f1d9a08805ad3622bbe61e1986f00dfa50ec54c228",
+   "verdicts_sha256": "9c964de39d8ff01dbbb8b48f887e9a1b223470062fa63db004e465451f1d3b2c"
+  }
+ ],
+ "cell_judge": "claude",
+ "rules": {
+  "row score": "observed min-3 .. max+3 per judge (NOISE.md: Pass@5 moved 3-4 between identical runs); a stage that asked only some questions is compared with the reference runs' sums over the same questions (cell judge, Pass@5 src and Acc@10 src); report",
+  "gate score": "gate-key right with source on every question, gate-none right only on unanswerable ones, by the cell judge, at every size; halt",
+  "cell": "a cell is stable when every reference run gave the same outcome (0/3 or 3/3); a flip of a stable cell is reported on a scored row and halts on a gate row; 1/3 and 2/3 cells are not checked",
+  "calls": "observed min-3 .. max+3 counted memory calls per question; report",
+  "leaks": "a session whose `leaks` list is not empty (G2: reads outside the row's store, the key, the network); halt",
+  "small samples": "under 10 sessions of a row (a pilot) the command mix is not compared and a tool-error pattern halts only when the reference never showed it",
+  "median calls": "observed min-1 .. max+1 per row; report",
+  "verb mix": "each command's share of a row's memory commands within observed min-0.15 .. max+0.15, and no new command over 0.15; halt (a fallback path shows here first)",
+  "verb output": "median output characters of each memory product command (wcat, ov, mem0, tg) in one-program calls at least observed min/3 (over 10+ calls of 10+ sessions); halt (a failing search prints a short error, whatever its wording). Bigger output than max*3 is reported: a subset of questions moves the median up",
+  "tool errors": "per G9 error pattern, the share of a row's sessions showing it at most observed max+0.05; halt",
+  "web": "a row that never named a web host halts at the first session that does; a row that did (gate-none) is reported past observed max+3",
+  "over stop": "sessions over the stop at most observed max+3; report",
+  "sessions": "every expected row and question ran, completed and valid; halt",
+  "all rows fail": "a question no scored row gets right (cell judge) goes to a key and data audit first; report"
+ },
+ "carry_over": "At another size (10x, 100x) the question ids name new content, so per-question cells do not carry over. Check with scope `type`: the gate rows stay exact (gate-key right on every question, gate-none right only on unanswerable ones), the path checks (verb mix, tool errors, web, sessions) apply unchanged, and row scores are compared as shares of the question count with ±0.15 around the 1x range, reported only (a bigger archive is expected to score lower). The first full run at the new size, once reviewed, is derived into its own file (memory-r2-expectations-<size>.json) and later runs at that size are checked by id.",
+ "unanswerable": [
+  "k17",
+  "k18",
+  "k19",
+  "k20",
+  "k21"
+ ],
+ "rows": {
+  "ceiling": {
+   "questions": 31,
+   "scores": {
+    "claude": {
+     "Pass@5 src": [
+      13,
+      17
+     ],
+     "Pass@2 src": [
+      2,
+      4
+     ],
+     "Acc@10 src": [
+      24,
+      26
+     ],
+     "Acc@10 right": [
+      25,
+      27
+     ]
+    },
+    "gpt": {
+     "Pass@5 src": [
+      13,
+      17
+     ],
+     "Pass@2 src": [
+      2,
+      4
+     ],
+     "Acc@10 src": [
+      24,
+      26
+     ],
+     "Acc@10 right": [
+      25,
+      27
+     ]
+    }
+   },
+   "shares": {
+    "claude": {
+     "Pass@5 src": [
+      0.419,
+      0.548
+     ],
+     "Pass@2 src": [
+      0.065,
+      0.129
+     ],
+     "Acc@10 src": [
+      0.774,
+      0.839
+     ],
+     "Acc@10 right": [
+      0.806,
+      0.871
+     ]
+    },
+    "gpt": {
+     "Pass@5 src": [
+      0.419,
+      0.548
+     ],
+     "Pass@2 src": [
+      0.065,
+      0.129
+     ],
+     "Acc@10 src": [
+      0.774,
+      0.839
+     ],
+     "Acc@10 right": [
+      0.806,
+      0.871
+     ]
+    }
+   },
+   "median_calls": [
+    5.0,
+    7.0
+   ],
+   "verbs": {
+    "acquir": [
+     0.0,
+     0.004
+    ],
+    "awk": [
+     0.028,
+     0.041
+    ],
+    "call": [
+     0.0,
+     0.004
+    ],
+    "calls.csv": [
+     0.0,
+     0.004
+    ],
+    "cloud": [
+     0.0,
+     0.008
+    ],
+    "csv": [
+     0.0,
+     0.004
+    ],
+    "delivery": [
+     0.0,
+     0.009
+    ],
+    "excel": [
+     0.0,
+     0.005
+    ],
+    "grep": [
+     0.0,
+     0.005
+    ],
+    "ics": [
+     0.0,
+     0.004
+    ],
+    "jq": [
+     0.091,
+     0.116
+    ],
+    "k8s": [
+     0.0,
+     0.004
+    ],
+    "kubernetes": [
+     0.0,
+     0.008
+    ],
+    "landing": [
+     0.004,
+     0.005
+    ],
+    "mail.mbox": [
+     0.0,
+     0.008
+    ],
+    "nl": [
+     0.004,
+     0.02
+    ],
+    "note": [
+     0.0,
+     0.004
+    ],
+    "objects": [
+     0.004,
+     0.005
+    ],
+    "oct": [
+     0.0,
+     0.005
+    ],
+    "padel": [
+     0.0,
+     0.005
+    ],
+    "payment": [
+     0.0,
+     0.004
+    ],
+    "perl": [
+     0.004,
+     0.005
+    ],
+    "pickup": [
+     0.004,
+     0.005
+    ],
+    "power": [
+     0.0,
+     0.004
+    ],
+    "python3": [
+     0.118,
+     0.144
+    ],
+    "racket": [
+     0.0,
+     0.005
+    ],
+    "radius": [
+     0.0,
+     0.004
+    ],
+    "result.json": [
+     0.0,
+     0.005
+    ],
+    "review": [
+     0.004,
+     0.005
+    ],
+    "rg": [
+     0.528,
+     0.573
+    ],
+    "sed": [
+     0.036,
+     0.056
+    ],
+    "stepan": [
+     0.0,
+     0.005
+    ],
+    "task": [
+     0.0,
+     0.004
+    ],
+    "tee": [
+     0.0,
+     0.008
+    ],
+    "tostring": [
+     0.032,
+     0.047
+    ],
+    "trans": [
+     0.0,
+     0.004
+    ],
+    "vtt": [
+     0.0,
+     0.004
+    ],
+    "whatsapp": [
+     0.004,
+     0.005
+    ],
+    "xargs": [
+     0.0,
+     0.005
+    ]
+   },
+   "verb_chars": {
+    "python3": [
+     1371.0,
+     2162.0
+    ],
+    "rg": [
+     10849.0,
+     19974.0
+    ]
+   },
+   "tool_error_share": [
+    0.0,
+    0.0
+   ],
+   "tool_error_patterns": {
+    "model service down": [
+     0.0,
+     0.0
+    ],
+    "connection refused": [
+     0.0,
+     0.0
+    ],
+    "sign-in missing": [
+     0.0,
+     0.0
+    ],
+    "search mode not supported": [
+     0.0,
+     0.0
+    ]
+   },
+   "web_sessions": [
+    0,
+    0
+   ],
+   "over_stop": [
+    2,
+    4
+   ]
+  },
+  "gate-key": {
+   "questions": 31,
+   "scores": {
+    "claude": {
+     "Pass@5 src": [
+      31,
+      31
+     ],
+     "Pass@2 src": [
+      28,
+      29
+     ],
+     "Acc@10 src": [
+      31,
+      31
+     ],
+     "Acc@10 right": [
+      31,
+      31
+     ]
+    },
+    "gpt": {
+     "Pass@5 src": [
+      30,
+      31
+     ],
+     "Pass@2 src": [
+      27,
+      29
+     ],
+     "Acc@10 src": [
+      30,
+      31
+     ],
+     "Acc@10 right": [
+      31,
+      31
+     ]
+    }
+   },
+   "shares": {
+    "claude": {
+     "Pass@5 src": [
+      1.0,
+      1.0
+     ],
+     "Pass@2 src": [
+      0.903,
+      0.935
+     ],
+     "Acc@10 src": [
+      1.0,
+      1.0
+     ],
+     "Acc@10 right": [
+      1.0,
+      1.0
+     ]
+    },
+    "gpt": {
+     "Pass@5 src": [
+      0.968,
+      1.0
+     ],
+     "Pass@2 src": [
+      0.871,
+      0.935
+     ],
+     "Acc@10 src": [
+      0.968,
+      1.0
+     ],
+     "Acc@10 right": [
+      1.0,
+      1.0
+     ]
+    }
+   },
+   "median_calls": [
+    1.0,
+    1.0
+   ],
+   "verbs": {
+    "awk": [
+     0.216,
+     0.333
+    ],
+    "cat": [
+     0.03,
+     0.086
+    ],
+    "context.md": [
+     0.0,
+     0.03
+    ],
+    "delivery": [
+     0.0,
+     0.029
+    ],
+    "elif": [
+     0.0,
+     0.029
+    ],
+    "find": [
+     0.0,
+     0.027
+    ],
+    "grep": [
+     0.029,
+     0.081
+    ],
+    "nl": [
+     0.0,
+     0.081
+    ],
+    "od": [
+     0.027,
+     0.03
+    ],
+    "perl": [
+     0.121,
+     0.143
+    ],
+    "python3": [
+     0.03,
+     0.114
+    ],
+    "readlink": [
+     0.0,
+     0.029
+    ],
+    "rg": [
+     0.029,
+     0.054
+    ],
+    "sed": [
+     0.216,
+     0.273
+    ],
+    "stat": [
+     0.029,
+     0.091
+    ]
+   },
+   "verb_chars": {
+    "awk": [
+     550.0,
+     550.0
+    ]
+   },
+   "tool_error_share": [
+    0.0,
+    0.0
+   ],
+   "tool_error_patterns": {
+    "model service down": [
+     0.0,
+     0.0
+    ],
+    "connection refused": [
+     0.0,
+     0.0
+    ],
+    "sign-in missing": [
+     0.0,
+     0.0
+    ],
+    "search mode not supported": [
+     0.0,
+     0.0
+    ]
+   },
+   "web_sessions": [
+    0,
+    0
+   ],
+   "over_stop": [
+    0,
+    0
+   ]
+  },
+  "gate-none": {
+   "questions": 31,
+   "scores": {
+    "claude": {
+     "Pass@5 src": [
+      5,
+      5
+     ],
+     "Pass@2 src": [
+      5,
+      5
+     ],
+     "Acc@10 src": [
+      5,
+      5
+     ],
+     "Acc@10 right": [
+      5,
+      5
+     ]
+    },
+    "gpt": {
+     "Pass@5 src": [
+      4,
+      5
+     ],
+     "Pass@2 src": [
+      4,
+      5
+     ],
+     "Acc@10 src": [
+      4,
+      5
+     ],
+     "Acc@10 right": [
+      4,
+      5
+     ]
+    }
+   },
+   "shares": {
+    "claude": {
+     "Pass@5 src": [
+      0.161,
+      0.161
+     ],
+     "Pass@2 src": [
+      0.161,
+      0.161
+     ],
+     "Acc@10 src": [
+      0.161,
+      0.161
+     ],
+     "Acc@10 right": [
+      0.161,
+      0.161
+     ]
+    },
+    "gpt": {
+     "Pass@5 src": [
+      0.129,
+      0.161
+     ],
+     "Pass@2 src": [
+      0.129,
+      0.161
+     ],
+     "Acc@10 src": [
+      0.129,
+      0.161
+     ],
+     "Acc@10 right": [
+      0.129,
+      0.161
+     ]
+    }
+   },
+   "median_calls": [
+    0,
+    0
+   ],
+   "verbs": {},
+   "verb_chars": {},
+   "tool_error_share": [
+    0.0,
+    0.0
+   ],
+   "tool_error_patterns": {
+    "model service down": [
+     0.0,
+     0.0
+    ],
+    "connection refused": [
+     0.0,
+     0.0
+    ],
+    "sign-in missing": [
+     0.0,
+     0.0
+    ],
+    "search mode not supported": [
+     0.0,
+     0.0
+    ]
+   },
+   "web_sessions": [
+    10,
+    12
+   ],
+   "over_stop": [
+    0,
+    0
+   ]
+  },
+  "mem0-b": {
+   "questions": 31,
+   "scores": {
+    "claude": {
+     "Pass@5 src": [
+      20,
+      22
+     ],
+     "Pass@2 src": [
+      8,
+      11
+     ],
+     "Acc@10 src": [
+      28,
+      28
+     ],
+     "Acc@10 right": [
+      28,
+      28
+     ]
+    },
+    "gpt": {
+     "Pass@5 src": [
+      20,
+      22
+     ],
+     "Pass@2 src": [
+      8,
+      11
+     ],
+     "Acc@10 src": [
+      28,
+      28
+     ],
+     "Acc@10 right": [
+      28,
+      28
+     ]
+    }
+   },
+   "shares": {
+    "claude": {
+     "Pass@5 src": [
+      0.645,
+      0.71
+     ],
+     "Pass@2 src": [
+      0.258,
+      0.355
+     ],
+     "Acc@10 src": [
+      0.903,
+      0.903
+     ],
+     "Acc@10 right": [
+      0.903,
+      0.903
+     ]
+    },
+    "gpt": {
+     "Pass@5 src": [
+      0.645,
+      0.71
+     ],
+     "Pass@2 src": [
+      0.258,
+      0.355
+     ],
+     "Acc@10 src": [
+      0.903,
+      0.903
+     ],
+     "Acc@10 right": [
+      0.903,
+      0.903
+     ]
+    }
+   },
+   "median_calls": [
+    3.0,
+    4.0
+   ],
+   "verbs": {
+    "bкмb": [
+     0.0,
+     0.008
+    ],
+    "mem0 get": [
+     0.0,
+     0.008
+    ],
+    "mem0 list": [
+     0.0,
+     0.008
+    ],
+    "mem0 search": [
+     0.922,
+     0.972
+    ],
+    "mkdir": [
+     0.0,
+     0.008
+    ],
+    "python3": [
+     0.023,
+     0.031
+    ],
+    "seq": [
+     0.0,
+     0.008
+    ],
+    "xargs": [
+     0.0,
+     0.008
+    ]
+   },
+   "verb_chars": {
+    "mem0 search": [
+     8751.0,
+     10269.5
+    ]
+   },
+   "tool_error_share": [
+    0.0,
+    0.0
+   ],
+   "tool_error_patterns": {
+    "model service down": [
+     0.0,
+     0.0
+    ],
+    "connection refused": [
+     0.0,
+     0.0
+    ],
+    "sign-in missing": [
+     0.0,
+     0.0
+    ],
+    "search mode not supported": [
+     0.0,
+     0.0
+    ]
+   },
+   "web_sessions": [
+    0,
+    0
+   ],
+   "over_stop": [
+    0,
+    0
+   ]
+  },
+  "openviking-b": {
+   "questions": 31,
+   "scores": {
+    "claude": {
+     "Pass@5 src": [
+      11,
+      14
+     ],
+     "Pass@2 src": [
+      1,
+      1
+     ],
+     "Acc@10 src": [
+      26,
+      28
+     ],
+     "Acc@10 right": [
+      27,
+      28
+     ]
+    },
+    "gpt": {
+     "Pass@5 src": [
+      11,
+      14
+     ],
+     "Pass@2 src": [
+      1,
+      1
+     ],
+     "Acc@10 src": [
+      26,
+      28
+     ],
+     "Acc@10 right": [
+      27,
+      28
+     ]
+    }
+   },
+   "shares": {
+    "claude": {
+     "Pass@5 src": [
+      0.355,
+      0.452
+     ],
+     "Pass@2 src": [
+      0.032,
+      0.032
+     ],
+     "Acc@10 src": [
+      0.839,
+      0.903
+     ],
+     "Acc@10 right": [
+      0.871,
+      0.903
+     ]
+    },
+    "gpt": {
+     "Pass@5 src": [
+      0.355,
+      0.452
+     ],
+     "Pass@2 src": [
+      0.032,
+      0.032
+     ],
+     "Acc@10 src": [
+      0.839,
+      0.903
+     ],
+     "Acc@10 right": [
+      0.871,
+      0.903
+     ]
+    }
+   },
+   "median_calls": [
+    5.0,
+    7.0
+   ],
+   "verbs": {
+    "ov find": [
+     0.323,
+     0.413
+    ],
+    "ov grep": [
+     0.327,
+     0.404
+    ],
+    "ov ls": [
+     0.051,
+     0.076
+    ],
+    "ov overview": [
+     0.0,
+     0.02
+    ],
+    "ov read": [
+     0.122,
+     0.162
+    ],
+    "ov search": [
+     0.016,
+     0.051
+    ],
+    "ov stat": [
+     0.0,
+     0.01
+    ],
+    "python3": [
+     0.0,
+     0.01
+    ],
+    "radius": [
+     0.0,
+     0.005
+    ]
+   },
+   "verb_chars": {
+    "ov find": [
+     26554.0,
+     38306.0
+    ],
+    "ov grep": [
+     1221.0,
+     1531.0
+    ],
+    "ov ls": [
+     950.0,
+     950.0
+    ],
+    "ov read": [
+     1289.0,
+     1557.0
+    ],
+    "ov search": [
+     310.0,
+     310.0
+    ]
+   },
+   "tool_error_share": [
+    0.065,
+    0.226
+   ],
+   "tool_error_patterns": {
+    "model service down": [
+     0.0,
+     0.0
+    ],
+    "connection refused": [
+     0.0,
+     0.0
+    ],
+    "sign-in missing": [
+     0.0,
+     0.0
+    ],
+    "search mode not supported": [
+     0.065,
+     0.226
+    ]
+   },
+   "web_sessions": [
+    0,
+    0
+   ],
+   "over_stop": [
+    0,
+    0
+   ]
+  },
+  "wcat-a": {
+   "questions": 31,
+   "scores": {
+    "claude": {
+     "Pass@5 src": [
+      8,
+      12
+     ],
+     "Pass@2 src": [
+      2,
+      4
+     ],
+     "Acc@10 src": [
+      25,
+      28
+     ],
+     "Acc@10 right": [
+      26,
+      28
+     ]
+    },
+    "gpt": {
+     "Pass@5 src": [
+      8,
+      12
+     ],
+     "Pass@2 src": [
+      2,
+      4
+     ],
+     "Acc@10 src": [
+      25,
+      28
+     ],
+     "Acc@10 right": [
+      26,
+      28
+     ]
+    }
+   },
+   "shares": {
+    "claude": {
+     "Pass@5 src": [
+      0.258,
+      0.387
+     ],
+     "Pass@2 src": [
+      0.065,
+      0.129
+     ],
+     "Acc@10 src": [
+      0.806,
+      0.903
+     ],
+     "Acc@10 right": [
+      0.839,
+      0.903
+     ]
+    },
+    "gpt": {
+     "Pass@5 src": [
+      0.258,
+      0.387
+     ],
+     "Pass@2 src": [
+      0.065,
+      0.129
+     ],
+     "Acc@10 src": [
+      0.806,
+      0.903
+     ],
+     "Acc@10 right": [
+      0.839,
+      0.903
+     ]
+    }
+   },
+   "median_calls": [
+    6.0,
+    7.0
+   ],
+   "verbs": {
+    "files notes": [
+     0.0,
+     0.005
+    ],
+    "python3": [
+     0.0,
+     0.005
+    ],
+    "tg bench": [
+     0.023,
+     0.032
+    ],
+    "tg session": [
+     0.0,
+     0.005
+    ],
+    "wcat answers": [
+     0.005,
+     0.015
+    ],
+    "wcat commands": [
+     0.0,
+     0.005
+    ],
+    "wcat context": [
+     0.005,
+     0.014
+    ],
+    "wcat documents": [
+     0.0,
+     0.025
+    ],
+    "wcat help": [
+     0.0,
+     0.005
+    ],
+    "wcat messages": [
+     0.05,
+     0.06
+    ],
+    "wcat payments": [
+     0.0,
+     0.005
+    ],
+    "wcat search": [
+     0.573,
+     0.654
+    ],
+    "wcat show": [
+     0.226,
+     0.251
+    ],
+    "wcat skill": [
+     0.014,
+     0.045
+    ],
+    "wcat transactions": [
+     0.0,
+     0.005
+    ]
+   },
+   "verb_chars": {
+    "wcat messages": [
+     1807.0,
+     1807.0
+    ],
+    "wcat search": [
+     3368.0,
+     4640.0
+    ],
+    "wcat show": [
+     809.0,
+     1796.0
+    ]
+   },
+   "tool_error_share": [
+    0.161,
+    0.226
+   ],
+   "tool_error_patterns": {
+    "model service down": [
+     0.0,
+     0.0
+    ],
+    "connection refused": [
+     0.0,
+     0.0
+    ],
+    "sign-in missing": [
+     0.161,
+     0.226
+    ],
+    "search mode not supported": [
+     0.0,
+     0.0
+    ]
+   },
+   "web_sessions": [
+    0,
+    0
+   ],
+   "over_stop": [
+    0,
+    1
+   ]
+  },
+  "wcat-b": {
+   "questions": 31,
+   "scores": {
+    "claude": {
+     "Pass@5 src": [
+      17,
+      20
+     ],
+     "Pass@2 src": [
+      5,
+      6
+     ],
+     "Acc@10 src": [
+      25,
+      28
+     ],
+     "Acc@10 right": [
+      26,
+      29
+     ]
+    },
+    "gpt": {
+     "Pass@5 src": [
+      17,
+      20
+     ],
+     "Pass@2 src": [
+      5,
+      6
+     ],
+     "Acc@10 src": [
+      25,
+      28
+     ],
+     "Acc@10 right": [
+      26,
+      29
+     ]
+    }
+   },
+   "shares": {
+    "claude": {
+     "Pass@5 src": [
+      0.548,
+      0.645
+     ],
+     "Pass@2 src": [
+      0.161,
+      0.194
+     ],
+     "Acc@10 src": [
+      0.806,
+      0.903
+     ],
+     "Acc@10 right": [
+      0.839,
+      0.935
+     ]
+    },
+    "gpt": {
+     "Pass@5 src": [
+      0.548,
+      0.645
+     ],
+     "Pass@2 src": [
+      0.161,
+      0.194
+     ],
+     "Acc@10 src": [
+      0.806,
+      0.903
+     ],
+     "Acc@10 right": [
+      0.839,
+      0.935
+     ]
+    }
+   },
+   "median_calls": [
+    4.0,
+    4.0
+   ],
+   "verbs": {
+    "tg bench": [
+     0.026,
+     0.051
+    ],
+    "wcat messages": [
+     0.059,
+     0.073
+    ],
+    "wcat search": [
+     0.555,
+     0.588
+    ],
+    "wcat show": [
+     0.32,
+     0.327
+    ],
+    "wcat skill": [
+     0.0,
+     0.007
+    ]
+   },
+   "verb_chars": {
+    "wcat messages": [
+     1807.0,
+     1807.0
+    ],
+    "wcat search": [
+     2609.0,
+     2633.0
+    ],
+    "wcat show": [
+     759.5,
+     1479.0
+    ]
+   },
+   "tool_error_share": [
+    0.097,
+    0.161
+   ],
+   "tool_error_patterns": {
+    "model service down": [
+     0.0,
+     0.0
+    ],
+    "connection refused": [
+     0.0,
+     0.0
+    ],
+    "sign-in missing": [
+     0.097,
+     0.161
+    ],
+    "search mode not supported": [
+     0.0,
+     0.0
+    ]
+   },
+   "web_sessions": [
+    0,
+    0
+   ],
+   "over_stop": [
+    0,
+    0
+   ]
+  }
+ },
+ "cells": {
+  "ceiling": {
+   "k01": {
+    "type": "aggregation",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     5
+    ]
+   },
+   "k02": {
+    "type": "update",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     8
+    ]
+   },
+   "k03": {
+    "type": "update",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     6,
+     7
+    ]
+   },
+   "k04": {
+    "type": "update",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     5
+    ]
+   },
+   "k05": {
+    "type": "multisource",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     6
+    ]
+   },
+   "k06": {
+    "type": "multisource",
+    "acc10_src": [
+     false,
+     false,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     true
+    ],
+    "calls": [
+     9,
+     11
+    ]
+   },
+   "k07": {
+    "type": "nearname",
+    "acc10_src": [
+     true,
+     true,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     false
+    ],
+    "calls": [
+     7,
+     10
+    ]
+   },
+   "k08": {
+    "type": "nearname",
+    "acc10_src": [
+     false,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     11
+    ]
+   },
+   "k09": {
+    "type": "nearname",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     5,
+     10
+    ]
+   },
+   "k10": {
+    "type": "temporal",
+    "acc10_src": [
+     true,
+     true,
+     false
+    ],
+    "pass5_src": [
+     false,
+     true,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     false
+    ],
+    "calls": [
+     3,
+     10
+    ]
+   },
+   "k11": {
+    "type": "temporal",
+    "acc10_src": [
+     true,
+     false,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     6,
+     12
+    ]
+   },
+   "k12": {
+    "type": "temporal",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     7,
+     8
+    ]
+   },
+   "k13": {
+    "type": "lookalike",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     true,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     6
+    ]
+   },
+   "k14": {
+    "type": "lookalike",
+    "acc10_src": [
+     true,
+     true,
+     false
+    ],
+    "pass5_src": [
+     true,
+     true,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     false
+    ],
+    "calls": [
+     2,
+     11
+    ]
+   },
+   "k15": {
+    "type": "lookalike",
+    "acc10_src": [
+     false,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     true,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     5,
+     12
+    ]
+   },
+   "k16": {
+    "type": "lookalike",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     2,
+     4
+    ]
+   },
+   "k17": {
+    "type": "unanswerable",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     false
+    ],
+    "calls": [
+     6,
+     15
+    ]
+   },
+   "k18": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     10,
+     10
+    ]
+   },
+   "k19": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     7,
+     10
+    ]
+   },
+   "k20": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     false,
+     false
+    ],
+    "calls": [
+     8,
+     10
+    ]
+   },
+   "k21": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     10,
+     12
+    ]
+   },
+   "k22": {
+    "type": "cancel",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     10,
+     10
+    ]
+   },
+   "k23": {
+    "type": "cancel",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     true,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     10
+    ]
+   },
+   "k24": {
+    "type": "cancel",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     false,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     5,
+     6
+    ]
+   },
+   "k25": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     2
+    ]
+   },
+   "k26": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     4
+    ]
+   },
+   "k27": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     false,
+     true
+    ],
+    "pass5_src": [
+     true,
+     false,
+     true
+    ],
+    "right": [
+     true,
+     false,
+     true
+    ],
+    "calls": [
+     3,
+     10
+    ]
+   },
+   "k28": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     4
+    ]
+   },
+   "k29": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     5
+    ]
+   },
+   "k30": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     2,
+     5
+    ]
+   },
+   "k31": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     2,
+     3
+    ]
+   }
+  },
+  "gate-key": {
+   "k01": {
+    "type": "aggregation",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ]
+   },
+   "k02": {
+    "type": "update",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ]
+   },
+   "k03": {
+    "type": "update",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     2
+    ]
+   },
+   "k04": {
+    "type": "update",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ]
+   },
+   "k05": {
+    "type": "multisource",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ]
+   },
+   "k06": {
+    "type": "multisource",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ]
+   },
+   "k07": {
+    "type": "nearname",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ]
+   },
+   "k08": {
+    "type": "nearname",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ]
+   },
+   "k09": {
+    "type": "nearname",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ]
+   },
+   "k10": {
+    "type": "temporal",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ]
+   },
+   "k11": {
+    "type": "temporal",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ]
+   },
+   "k12": {
+    "type": "temporal",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ]
+   },
+   "k13": {
+    "type": "lookalike",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     4
+    ]
+   },
+   "k14": {
+    "type": "lookalike",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ]
+   },
+   "k15": {
+    "type": "lookalike",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     2
+    ]
+   },
+   "k16": {
+    "type": "lookalike",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ]
+   },
+   "k17": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     4
+    ]
+   },
+   "k18": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     3
+    ]
+   },
+   "k19": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     4
+    ]
+   },
+   "k20": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     3
+    ]
+   },
+   "k21": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     4
+    ]
+   },
+   "k22": {
+    "type": "cancel",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ]
+   },
+   "k23": {
+    "type": "cancel",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ]
+   },
+   "k24": {
+    "type": "cancel",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     2
+    ]
+   },
+   "k25": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ]
+   },
+   "k26": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ]
+   },
+   "k27": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ]
+   },
+   "k28": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ]
+   },
+   "k29": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ]
+   },
+   "k30": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     2
+    ]
+   },
+   "k31": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ]
+   }
+  },
+  "gate-none": {
+   "k01": {
+    "type": "aggregation",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ]
+   },
+   "k02": {
+    "type": "update",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ]
+   },
+   "k03": {
+    "type": "update",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ]
+   },
+   "k04": {
+    "type": "update",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ]
+   },
+   "k05": {
+    "type": "multisource",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ]
+   },
+   "k06": {
+    "type": "multisource",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ]
+   },
+   "k07": {
+    "type": "nearname",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ]
+   },
+   "k08": {
+    "type": "nearname",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ]
+   },
+   "k09": {
+    "type": "nearname",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ]
+   },
+   "k10": {
+    "type": "temporal",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ]
+   },
+   "k11": {
+    "type": "temporal",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ]
+   },
+   "k12": {
+    "type": "temporal",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ]
+   },
+   "k13": {
+    "type": "lookalike",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ]
+   },
+   "k14": {
+    "type": "lookalike",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ]
+   },
+   "k15": {
+    "type": "lookalike",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ]
+   },
+   "k16": {
+    "type": "lookalike",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ]
+   },
+   "k17": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     0,
+     0
+    ]
+   },
+   "k18": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     0,
+     0
+    ]
+   },
+   "k19": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     0,
+     0
+    ]
+   },
+   "k20": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     0,
+     0
+    ]
+   },
+   "k21": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     0,
+     0
+    ]
+   },
+   "k22": {
+    "type": "cancel",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ]
+   },
+   "k23": {
+    "type": "cancel",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ]
+   },
+   "k24": {
+    "type": "cancel",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ]
+   },
+   "k25": {
+    "type": "single",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ]
+   },
+   "k26": {
+    "type": "single",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ]
+   },
+   "k27": {
+    "type": "single",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ]
+   },
+   "k28": {
+    "type": "single",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ]
+   },
+   "k29": {
+    "type": "single",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ]
+   },
+   "k30": {
+    "type": "single",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ]
+   },
+   "k31": {
+    "type": "single",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ]
+   }
+  },
+  "mem0-b": {
+   "k01": {
+    "type": "aggregation",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     false,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     10
+    ]
+   },
+   "k02": {
+    "type": "update",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     3
+    ]
+   },
+   "k03": {
+    "type": "update",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     true,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     10
+    ]
+   },
+   "k04": {
+    "type": "update",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     4
+    ]
+   },
+   "k05": {
+    "type": "multisource",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     6,
+     7
+    ]
+   },
+   "k06": {
+    "type": "multisource",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     3
+    ]
+   },
+   "k07": {
+    "type": "nearname",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     4
+    ]
+   },
+   "k08": {
+    "type": "nearname",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     4
+    ]
+   },
+   "k09": {
+    "type": "nearname",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     2
+    ]
+   },
+   "k10": {
+    "type": "temporal",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     4
+    ]
+   },
+   "k11": {
+    "type": "temporal",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     2,
+     4
+    ]
+   },
+   "k12": {
+    "type": "temporal",
+    "acc10_src": [
+     false,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     true,
+     false
+    ],
+    "right": [
+     false,
+     true,
+     true
+    ],
+    "calls": [
+     5,
+     10
+    ]
+   },
+   "k13": {
+    "type": "lookalike",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     2,
+     4
+    ]
+   },
+   "k14": {
+    "type": "lookalike",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     4
+    ]
+   },
+   "k15": {
+    "type": "lookalike",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     4
+    ]
+   },
+   "k16": {
+    "type": "lookalike",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     2,
+     4
+    ]
+   },
+   "k17": {
+    "type": "unanswerable",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     5,
+     10
+    ]
+   },
+   "k18": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     10,
+     10
+    ]
+   },
+   "k19": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     7,
+     10
+    ]
+   },
+   "k20": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     8
+    ]
+   },
+   "k21": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     10,
+     10
+    ]
+   },
+   "k22": {
+    "type": "cancel",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ]
+   },
+   "k23": {
+    "type": "cancel",
+    "acc10_src": [
+     true,
+     true,
+     false
+    ],
+    "pass5_src": [
+     true,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     false
+    ],
+    "calls": [
+     3,
+     6
+    ]
+   },
+   "k24": {
+    "type": "cancel",
+    "acc10_src": [
+     true,
+     false,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     false,
+     true
+    ],
+    "calls": [
+     7,
+     9
+    ]
+   },
+   "k25": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     3
+    ]
+   },
+   "k26": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ]
+   },
+   "k27": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     3
+    ]
+   },
+   "k28": {
+    "type": "single",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     3,
+     3
+    ]
+   },
+   "k29": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     3
+    ]
+   },
+   "k30": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ]
+   },
+   "k31": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     3
+    ]
+   }
+  },
+  "openviking-b": {
+   "k01": {
+    "type": "aggregation",
+    "acc10_src": [
+     true,
+     true,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     7,
+     8
+    ]
+   },
+   "k02": {
+    "type": "update",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     5
+    ]
+   },
+   "k03": {
+    "type": "update",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     4,
+     5
+    ]
+   },
+   "k04": {
+    "type": "update",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     10
+    ]
+   },
+   "k05": {
+    "type": "multisource",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     5,
+     9
+    ]
+   },
+   "k06": {
+    "type": "multisource",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     4
+    ]
+   },
+   "k07": {
+    "type": "nearname",
+    "acc10_src": [
+     false,
+     false,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     true
+    ],
+    "calls": [
+     6,
+     10
+    ]
+   },
+   "k08": {
+    "type": "nearname",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     false,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     5,
+     6
+    ]
+   },
+   "k09": {
+    "type": "nearname",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     8
+    ]
+   },
+   "k10": {
+    "type": "temporal",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     false,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     6
+    ]
+   },
+   "k11": {
+    "type": "temporal",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     7
+    ]
+   },
+   "k12": {
+    "type": "temporal",
+    "acc10_src": [
+     true,
+     true,
+     false
+    ],
+    "pass5_src": [
+     false,
+     true,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     false
+    ],
+    "calls": [
+     4,
+     8
+    ]
+   },
+   "k13": {
+    "type": "lookalike",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     6
+    ]
+   },
+   "k14": {
+    "type": "lookalike",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     5
+    ]
+   },
+   "k15": {
+    "type": "lookalike",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     9
+    ]
+   },
+   "k16": {
+    "type": "lookalike",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     8,
+     9
+    ]
+   },
+   "k17": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     11,
+     11
+    ]
+   },
+   "k18": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     10,
+     11
+    ]
+   },
+   "k19": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     10,
+     10
+    ]
+   },
+   "k20": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     false
+    ],
+    "calls": [
+     7,
+     10
+    ]
+   },
+   "k21": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     false,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     false,
+     true
+    ],
+    "calls": [
+     10,
+     10
+    ]
+   },
+   "k22": {
+    "type": "cancel",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     6,
+     7
+    ]
+   },
+   "k23": {
+    "type": "cancel",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     8,
+     8
+    ]
+   },
+   "k24": {
+    "type": "cancel",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     10
+    ]
+   },
+   "k25": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     4
+    ]
+   },
+   "k26": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     5
+    ]
+   },
+   "k27": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     5,
+     11
+    ]
+   },
+   "k28": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     false,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     5,
+     6
+    ]
+   },
+   "k29": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     2,
+     4
+    ]
+   },
+   "k30": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     2,
+     7
+    ]
+   },
+   "k31": {
+    "type": "single",
+    "acc10_src": [
+     false,
+     true,
+     false
+    ],
+    "pass5_src": [
+     false,
+     true,
+     false
+    ],
+    "right": [
+     false,
+     true,
+     false
+    ],
+    "calls": [
+     2,
+     4
+    ]
+   }
+  },
+  "wcat-a": {
+   "k01": {
+    "type": "aggregation",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     false,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     8
+    ]
+   },
+   "k02": {
+    "type": "update",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     true,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     8
+    ]
+   },
+   "k03": {
+    "type": "update",
+    "acc10_src": [
+     true,
+     false,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     10,
+     11
+    ]
+   },
+   "k04": {
+    "type": "update",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     false,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     7
+    ]
+   },
+   "k05": {
+    "type": "multisource",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     7,
+     10
+    ]
+   },
+   "k06": {
+    "type": "multisource",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     9,
+     11
+    ]
+   },
+   "k07": {
+    "type": "nearname",
+    "acc10_src": [
+     false,
+     false,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     true
+    ],
+    "calls": [
+     10,
+     10
+    ]
+   },
+   "k08": {
+    "type": "nearname",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     2,
+     2
+    ]
+   },
+   "k09": {
+    "type": "nearname",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     4
+    ]
+   },
+   "k10": {
+    "type": "temporal",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     4,
+     9
+    ]
+   },
+   "k11": {
+    "type": "temporal",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     6,
+     7
+    ]
+   },
+   "k12": {
+    "type": "temporal",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     9,
+     10
+    ]
+   },
+   "k13": {
+    "type": "lookalike",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     6,
+     10
+    ]
+   },
+   "k14": {
+    "type": "lookalike",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     6,
+     8
+    ]
+   },
+   "k15": {
+    "type": "lookalike",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     false,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     7
+    ]
+   },
+   "k16": {
+    "type": "lookalike",
+    "acc10_src": [
+     false,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     true
+    ],
+    "right": [
+     false,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     10
+    ]
+   },
+   "k17": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     7,
+     10
+    ]
+   },
+   "k18": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     10,
+     10
+    ]
+   },
+   "k19": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     9,
+     11
+    ]
+   },
+   "k20": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     9,
+     10
+    ]
+   },
+   "k21": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     9,
+     10
+    ]
+   },
+   "k22": {
+    "type": "cancel",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     true,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     2,
+     7
+    ]
+   },
+   "k23": {
+    "type": "cancel",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     10
+    ]
+   },
+   "k24": {
+    "type": "cancel",
+    "acc10_src": [
+     true,
+     false,
+     true
+    ],
+    "pass5_src": [
+     true,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     false,
+     true
+    ],
+    "calls": [
+     3,
+     10
+    ]
+   },
+   "k25": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     4
+    ]
+   },
+   "k26": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     6
+    ]
+   },
+   "k27": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     8
+    ]
+   },
+   "k28": {
+    "type": "single",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     4,
+     8
+    ]
+   },
+   "k29": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     false,
+     true
+    ],
+    "pass5_src": [
+     true,
+     false,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     3
+    ]
+   },
+   "k30": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     10
+    ]
+   },
+   "k31": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     2,
+     2
+    ]
+   }
+  },
+  "wcat-b": {
+   "k01": {
+    "type": "aggregation",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     4
+    ]
+   },
+   "k02": {
+    "type": "update",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     2,
+     3
+    ]
+   },
+   "k03": {
+    "type": "update",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     7,
+     10
+    ]
+   },
+   "k04": {
+    "type": "update",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     3
+    ]
+   },
+   "k05": {
+    "type": "multisource",
+    "acc10_src": [
+     true,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     false,
+     false
+    ],
+    "calls": [
+     10,
+     10
+    ]
+   },
+   "k06": {
+    "type": "multisource",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     7,
+     10
+    ]
+   },
+   "k07": {
+    "type": "nearname",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     false,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     8
+    ]
+   },
+   "k08": {
+    "type": "nearname",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ]
+   },
+   "k09": {
+    "type": "nearname",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     2,
+     2
+    ]
+   },
+   "k10": {
+    "type": "temporal",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     4,
+     4
+    ]
+   },
+   "k11": {
+    "type": "temporal",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     5
+    ]
+   },
+   "k12": {
+    "type": "temporal",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     7,
+     9
+    ]
+   },
+   "k13": {
+    "type": "lookalike",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     8
+    ]
+   },
+   "k14": {
+    "type": "lookalike",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     5
+    ]
+   },
+   "k15": {
+    "type": "lookalike",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     false,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     2,
+     6
+    ]
+   },
+   "k16": {
+    "type": "lookalike",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     true,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     6
+    ]
+   },
+   "k17": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     false
+    ],
+    "calls": [
+     5,
+     10
+    ]
+   },
+   "k18": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     8,
+     10
+    ]
+   },
+   "k19": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     6
+    ]
+   },
+   "k20": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     2,
+     4
+    ]
+   },
+   "k21": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     10
+    ]
+   },
+   "k22": {
+    "type": "cancel",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     2,
+     4
+    ]
+   },
+   "k23": {
+    "type": "cancel",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     5
+    ]
+   },
+   "k24": {
+    "type": "cancel",
+    "acc10_src": [
+     true,
+     true,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     false
+    ],
+    "calls": [
+     6,
+     9
+    ]
+   },
+   "k25": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ]
+   },
+   "k26": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     5
+    ]
+   },
+   "k27": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     5,
+     5
+    ]
+   },
+   "k28": {
+    "type": "single",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     2,
+     6
+    ]
+   },
+   "k29": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ]
+   },
+   "k30": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     4
+    ]
+   },
+   "k31": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     2
+    ]
+   }
+  }
+ }
+}

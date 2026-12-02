@@ -204,17 +204,28 @@ def gates(
     return out
 
 
-def tool_errors(outputs: list[tuple[str, str, str]]) -> dict[str, dict[str, Any]]:
-    """Per row, from (row, question, the tools' replies): the sessions whose replies show an error pattern."""
+def tool_errors(
+    outputs: list[tuple[str, str, str]], known: dict[str, dict[str, float]] | None = None
+) -> dict[str, dict[str, Any]]:
+    """Per row, from (row, question, the tools' replies): the sessions whose replies show an error pattern. A pattern
+    the reference runs already showed for the row (`known`, with its tolerated share) counts only above that share."""
     rows: dict[str, dict[str, Any]] = {}
     for row, question, text in outputs:
-        entry = rows.setdefault(row, {"sessions": 0, "hit": 0, "patterns": {}})
+        entry = rows.setdefault(row, {"sessions": 0, "patterns": {}, "found": []})
         entry["sessions"] += 1
         found = [name for name, pattern in TOOL_ERRORS.items() if pattern.search(text)]
-        entry["hit"] += bool(found)
+        entry["found"].append(found)
         for name in found:
             entry["patterns"].setdefault(name, []).append(question)
-    for entry in rows.values():
+    for row, entry in rows.items():
+        # Under 10 sessions (a pilot) one known hand-off is a big share: a known pattern is allowed at any share.
+        allowed = {
+            name: share
+            for name, share in (known or {}).get(row, {}).items()
+            if entry["sessions"] < 10 or len(entry["patterns"].get(name, [])) / entry["sessions"] <= share
+        }
+        entry["known"] = sorted(allowed)
+        entry["hit"] = sum(bool(set(found) - set(allowed)) for found in entry.pop("found"))
         entry["share"] = round(entry["hit"] / entry["sessions"], 3)
         entry["ok"] = entry["share"] <= TOOL_ERROR_SHARE
     return rows
@@ -222,10 +233,12 @@ def tool_errors(outputs: list[tuple[str, str, str]]) -> dict[str, dict[str, Any]
 
 def tool_error_gate(found: dict[str, dict[str, Any]]) -> dict[str, Any]:
     detail = [
-        f"{row}: {e['hit']}/{e['sessions']} sessions; "
+        f"{row}: {e['hit']}/{e['sessions']} sessions"
+        + (f" (known at the reference's share, not counted: {', '.join(e['known'])})" if e.get("known") else "")
+        + "; "
         + ", ".join(f"{name} in {len(qs)} ({' '.join(qs[:6])})" for name, qs in e["patterns"].items())
         for row, e in found.items()
-        if e["hit"]
+        if e["patterns"]
     ]
     return {"ok": all(e["ok"] for e in found.values()), "detail": detail, "share": TOOL_ERROR_SHARE}
 

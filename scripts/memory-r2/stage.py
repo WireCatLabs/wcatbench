@@ -9,15 +9,20 @@
 A stage refuses to start without a passed canary and a passed calibration for its questions, and without the
 previous stage's review starting with `verdict: go`, and while <ROOT>/runs/<size>/HALT.md exists. Before any session
 the preflight runs every row's own search on a known record (memory_r2_preflight); a failure stops the stage. A batch
-whose tool replies show errors in over 10% of a row's sessions writes HALT.md: the next batch waits until someone
-has read it and moved it aside. Results go to <ROOT>/runs/<size>/stage-<n>/.
+whose tool replies show errors in over 10% of a row's sessions (G9, beyond what the reference runs showed), or that
+deviates from the reference expectations in a way that halts (G10, memory_r2_expect), writes HALT.md: the next batch
+waits until someone has read it and moved it aside. G0 writes config.json before any session and blocks the stage
+when a contestant's configuration differs from the round config or the previous stage. tables.json carries the
+provenance of its numbers (memory_r2_provenance). Results go to <ROOT>/runs/<size>/stage-<n>/.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import random
+import signal
 import sys
 import time
 from datetime import datetime
@@ -28,16 +33,20 @@ from wcatbench.agents.hermes import HermesAgent, tool_activity
 from wcatbench.core.errors import PermanentError
 from wcatbench.core.relay import Relay
 from wcatbench.pipeline import memory_r2_canary as canary_
+from wcatbench.pipeline import memory_r2_config as config_
+from wcatbench.pipeline import memory_r2_expect as expect_
 from wcatbench.pipeline import memory_r2_judge as judge
 from wcatbench.pipeline import memory_r2_mem0 as mem0_
 from wcatbench.pipeline import memory_r2_openviking as viking
 from wcatbench.pipeline import memory_r2_preflight as preflight_
+from wcatbench.pipeline import memory_r2_provenance as provenance
 from wcatbench.pipeline import memory_r2_report as report
 from wcatbench.pipeline.memory_r2 import HERMES_CONFIG, ROOT, ROWS, STORES, R2Round
 
 MODEL = "gpt-5.6-terra"
 FREE_ROWS = ["wcat-a", "wcat-b", "ceiling", "gate-key", "gate-none"]
 RIVAL_ROWS = ["mem0-b", "openviking-b"]
+EXPECTATIONS = Path(__file__).resolve().parents[2] / "configs" / "rounds"
 
 
 def rows_of(args: argparse.Namespace) -> list[str]:
@@ -159,6 +168,7 @@ def stage(args: argparse.Namespace) -> int:
     folder = runs / (args.report or f"stage-{args.stage}{f'-repeat-{args.repeat}' if args.repeat else suffix}")
     folder.mkdir(parents=True, exist_ok=True)
     checks = gate_files(runs, args.stage, questions, suffix)
+    checks += [f"key lint: {p}" for p in judge.key_lint(judge.Bank(Path(args.dataset)), questions)]
     if checks:
         (folder / "BLOCKED.md").write_text(
             "# Stage blocked before any session\n\n" + "\n".join(f"- {c}" for c in checks)
@@ -173,8 +183,31 @@ def stage(args: argparse.Namespace) -> int:
         return 2
     round_ = build(args)
     row_names = rows_of(args)
-    start_relay(round_, row_names, Path(args.dataset))
+
+    def stopped(*_: object) -> None:
+        # The watchdog stops a stage with SIGTERM. The session pool would wait for every queued session, so the
+        # rivals' servers (their own process sessions, out of the watchdog's reach) are stopped here, then exit.
+        stop_rivals(round_, row_names, args.size)
+        os._exit(143)
+
+    signal.signal(signal.SIGTERM, stopped)
     try:
+        try:
+            start_relay(round_, row_names, Path(args.dataset))
+        except PermanentError as error:
+            (folder / "BLOCKED.md").write_text(f"# Stage blocked: a rival's service did not start\n\n- {error}\n")
+            print(error)
+            return 2
+        drift = configuration(args, folder, row_names)
+        if drift:
+            (folder / "BLOCKED.md").write_text(
+                "# Stage blocked by G0 configuration, before any session\n\n"
+                + "\n".join(f"- {d}" for d in drift)
+                + f"\n\nDetails: {folder / 'config.json'}. A deliberate change needs an amendment in "
+                "configs/rounds/memory-r2.yml, then `--amendment AM-<n>`.\n"
+            )
+            print("\n".join(drift))
+            return 2
         checked = preflight(args, round_, folder / "preflight")
         if not checked["passed"]:
             (folder / "BLOCKED.md").write_text(
@@ -216,7 +249,29 @@ def stage(args: argparse.Namespace) -> int:
     sheets_text = "\n".join(a["text"] for s in sheets for a in s["answers"])
     gates = report.gates(results, verdicts, stats, unanswerable, sheets_text, None)
     replies = [(r["row"], r["question"], tool_replies(round_.trial(ROWS[r["row"]], r["question"]))) for r in results]
-    gates["G9 tool errors"] = report.tool_error_gate(report.tool_errors(replies))
+    reference = reference_for(args.size)
+    known = expect_.known_errors(reference[0]) if reference else None
+    gates["G9 tool errors"] = report.tool_error_gate(report.tool_errors(replies, known))
+    for r in results:
+        r["trial"] = str(round_.trial(ROWS[r["row"]], r["question"]))
+    run = expect_.Run(
+        folder.name,
+        results,
+        verdicts,
+        {(row, q): text for row, q, text in replies},
+        {q: str(bank.slot(q).get("type") or "") for q in questions},
+    )
+    expected = (
+        expect_.check(reference[0], run, reference[1], row_names)
+        if reference
+        else {"ok": True, "scope": "none", "halt": [], "report": [], "counts": {"halt": 0, "report": 0}}
+    )
+    gates["G10 expectations"] = {
+        "ok": expected["ok"],
+        "detail": [f"{d['kind']}: {d['where']} {d['observed']} (expected {d['expected']})" for d in expected["halt"]],
+        "reported": expected["counts"]["report"],
+    }
+    (folder / "EXPECTATIONS.md").write_text(expect_.render(expected))
     review = ROOT / "reviews" / f"{folder.name}-{args.size}.md"
     newest = max((datetime.fromisoformat(r["finished"]).timestamp() for r in results), default=0.0)
     if review.exists():
@@ -226,7 +281,17 @@ def stage(args: argparse.Namespace) -> int:
         gates["G8 review"] = {"ok": first == "verdict: go" and fresh, "detail": [detail]}
     (folder / "results.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in results))
     (folder / "tables.json").write_text(
-        json.dumps({"scores": score, "behaviour": stats, "gates": gates}, ensure_ascii=False, indent=1, default=str)
+        json.dumps(
+            {
+                "scores": score,
+                "behaviour": stats,
+                "gates": gates,
+                "provenance": provenance.stamp(folder, Path(args.dataset)),
+            },
+            ensure_ascii=False,
+            indent=1,
+            default=str,
+        )
     )
     notes = [
         f"Agent: Hermes, {MODEL}, provider {results[0]['provider'] if results else '?'}. One session per row and "
@@ -256,16 +321,56 @@ def stage(args: argparse.Namespace) -> int:
     ]
     (folder / "REPORT.md").write_text(report.render(args.stage, args.size, questions, score, stats, gates, notes))
     print(folder / "REPORT.md")
-    if not gates["G9 tool errors"]["ok"]:
+    if not gates["G9 tool errors"]["ok"] or not expected["ok"]:
         (runs / "HALT.md").write_text(
-            f"# Next batch waits: tool errors over {report.TOOL_ERROR_SHARE:.0%} of a row's sessions\n\n"
+            "# Next batch waits: a G9 or G10 trip\n\n"
             f"Batch: {folder / 'REPORT.md'}\n\n"
-            + "\n".join(f"- {d}" for d in gates["G9 tool errors"]["detail"])
-            + "\n\nRead the transcripts, fix or explain the cause, then move this file aside to start the next stage.\n"
+            + "".join(
+                f"- G9 tool errors over {report.TOOL_ERROR_SHARE:.0%} of a row's sessions: {d}\n"
+                for d in gates["G9 tool errors"]["detail"]
+                if not gates["G9 tool errors"]["ok"]
+            )
+            + "\n"
+            + expect_.render(expected)
+            + "\nFollow the deviation procedure (cli-testing docs/dev/BENCHMARK-CHECKLISTS.md): read the transcripts, "
+            "fix or explain the cause, then move this file aside to start the next stage.\n"
         )
-        print(f"tool errors over the limit: {runs / 'HALT.md'}")
+        print(f"the batch tripped G9 or G10: {runs / 'HALT.md'}")
         return 3
     return 0
+
+
+def configuration(args: argparse.Namespace, folder: Path, rows: list[str]) -> list[str]:
+    """G0: write config.json and return what differs from the round config or the previous stage. A change named by
+    --amendment is accepted only for the keys that amendment's text names."""
+    hermes = agent()
+    now = config_.effective(
+        rows,
+        Path(args.dataset),
+        args.size,
+        {"version": hermes.version(), "model": hermes.model, "provider": hermes.provider},
+    )
+    text = config_.ROUND_CONFIG.read_text()
+    previous = config_.previous_configs(ROOT / "runs" / args.size, folder)
+    drift = config_.compare(config_.declared(text), now, previous)
+    if args.amendment:
+        if not config_.amendment_text(text, args.amendment):
+            drift.append(f"--amendment {args.amendment} is not in {config_.ROUND_CONFIG}")
+        drift, named = config_.accepted(drift, args.amendment, text)
+        now["amendment"] = {"id": args.amendment, "accepted": named}
+    # A blocked configuration is kept for reading but never becomes the next stage's baseline.
+    now["blocked"] = drift
+    (folder / "config.json").write_text(json.dumps(now, ensure_ascii=False, indent=1))
+    return drift
+
+
+def reference_for(size: str) -> tuple[dict[str, Any], str] | None:
+    """G10's reference: this size's own, checked by question id, else 1x's, checked by question type (carry-over)."""
+    own = EXPECTATIONS / f"memory-r2-expectations-{size}.json"
+    if own.exists():
+        return json.loads(own.read_text()), "id"
+    base = EXPECTATIONS / "memory-r2-expectations-1x.json"
+    return (json.loads(base.read_text()), "type") if base.exists() else None
 
 
 def tool_replies(trial: Path) -> str:
@@ -343,6 +448,7 @@ def main() -> int:
     parser.add_argument("--questions", default="")
     parser.add_argument("--repeat", type=int, default=0, help="stage: fresh sessions in runs/<size>/repeat-<n>")
     parser.add_argument("--report", default="", help="stage: the report folder's name under runs/<size>")
+    parser.add_argument("--amendment", default="", help="stage: the round config's amendment that allows a G0 change")
     args = parser.parse_args()
     if args.step == "build":
         build(args)
@@ -362,9 +468,11 @@ def main() -> int:
     if args.step == "calibrate":
         return 0 if calibrate(args)["passed"] else 1
     if args.step == "keycheck":
-        found = judge.split_evidence(judge.Bank(Path(args.dataset)))
-        print(json.dumps(found, ensure_ascii=False, indent=1))
-        return 1 if any(f["carries"] for f in found) else 0
+        bank = judge.Bank(Path(args.dataset))
+        found = judge.split_evidence(bank)
+        lint = judge.key_lint(bank)
+        print(json.dumps({"split_evidence": found, "key_lint": lint}, ensure_ascii=False, indent=1))
+        return 1 if any(f["carries"] for f in found) or lint else 0
     return stage(args)
 
 
