@@ -92,7 +92,7 @@ def giveaway(data: Data) -> Result:
     numbers["not tested (too few records)"] = untested
     summary = f"primary {numbers['primary'].get('all')}, matched {numbers['matched'].get('all')} (all kinds)"
     summary += f"; {len(untested)} groups not tested" if untested else ""
-    return Result("style.giveaway", True, summary, [], numbers)
+    return Result("style.giveaway", False, summary, [], numbers, fails=False)
 
 
 def tokens(data: Data) -> Result:
