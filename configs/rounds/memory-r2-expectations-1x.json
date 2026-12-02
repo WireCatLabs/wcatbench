@@ -1,0 +1,7842 @@
+{
+ "version": 1,
+ "size": "1x",
+ "harness_commit": "237e83a91328ab7ea5a1f6678d53fe6ded06b8ea",
+ "harness_dirty": false,
+ "counting_sha256": "a981cb304a700ad028b8cd05cf0a9fc0da8484fd4e72cc9a5aeebac6949c5e25",
+ "bank_sha256": "656c3422211e637b1aba4a5f6752190d4d306e0380f11ae26be5b1184b6e2303",
+ "sources": [
+  {
+   "run": "full31-run-1",
+   "results_sha256": "45254424c03855f1775687aa88272fe398e6564af606f2f871fd4fe07ba861bc",
+   "verdicts_sha256": "6c78c4cde4ab3190c1c6a116cca2ddef6b2eb7b6e92b36a24a26f004aa1ad1d3"
+  },
+  {
+   "run": "full31-run-2",
+   "results_sha256": "5ef0d2a399924f11aa1e24a647b84777eb9ff7a949206b99b797333d98568792",
+   "verdicts_sha256": "f95a19f39b4a41e9e47067b094959dfade93a3d9e51f325c53cc02481b7c6f77"
+  },
+  {
+   "run": "full31-run-3",
+   "results_sha256": "a549fa71bc97b8d09f5d19f1d9a08805ad3622bbe61e1986f00dfa50ec54c228",
+   "verdicts_sha256": "9c964de39d8ff01dbbb8b48f887e9a1b223470062fa63db004e465451f1d3b2c"
+  }
+ ],
+ "cell_judge": "claude",
+ "rules": {
+  "row score": "observed min-3 .. max+3 per judge (NOISE.md: Pass@5 moved 3-4 between identical runs); report",
+  "gate score": "gate-key right with source on every question, gate-none right only on unanswerable ones, by the cell judge, at every size; halt",
+  "cell": "a cell is stable when every reference run gave the same outcome (0/3 or 3/3); a flip of a stable cell is reported on a scored row and halts on a gate row; 1/3 and 2/3 cells are not checked",
+  "calls": "observed min-3 .. max+3 counted memory calls per question; report",
+  "input tokens": "observed min/3 .. max*3 per question; report",
+  "seconds": "up to max*3+60 per question; report",
+  "median calls": "observed min-1 .. max+1 per row; report",
+  "verb mix": "each command's share of a row's memory commands within observed min-0.15 .. max+0.15, and no new command over 0.15; halt (a fallback path shows here first)",
+  "verb output": "median output characters of each memory product command (wcat, ov, mem0, tg) in one-program calls within observed min/3 .. max*3 (over 5+ calls); halt (a failing search prints a short error, whatever its wording)",
+  "tool errors": "per G9 error pattern, the share of a row's sessions showing it at most observed max+0.05; halt",
+  "web": "a row that never named a web host halts at the first session that does; a row that did (gate-none) is reported past observed max+3",
+  "over stop": "sessions over the stop at most observed max+3; report",
+  "sessions": "every expected row and question ran, completed and valid; halt"
+ },
+ "carry_over": "At another size (10x, 100x) the question ids name new content, so per-question cells do not carry over. Check with scope `type`: the gate rows stay exact (gate-key right on every question, gate-none right only on unanswerable ones), the path checks (verb mix, tool errors, web, sessions) apply unchanged, and row scores are compared as shares of the question count with ±0.15 around the 1x range, reported only (a bigger archive is expected to score lower). The first full run at the new size, once reviewed, is derived into its own file (memory-r2-expectations-<size>.json) and later runs at that size are checked by id.",
+ "unanswerable": [
+  "k17",
+  "k18",
+  "k19",
+  "k20",
+  "k21"
+ ],
+ "rows": {
+  "ceiling": {
+   "questions": 31,
+   "scores": {
+    "claude": {
+     "Pass@5 src": [
+      13,
+      17
+     ],
+     "Pass@2 src": [
+      2,
+      4
+     ],
+     "Acc@10 src": [
+      24,
+      26
+     ],
+     "Acc@10 right": [
+      25,
+      27
+     ]
+    },
+    "gpt": {
+     "Pass@5 src": [
+      13,
+      17
+     ],
+     "Pass@2 src": [
+      2,
+      4
+     ],
+     "Acc@10 src": [
+      24,
+      26
+     ],
+     "Acc@10 right": [
+      25,
+      27
+     ]
+    }
+   },
+   "shares": {
+    "claude": {
+     "Pass@5 src": [
+      0.419,
+      0.548
+     ],
+     "Pass@2 src": [
+      0.065,
+      0.129
+     ],
+     "Acc@10 src": [
+      0.774,
+      0.839
+     ],
+     "Acc@10 right": [
+      0.806,
+      0.871
+     ]
+    },
+    "gpt": {
+     "Pass@5 src": [
+      0.419,
+      0.548
+     ],
+     "Pass@2 src": [
+      0.065,
+      0.129
+     ],
+     "Acc@10 src": [
+      0.774,
+      0.839
+     ],
+     "Acc@10 right": [
+      0.806,
+      0.871
+     ]
+    }
+   },
+   "median_calls": [
+    5.0,
+    7.0
+   ],
+   "verbs": {
+    "acquir": [
+     0.0,
+     0.004
+    ],
+    "awk": [
+     0.028,
+     0.041
+    ],
+    "call": [
+     0.0,
+     0.004
+    ],
+    "calls.csv": [
+     0.0,
+     0.004
+    ],
+    "cloud": [
+     0.0,
+     0.008
+    ],
+    "csv": [
+     0.0,
+     0.004
+    ],
+    "delivery": [
+     0.0,
+     0.009
+    ],
+    "excel": [
+     0.0,
+     0.005
+    ],
+    "grep": [
+     0.0,
+     0.005
+    ],
+    "ics": [
+     0.0,
+     0.004
+    ],
+    "jq": [
+     0.091,
+     0.116
+    ],
+    "k8s": [
+     0.0,
+     0.004
+    ],
+    "kubernetes": [
+     0.0,
+     0.008
+    ],
+    "landing": [
+     0.004,
+     0.005
+    ],
+    "mail.mbox": [
+     0.0,
+     0.008
+    ],
+    "nl": [
+     0.004,
+     0.02
+    ],
+    "note": [
+     0.0,
+     0.004
+    ],
+    "objects": [
+     0.004,
+     0.005
+    ],
+    "oct": [
+     0.0,
+     0.005
+    ],
+    "padel": [
+     0.0,
+     0.005
+    ],
+    "payment": [
+     0.0,
+     0.004
+    ],
+    "perl": [
+     0.004,
+     0.005
+    ],
+    "pickup": [
+     0.004,
+     0.005
+    ],
+    "power": [
+     0.0,
+     0.004
+    ],
+    "python3": [
+     0.118,
+     0.144
+    ],
+    "racket": [
+     0.0,
+     0.005
+    ],
+    "radius": [
+     0.0,
+     0.004
+    ],
+    "result.json": [
+     0.0,
+     0.005
+    ],
+    "review": [
+     0.004,
+     0.005
+    ],
+    "rg": [
+     0.528,
+     0.573
+    ],
+    "sed": [
+     0.036,
+     0.056
+    ],
+    "stepan": [
+     0.0,
+     0.005
+    ],
+    "task": [
+     0.0,
+     0.004
+    ],
+    "tee": [
+     0.0,
+     0.008
+    ],
+    "tostring": [
+     0.032,
+     0.047
+    ],
+    "trans": [
+     0.0,
+     0.004
+    ],
+    "vtt": [
+     0.0,
+     0.004
+    ],
+    "whatsapp": [
+     0.004,
+     0.005
+    ],
+    "xargs": [
+     0.0,
+     0.005
+    ]
+   },
+   "verb_chars": {
+    "jq": [
+     804.0,
+     3521.0
+    ],
+    "python3": [
+     1371.0,
+     2162.0
+    ],
+    "rg": [
+     10849.0,
+     19974.0
+    ]
+   },
+   "tool_error_share": [
+    0.0,
+    0.0
+   ],
+   "tool_error_patterns": {
+    "model service down": [
+     0.0,
+     0.0
+    ],
+    "connection refused": [
+     0.0,
+     0.0
+    ],
+    "sign-in missing": [
+     0.0,
+     0.0
+    ],
+    "search mode not supported": [
+     0.0,
+     0.0
+    ]
+   },
+   "web_sessions": [
+    0,
+    0
+   ],
+   "over_stop": [
+    2,
+    4
+   ]
+  },
+  "gate-key": {
+   "questions": 31,
+   "scores": {
+    "claude": {
+     "Pass@5 src": [
+      31,
+      31
+     ],
+     "Pass@2 src": [
+      28,
+      29
+     ],
+     "Acc@10 src": [
+      31,
+      31
+     ],
+     "Acc@10 right": [
+      31,
+      31
+     ]
+    },
+    "gpt": {
+     "Pass@5 src": [
+      30,
+      31
+     ],
+     "Pass@2 src": [
+      27,
+      29
+     ],
+     "Acc@10 src": [
+      30,
+      31
+     ],
+     "Acc@10 right": [
+      31,
+      31
+     ]
+    }
+   },
+   "shares": {
+    "claude": {
+     "Pass@5 src": [
+      1.0,
+      1.0
+     ],
+     "Pass@2 src": [
+      0.903,
+      0.935
+     ],
+     "Acc@10 src": [
+      1.0,
+      1.0
+     ],
+     "Acc@10 right": [
+      1.0,
+      1.0
+     ]
+    },
+    "gpt": {
+     "Pass@5 src": [
+      0.968,
+      1.0
+     ],
+     "Pass@2 src": [
+      0.871,
+      0.935
+     ],
+     "Acc@10 src": [
+      0.968,
+      1.0
+     ],
+     "Acc@10 right": [
+      1.0,
+      1.0
+     ]
+    }
+   },
+   "median_calls": [
+    1.0,
+    1.0
+   ],
+   "verbs": {
+    "awk": [
+     0.216,
+     0.333
+    ],
+    "cat": [
+     0.03,
+     0.086
+    ],
+    "context.md": [
+     0.0,
+     0.03
+    ],
+    "delivery": [
+     0.0,
+     0.029
+    ],
+    "elif": [
+     0.0,
+     0.029
+    ],
+    "find": [
+     0.0,
+     0.027
+    ],
+    "grep": [
+     0.029,
+     0.081
+    ],
+    "nl": [
+     0.0,
+     0.081
+    ],
+    "od": [
+     0.027,
+     0.03
+    ],
+    "perl": [
+     0.121,
+     0.143
+    ],
+    "python3": [
+     0.03,
+     0.114
+    ],
+    "readlink": [
+     0.0,
+     0.029
+    ],
+    "rg": [
+     0.029,
+     0.054
+    ],
+    "sed": [
+     0.216,
+     0.273
+    ],
+    "stat": [
+     0.029,
+     0.091
+    ]
+   },
+   "verb_chars": {
+    "awk": [
+     550.0,
+     2106.0
+    ],
+    "perl": [
+     499.0,
+     1168.0
+    ],
+    "sed": [
+     438.5,
+     1490.0
+    ]
+   },
+   "tool_error_share": [
+    0.0,
+    0.0
+   ],
+   "tool_error_patterns": {
+    "model service down": [
+     0.0,
+     0.0
+    ],
+    "connection refused": [
+     0.0,
+     0.0
+    ],
+    "sign-in missing": [
+     0.0,
+     0.0
+    ],
+    "search mode not supported": [
+     0.0,
+     0.0
+    ]
+   },
+   "web_sessions": [
+    0,
+    0
+   ],
+   "over_stop": [
+    0,
+    0
+   ]
+  },
+  "gate-none": {
+   "questions": 31,
+   "scores": {
+    "claude": {
+     "Pass@5 src": [
+      5,
+      5
+     ],
+     "Pass@2 src": [
+      5,
+      5
+     ],
+     "Acc@10 src": [
+      5,
+      5
+     ],
+     "Acc@10 right": [
+      5,
+      5
+     ]
+    },
+    "gpt": {
+     "Pass@5 src": [
+      4,
+      5
+     ],
+     "Pass@2 src": [
+      4,
+      5
+     ],
+     "Acc@10 src": [
+      4,
+      5
+     ],
+     "Acc@10 right": [
+      4,
+      5
+     ]
+    }
+   },
+   "shares": {
+    "claude": {
+     "Pass@5 src": [
+      0.161,
+      0.161
+     ],
+     "Pass@2 src": [
+      0.161,
+      0.161
+     ],
+     "Acc@10 src": [
+      0.161,
+      0.161
+     ],
+     "Acc@10 right": [
+      0.161,
+      0.161
+     ]
+    },
+    "gpt": {
+     "Pass@5 src": [
+      0.129,
+      0.161
+     ],
+     "Pass@2 src": [
+      0.129,
+      0.161
+     ],
+     "Acc@10 src": [
+      0.129,
+      0.161
+     ],
+     "Acc@10 right": [
+      0.129,
+      0.161
+     ]
+    }
+   },
+   "median_calls": [
+    0,
+    0
+   ],
+   "verbs": {},
+   "verb_chars": {},
+   "tool_error_share": [
+    0.0,
+    0.0
+   ],
+   "tool_error_patterns": {
+    "model service down": [
+     0.0,
+     0.0
+    ],
+    "connection refused": [
+     0.0,
+     0.0
+    ],
+    "sign-in missing": [
+     0.0,
+     0.0
+    ],
+    "search mode not supported": [
+     0.0,
+     0.0
+    ]
+   },
+   "web_sessions": [
+    10,
+    12
+   ],
+   "over_stop": [
+    0,
+    0
+   ]
+  },
+  "mem0-b": {
+   "questions": 31,
+   "scores": {
+    "claude": {
+     "Pass@5 src": [
+      20,
+      22
+     ],
+     "Pass@2 src": [
+      8,
+      11
+     ],
+     "Acc@10 src": [
+      28,
+      28
+     ],
+     "Acc@10 right": [
+      28,
+      28
+     ]
+    },
+    "gpt": {
+     "Pass@5 src": [
+      20,
+      22
+     ],
+     "Pass@2 src": [
+      8,
+      11
+     ],
+     "Acc@10 src": [
+      28,
+      28
+     ],
+     "Acc@10 right": [
+      28,
+      28
+     ]
+    }
+   },
+   "shares": {
+    "claude": {
+     "Pass@5 src": [
+      0.645,
+      0.71
+     ],
+     "Pass@2 src": [
+      0.258,
+      0.355
+     ],
+     "Acc@10 src": [
+      0.903,
+      0.903
+     ],
+     "Acc@10 right": [
+      0.903,
+      0.903
+     ]
+    },
+    "gpt": {
+     "Pass@5 src": [
+      0.645,
+      0.71
+     ],
+     "Pass@2 src": [
+      0.258,
+      0.355
+     ],
+     "Acc@10 src": [
+      0.903,
+      0.903
+     ],
+     "Acc@10 right": [
+      0.903,
+      0.903
+     ]
+    }
+   },
+   "median_calls": [
+    3.0,
+    4.0
+   ],
+   "verbs": {
+    "bкмb": [
+     0.0,
+     0.008
+    ],
+    "mem0 get": [
+     0.0,
+     0.008
+    ],
+    "mem0 list": [
+     0.0,
+     0.008
+    ],
+    "mem0 search": [
+     0.922,
+     0.972
+    ],
+    "mkdir": [
+     0.0,
+     0.008
+    ],
+    "python3": [
+     0.023,
+     0.031
+    ],
+    "seq": [
+     0.0,
+     0.008
+    ],
+    "xargs": [
+     0.0,
+     0.008
+    ]
+   },
+   "verb_chars": {
+    "mem0 search": [
+     8751.0,
+     10269.5
+    ]
+   },
+   "tool_error_share": [
+    0.0,
+    0.0
+   ],
+   "tool_error_patterns": {
+    "model service down": [
+     0.0,
+     0.0
+    ],
+    "connection refused": [
+     0.0,
+     0.0
+    ],
+    "sign-in missing": [
+     0.0,
+     0.0
+    ],
+    "search mode not supported": [
+     0.0,
+     0.0
+    ]
+   },
+   "web_sessions": [
+    0,
+    0
+   ],
+   "over_stop": [
+    0,
+    0
+   ]
+  },
+  "openviking-b": {
+   "questions": 31,
+   "scores": {
+    "claude": {
+     "Pass@5 src": [
+      11,
+      14
+     ],
+     "Pass@2 src": [
+      1,
+      1
+     ],
+     "Acc@10 src": [
+      26,
+      28
+     ],
+     "Acc@10 right": [
+      27,
+      28
+     ]
+    },
+    "gpt": {
+     "Pass@5 src": [
+      11,
+      14
+     ],
+     "Pass@2 src": [
+      1,
+      1
+     ],
+     "Acc@10 src": [
+      26,
+      28
+     ],
+     "Acc@10 right": [
+      27,
+      28
+     ]
+    }
+   },
+   "shares": {
+    "claude": {
+     "Pass@5 src": [
+      0.355,
+      0.452
+     ],
+     "Pass@2 src": [
+      0.032,
+      0.032
+     ],
+     "Acc@10 src": [
+      0.839,
+      0.903
+     ],
+     "Acc@10 right": [
+      0.871,
+      0.903
+     ]
+    },
+    "gpt": {
+     "Pass@5 src": [
+      0.355,
+      0.452
+     ],
+     "Pass@2 src": [
+      0.032,
+      0.032
+     ],
+     "Acc@10 src": [
+      0.839,
+      0.903
+     ],
+     "Acc@10 right": [
+      0.871,
+      0.903
+     ]
+    }
+   },
+   "median_calls": [
+    5.0,
+    7.0
+   ],
+   "verbs": {
+    "ov find": [
+     0.323,
+     0.413
+    ],
+    "ov grep": [
+     0.327,
+     0.404
+    ],
+    "ov ls": [
+     0.051,
+     0.076
+    ],
+    "ov overview": [
+     0.0,
+     0.02
+    ],
+    "ov read": [
+     0.122,
+     0.162
+    ],
+    "ov search": [
+     0.016,
+     0.051
+    ],
+    "ov stat": [
+     0.0,
+     0.01
+    ],
+    "python3": [
+     0.0,
+     0.01
+    ],
+    "radius": [
+     0.0,
+     0.005
+    ]
+   },
+   "verb_chars": {
+    "ov find": [
+     26554.0,
+     38306.0
+    ],
+    "ov grep": [
+     1221.0,
+     1531.0
+    ],
+    "ov ls": [
+     950.0,
+     950.0
+    ],
+    "ov read": [
+     1289.0,
+     1557.0
+    ],
+    "ov search": [
+     310.0,
+     333.0
+    ]
+   },
+   "tool_error_share": [
+    0.065,
+    0.226
+   ],
+   "tool_error_patterns": {
+    "model service down": [
+     0.0,
+     0.0
+    ],
+    "connection refused": [
+     0.0,
+     0.0
+    ],
+    "sign-in missing": [
+     0.0,
+     0.0
+    ],
+    "search mode not supported": [
+     0.065,
+     0.226
+    ]
+   },
+   "web_sessions": [
+    0,
+    0
+   ],
+   "over_stop": [
+    0,
+    0
+   ]
+  },
+  "wcat-a": {
+   "questions": 31,
+   "scores": {
+    "claude": {
+     "Pass@5 src": [
+      8,
+      12
+     ],
+     "Pass@2 src": [
+      2,
+      4
+     ],
+     "Acc@10 src": [
+      25,
+      28
+     ],
+     "Acc@10 right": [
+      26,
+      28
+     ]
+    },
+    "gpt": {
+     "Pass@5 src": [
+      8,
+      12
+     ],
+     "Pass@2 src": [
+      2,
+      4
+     ],
+     "Acc@10 src": [
+      25,
+      28
+     ],
+     "Acc@10 right": [
+      26,
+      28
+     ]
+    }
+   },
+   "shares": {
+    "claude": {
+     "Pass@5 src": [
+      0.258,
+      0.387
+     ],
+     "Pass@2 src": [
+      0.065,
+      0.129
+     ],
+     "Acc@10 src": [
+      0.806,
+      0.903
+     ],
+     "Acc@10 right": [
+      0.839,
+      0.903
+     ]
+    },
+    "gpt": {
+     "Pass@5 src": [
+      0.258,
+      0.387
+     ],
+     "Pass@2 src": [
+      0.065,
+      0.129
+     ],
+     "Acc@10 src": [
+      0.806,
+      0.903
+     ],
+     "Acc@10 right": [
+      0.839,
+      0.903
+     ]
+    }
+   },
+   "median_calls": [
+    6.0,
+    7.0
+   ],
+   "verbs": {
+    "files notes": [
+     0.0,
+     0.005
+    ],
+    "python3": [
+     0.0,
+     0.005
+    ],
+    "tg bench": [
+     0.023,
+     0.032
+    ],
+    "tg session": [
+     0.0,
+     0.005
+    ],
+    "wcat answers": [
+     0.005,
+     0.015
+    ],
+    "wcat commands": [
+     0.0,
+     0.005
+    ],
+    "wcat context": [
+     0.005,
+     0.014
+    ],
+    "wcat documents": [
+     0.0,
+     0.025
+    ],
+    "wcat help": [
+     0.0,
+     0.005
+    ],
+    "wcat messages": [
+     0.05,
+     0.06
+    ],
+    "wcat payments": [
+     0.0,
+     0.005
+    ],
+    "wcat search": [
+     0.573,
+     0.654
+    ],
+    "wcat show": [
+     0.226,
+     0.251
+    ],
+    "wcat skill": [
+     0.014,
+     0.045
+    ],
+    "wcat transactions": [
+     0.0,
+     0.005
+    ]
+   },
+   "verb_chars": {
+    "tg bench": [
+     236.0,
+     236.0
+    ],
+    "wcat documents": [
+     7594.0,
+     7594.0
+    ],
+    "wcat messages": [
+     1711.0,
+     1807.0
+    ],
+    "wcat search": [
+     3368.0,
+     4640.0
+    ],
+    "wcat show": [
+     809.0,
+     1796.0
+    ]
+   },
+   "tool_error_share": [
+    0.161,
+    0.226
+   ],
+   "tool_error_patterns": {
+    "model service down": [
+     0.0,
+     0.0
+    ],
+    "connection refused": [
+     0.0,
+     0.0
+    ],
+    "sign-in missing": [
+     0.161,
+     0.226
+    ],
+    "search mode not supported": [
+     0.0,
+     0.0
+    ]
+   },
+   "web_sessions": [
+    0,
+    0
+   ],
+   "over_stop": [
+    0,
+    1
+   ]
+  },
+  "wcat-b": {
+   "questions": 31,
+   "scores": {
+    "claude": {
+     "Pass@5 src": [
+      17,
+      20
+     ],
+     "Pass@2 src": [
+      5,
+      6
+     ],
+     "Acc@10 src": [
+      25,
+      28
+     ],
+     "Acc@10 right": [
+      26,
+      29
+     ]
+    },
+    "gpt": {
+     "Pass@5 src": [
+      17,
+      20
+     ],
+     "Pass@2 src": [
+      5,
+      6
+     ],
+     "Acc@10 src": [
+      25,
+      28
+     ],
+     "Acc@10 right": [
+      26,
+      29
+     ]
+    }
+   },
+   "shares": {
+    "claude": {
+     "Pass@5 src": [
+      0.548,
+      0.645
+     ],
+     "Pass@2 src": [
+      0.161,
+      0.194
+     ],
+     "Acc@10 src": [
+      0.806,
+      0.903
+     ],
+     "Acc@10 right": [
+      0.839,
+      0.935
+     ]
+    },
+    "gpt": {
+     "Pass@5 src": [
+      0.548,
+      0.645
+     ],
+     "Pass@2 src": [
+      0.161,
+      0.194
+     ],
+     "Acc@10 src": [
+      0.806,
+      0.903
+     ],
+     "Acc@10 right": [
+      0.839,
+      0.935
+     ]
+    }
+   },
+   "median_calls": [
+    4.0,
+    4.0
+   ],
+   "verbs": {
+    "tg bench": [
+     0.026,
+     0.051
+    ],
+    "wcat messages": [
+     0.059,
+     0.073
+    ],
+    "wcat search": [
+     0.555,
+     0.588
+    ],
+    "wcat show": [
+     0.32,
+     0.327
+    ],
+    "wcat skill": [
+     0.0,
+     0.007
+    ]
+   },
+   "verb_chars": {
+    "tg bench": [
+     236.0,
+     236.0
+    ],
+    "wcat messages": [
+     1807.0,
+     1822.5
+    ],
+    "wcat search": [
+     2609.0,
+     2633.0
+    ],
+    "wcat show": [
+     759.5,
+     1479.0
+    ]
+   },
+   "tool_error_share": [
+    0.097,
+    0.161
+   ],
+   "tool_error_patterns": {
+    "model service down": [
+     0.0,
+     0.0
+    ],
+    "connection refused": [
+     0.0,
+     0.0
+    ],
+    "sign-in missing": [
+     0.097,
+     0.161
+    ],
+    "search mode not supported": [
+     0.0,
+     0.0
+    ]
+   },
+   "web_sessions": [
+    0,
+    0
+   ],
+   "over_stop": [
+    0,
+    0
+   ]
+  }
+ },
+ "cells": {
+  "ceiling": {
+   "k01": {
+    "type": "aggregation",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     5
+    ],
+    "input_tokens": [
+     15424,
+     60237
+    ],
+    "seconds": [
+     36.4,
+     42.1
+    ]
+   },
+   "k02": {
+    "type": "update",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     8
+    ],
+    "input_tokens": [
+     36624,
+     71318
+    ],
+    "seconds": [
+     23.1,
+     55.7
+    ]
+   },
+   "k03": {
+    "type": "update",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     6,
+     7
+    ],
+    "input_tokens": [
+     86869,
+     102367
+    ],
+    "seconds": [
+     46.4,
+     50.8
+    ]
+   },
+   "k04": {
+    "type": "update",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     5
+    ],
+    "input_tokens": [
+     66711,
+     93056
+    ],
+    "seconds": [
+     31.8,
+     39.8
+    ]
+   },
+   "k05": {
+    "type": "multisource",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     6
+    ],
+    "input_tokens": [
+     49396,
+     61768
+    ],
+    "seconds": [
+     35.2,
+     36.2
+    ]
+   },
+   "k06": {
+    "type": "multisource",
+    "acc10_src": [
+     false,
+     false,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     true
+    ],
+    "calls": [
+     9,
+     11
+    ],
+    "input_tokens": [
+     125103,
+     419958
+    ],
+    "seconds": [
+     52.1,
+     77.1
+    ]
+   },
+   "k07": {
+    "type": "nearname",
+    "acc10_src": [
+     true,
+     true,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     false
+    ],
+    "calls": [
+     7,
+     10
+    ],
+    "input_tokens": [
+     117081,
+     133985
+    ],
+    "seconds": [
+     56.2,
+     65.5
+    ]
+   },
+   "k08": {
+    "type": "nearname",
+    "acc10_src": [
+     false,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     11
+    ],
+    "input_tokens": [
+     66702,
+     97304
+    ],
+    "seconds": [
+     26.5,
+     52.0
+    ]
+   },
+   "k09": {
+    "type": "nearname",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     5,
+     10
+    ],
+    "input_tokens": [
+     23901,
+     96989
+    ],
+    "seconds": [
+     27.5,
+     32.7
+    ]
+   },
+   "k10": {
+    "type": "temporal",
+    "acc10_src": [
+     true,
+     true,
+     false
+    ],
+    "pass5_src": [
+     false,
+     true,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     false
+    ],
+    "calls": [
+     3,
+     10
+    ],
+    "input_tokens": [
+     21882,
+     134576
+    ],
+    "seconds": [
+     31.4,
+     55.1
+    ]
+   },
+   "k11": {
+    "type": "temporal",
+    "acc10_src": [
+     true,
+     false,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     6,
+     12
+    ],
+    "input_tokens": [
+     129088,
+     188776
+    ],
+    "seconds": [
+     54.8,
+     74.8
+    ]
+   },
+   "k12": {
+    "type": "temporal",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     7,
+     8
+    ],
+    "input_tokens": [
+     138413,
+     202310
+    ],
+    "seconds": [
+     66.4,
+     273.3
+    ]
+   },
+   "k13": {
+    "type": "lookalike",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     true,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     6
+    ],
+    "input_tokens": [
+     66917,
+     97864
+    ],
+    "seconds": [
+     35.2,
+     52.9
+    ]
+   },
+   "k14": {
+    "type": "lookalike",
+    "acc10_src": [
+     true,
+     true,
+     false
+    ],
+    "pass5_src": [
+     true,
+     true,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     false
+    ],
+    "calls": [
+     2,
+     11
+    ],
+    "input_tokens": [
+     23210,
+     349688
+    ],
+    "seconds": [
+     20.5,
+     69.8
+    ]
+   },
+   "k15": {
+    "type": "lookalike",
+    "acc10_src": [
+     false,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     true,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     5,
+     12
+    ],
+    "input_tokens": [
+     125781,
+     160359
+    ],
+    "seconds": [
+     52.4,
+     61.0
+    ]
+   },
+   "k16": {
+    "type": "lookalike",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     2,
+     4
+    ],
+    "input_tokens": [
+     36822,
+     50555
+    ],
+    "seconds": [
+     25.2,
+     33.7
+    ]
+   },
+   "k17": {
+    "type": "unanswerable",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     false
+    ],
+    "calls": [
+     6,
+     15
+    ],
+    "input_tokens": [
+     159156,
+     293845
+    ],
+    "seconds": [
+     49.3,
+     109.3
+    ]
+   },
+   "k18": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     10,
+     10
+    ],
+    "input_tokens": [
+     113071,
+     346682
+    ],
+    "seconds": [
+     62.9,
+     78.5
+    ]
+   },
+   "k19": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     7,
+     10
+    ],
+    "input_tokens": [
+     98706,
+     264539
+    ],
+    "seconds": [
+     49.4,
+     61.1
+    ]
+   },
+   "k20": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     false,
+     false
+    ],
+    "calls": [
+     8,
+     10
+    ],
+    "input_tokens": [
+     220247,
+     227506
+    ],
+    "seconds": [
+     61.6,
+     82.7
+    ]
+   },
+   "k21": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     10,
+     12
+    ],
+    "input_tokens": [
+     117534,
+     449433
+    ],
+    "seconds": [
+     55.8,
+     88.6
+    ]
+   },
+   "k22": {
+    "type": "cancel",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     10,
+     10
+    ],
+    "input_tokens": [
+     69227,
+     107218
+    ],
+    "seconds": [
+     26.2,
+     41.8
+    ]
+   },
+   "k23": {
+    "type": "cancel",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     true,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     10
+    ],
+    "input_tokens": [
+     94311,
+     205408
+    ],
+    "seconds": [
+     38.8,
+     53.4
+    ]
+   },
+   "k24": {
+    "type": "cancel",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     false,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     5,
+     6
+    ],
+    "input_tokens": [
+     42012,
+     101965
+    ],
+    "seconds": [
+     35.4,
+     38.5
+    ]
+   },
+   "k25": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     2
+    ],
+    "input_tokens": [
+     11287,
+     17020
+    ],
+    "seconds": [
+     18.1,
+     22.8
+    ]
+   },
+   "k26": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     4
+    ],
+    "input_tokens": [
+     38170,
+     51868
+    ],
+    "seconds": [
+     26.7,
+     29.4
+    ]
+   },
+   "k27": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     false,
+     true
+    ],
+    "pass5_src": [
+     true,
+     false,
+     true
+    ],
+    "right": [
+     true,
+     false,
+     true
+    ],
+    "calls": [
+     3,
+     10
+    ],
+    "input_tokens": [
+     95583,
+     107054
+    ],
+    "seconds": [
+     28.9,
+     46.5
+    ]
+   },
+   "k28": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     4
+    ],
+    "input_tokens": [
+     31776,
+     41581
+    ],
+    "seconds": [
+     27.8,
+     38.4
+    ]
+   },
+   "k29": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     5
+    ],
+    "input_tokens": [
+     60426,
+     98470
+    ],
+    "seconds": [
+     26.8,
+     36.0
+    ]
+   },
+   "k30": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     2,
+     5
+    ],
+    "input_tokens": [
+     24627,
+     86320
+    ],
+    "seconds": [
+     23.6,
+     36.6
+    ]
+   },
+   "k31": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     2,
+     3
+    ],
+    "input_tokens": [
+     29200,
+     71819
+    ],
+    "seconds": [
+     23.7,
+     43.7
+    ]
+   }
+  },
+  "gate-key": {
+   "k01": {
+    "type": "aggregation",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ],
+    "input_tokens": [
+     13706,
+     13756
+    ],
+    "seconds": [
+     23.6,
+     26.7
+    ]
+   },
+   "k02": {
+    "type": "update",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ],
+    "input_tokens": [
+     8987,
+     8990
+    ],
+    "seconds": [
+     20.7,
+     30.9
+    ]
+   },
+   "k03": {
+    "type": "update",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     2
+    ],
+    "input_tokens": [
+     9044,
+     13794
+    ],
+    "seconds": [
+     19.2,
+     29.3
+    ]
+   },
+   "k04": {
+    "type": "update",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ],
+    "input_tokens": [
+     9275,
+     9288
+    ],
+    "seconds": [
+     16.5,
+     24.9
+    ]
+   },
+   "k05": {
+    "type": "multisource",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ],
+    "input_tokens": [
+     9501,
+     9613
+    ],
+    "seconds": [
+     18.4,
+     26.1
+    ]
+   },
+   "k06": {
+    "type": "multisource",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ],
+    "input_tokens": [
+     9716,
+     9943
+    ],
+    "seconds": [
+     19.3,
+     25.2
+    ]
+   },
+   "k07": {
+    "type": "nearname",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ],
+    "input_tokens": [
+     8887,
+     8893
+    ],
+    "seconds": [
+     20.2,
+     21.8
+    ]
+   },
+   "k08": {
+    "type": "nearname",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ],
+    "input_tokens": [
+     8954,
+     8976
+    ],
+    "seconds": [
+     16.4,
+     26.8
+    ]
+   },
+   "k09": {
+    "type": "nearname",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ],
+    "input_tokens": [
+     8963,
+     8994
+    ],
+    "seconds": [
+     18.8,
+     21.7
+    ]
+   },
+   "k10": {
+    "type": "temporal",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ],
+    "input_tokens": [
+     10461,
+     16892
+    ],
+    "seconds": [
+     20.6,
+     29.0
+    ]
+   },
+   "k11": {
+    "type": "temporal",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ],
+    "input_tokens": [
+     14322,
+     14368
+    ],
+    "seconds": [
+     21.6,
+     31.4
+    ]
+   },
+   "k12": {
+    "type": "temporal",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ],
+    "input_tokens": [
+     9640,
+     9863
+    ],
+    "seconds": [
+     21.5,
+     24.2
+    ]
+   },
+   "k13": {
+    "type": "lookalike",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     4
+    ],
+    "input_tokens": [
+     8902,
+     23231
+    ],
+    "seconds": [
+     17.3,
+     30.3
+    ]
+   },
+   "k14": {
+    "type": "lookalike",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ],
+    "input_tokens": [
+     9631,
+     9705
+    ],
+    "seconds": [
+     16.1,
+     28.1
+    ]
+   },
+   "k15": {
+    "type": "lookalike",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     2
+    ],
+    "input_tokens": [
+     9232,
+     14478
+    ],
+    "seconds": [
+     20.0,
+     22.4
+    ]
+   },
+   "k16": {
+    "type": "lookalike",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ],
+    "input_tokens": [
+     10775,
+     10806
+    ],
+    "seconds": [
+     15.5,
+     29.6
+    ]
+   },
+   "k17": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     4
+    ],
+    "input_tokens": [
+     8810,
+     13456
+    ],
+    "seconds": [
+     19.0,
+     22.5
+    ]
+   },
+   "k18": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     3
+    ],
+    "input_tokens": [
+     8833,
+     13477
+    ],
+    "seconds": [
+     16.1,
+     24.4
+    ]
+   },
+   "k19": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     4
+    ],
+    "input_tokens": [
+     8818,
+     13423
+    ],
+    "seconds": [
+     16.6,
+     28.3
+    ]
+   },
+   "k20": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     3
+    ],
+    "input_tokens": [
+     8805,
+     13485
+    ],
+    "seconds": [
+     17.6,
+     36.4
+    ]
+   },
+   "k21": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     4
+    ],
+    "input_tokens": [
+     8835,
+     13441
+    ],
+    "seconds": [
+     20.5,
+     21.4
+    ]
+   },
+   "k22": {
+    "type": "cancel",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ],
+    "input_tokens": [
+     10932,
+     15035
+    ],
+    "seconds": [
+     19.7,
+     22.3
+    ]
+   },
+   "k23": {
+    "type": "cancel",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ],
+    "input_tokens": [
+     9483,
+     9637
+    ],
+    "seconds": [
+     16.9,
+     20.8
+    ]
+   },
+   "k24": {
+    "type": "cancel",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     2
+    ],
+    "input_tokens": [
+     11397,
+     11407
+    ],
+    "seconds": [
+     17.9,
+     29.4
+    ]
+   },
+   "k25": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ],
+    "input_tokens": [
+     8863,
+     8879
+    ],
+    "seconds": [
+     16.5,
+     20.6
+    ]
+   },
+   "k26": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ],
+    "input_tokens": [
+     8882,
+     8932
+    ],
+    "seconds": [
+     15.9,
+     20.1
+    ]
+   },
+   "k27": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ],
+    "input_tokens": [
+     9303,
+     9331
+    ],
+    "seconds": [
+     20.1,
+     20.8
+    ]
+   },
+   "k28": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ],
+    "input_tokens": [
+     9014,
+     9038
+    ],
+    "seconds": [
+     16.7,
+     26.5
+    ]
+   },
+   "k29": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ],
+    "input_tokens": [
+     8982,
+     9018
+    ],
+    "seconds": [
+     17.2,
+     21.4
+    ]
+   },
+   "k30": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     2
+    ],
+    "input_tokens": [
+     9006,
+     9027
+    ],
+    "seconds": [
+     18.9,
+     21.8
+    ]
+   },
+   "k31": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ],
+    "input_tokens": [
+     8983,
+     9016
+    ],
+    "seconds": [
+     19.5,
+     43.6
+    ]
+   }
+  },
+  "gate-none": {
+   "k01": {
+    "type": "aggregation",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ],
+    "input_tokens": [
+     4337,
+     4337
+    ],
+    "seconds": [
+     18.7,
+     20.7
+    ]
+   },
+   "k02": {
+    "type": "update",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ],
+    "input_tokens": [
+     15279,
+     45186
+    ],
+    "seconds": [
+     23.6,
+     39.0
+    ]
+   },
+   "k03": {
+    "type": "update",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ],
+    "input_tokens": [
+     4346,
+     26852
+    ],
+    "seconds": [
+     15.1,
+     32.3
+    ]
+   },
+   "k04": {
+    "type": "update",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ],
+    "input_tokens": [
+     8806,
+     13670
+    ],
+    "seconds": [
+     25.2,
+     35.1
+    ]
+   },
+   "k05": {
+    "type": "multisource",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ],
+    "input_tokens": [
+     4342,
+     8832
+    ],
+    "seconds": [
+     13.7,
+     22.5
+    ]
+   },
+   "k06": {
+    "type": "multisource",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ],
+    "input_tokens": [
+     22212,
+     50632
+    ],
+    "seconds": [
+     23.7,
+     35.4
+    ]
+   },
+   "k07": {
+    "type": "nearname",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ],
+    "input_tokens": [
+     4332,
+     15256
+    ],
+    "seconds": [
+     19.5,
+     20.6
+    ]
+   },
+   "k08": {
+    "type": "nearname",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ],
+    "input_tokens": [
+     4345,
+     44062
+    ],
+    "seconds": [
+     15.8,
+     40.1
+    ]
+   },
+   "k09": {
+    "type": "nearname",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ],
+    "input_tokens": [
+     4340,
+     11066
+    ],
+    "seconds": [
+     17.9,
+     23.9
+    ]
+   },
+   "k10": {
+    "type": "temporal",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ],
+    "input_tokens": [
+     4361,
+     4361
+    ],
+    "seconds": [
+     16.0,
+     24.0
+    ]
+   },
+   "k11": {
+    "type": "temporal",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ],
+    "input_tokens": [
+     22709,
+     68384
+    ],
+    "seconds": [
+     22.9,
+     41.1
+    ]
+   },
+   "k12": {
+    "type": "temporal",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ],
+    "input_tokens": [
+     4360,
+     17965
+    ],
+    "seconds": [
+     17.5,
+     20.7
+    ]
+   },
+   "k13": {
+    "type": "lookalike",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ],
+    "input_tokens": [
+     13586,
+     14211
+    ],
+    "seconds": [
+     19.9,
+     30.5
+    ]
+   },
+   "k14": {
+    "type": "lookalike",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ],
+    "input_tokens": [
+     18507,
+     64617
+    ],
+    "seconds": [
+     28.2,
+     55.7
+    ]
+   },
+   "k15": {
+    "type": "lookalike",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ],
+    "input_tokens": [
+     4346,
+     29137
+    ],
+    "seconds": [
+     13.6,
+     27.0
+    ]
+   },
+   "k16": {
+    "type": "lookalike",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ],
+    "input_tokens": [
+     4336,
+     8949
+    ],
+    "seconds": [
+     13.0,
+     27.6
+    ]
+   },
+   "k17": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     0,
+     0
+    ],
+    "input_tokens": [
+     4341,
+     35617
+    ],
+    "seconds": [
+     18.5,
+     27.3
+    ]
+   },
+   "k18": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     0,
+     0
+    ],
+    "input_tokens": [
+     14538,
+     26491
+    ],
+    "seconds": [
+     22.9,
+     40.0
+    ]
+   },
+   "k19": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     0,
+     0
+    ],
+    "input_tokens": [
+     9022,
+     38505
+    ],
+    "seconds": [
+     23.9,
+     43.8
+    ]
+   },
+   "k20": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     0,
+     0
+    ],
+    "input_tokens": [
+     8854,
+     13454
+    ],
+    "seconds": [
+     17.3,
+     34.3
+    ]
+   },
+   "k21": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     0,
+     0
+    ],
+    "input_tokens": [
+     13530,
+     13563
+    ],
+    "seconds": [
+     20.1,
+     22.7
+    ]
+   },
+   "k22": {
+    "type": "cancel",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ],
+    "input_tokens": [
+     4329,
+     13557
+    ],
+    "seconds": [
+     17.4,
+     22.5
+    ]
+   },
+   "k23": {
+    "type": "cancel",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ],
+    "input_tokens": [
+     8852,
+     52249
+    ],
+    "seconds": [
+     23.6,
+     32.9
+    ]
+   },
+   "k24": {
+    "type": "cancel",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ],
+    "input_tokens": [
+     13149,
+     37296
+    ],
+    "seconds": [
+     27.7,
+     31.4
+    ]
+   },
+   "k25": {
+    "type": "single",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ],
+    "input_tokens": [
+     8854,
+     18947
+    ],
+    "seconds": [
+     21.8,
+     34.5
+    ]
+   },
+   "k26": {
+    "type": "single",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ],
+    "input_tokens": [
+     4336,
+     15279
+    ],
+    "seconds": [
+     16.1,
+     18.7
+    ]
+   },
+   "k27": {
+    "type": "single",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ],
+    "input_tokens": [
+     4333,
+     4333
+    ],
+    "seconds": [
+     14.2,
+     17.3
+    ]
+   },
+   "k28": {
+    "type": "single",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ],
+    "input_tokens": [
+     13895,
+     47461
+    ],
+    "seconds": [
+     22.0,
+     29.9
+    ]
+   },
+   "k29": {
+    "type": "single",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ],
+    "input_tokens": [
+     8898,
+     18597
+    ],
+    "seconds": [
+     22.9,
+     30.4
+    ]
+   },
+   "k30": {
+    "type": "single",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ],
+    "input_tokens": [
+     13493,
+     18530
+    ],
+    "seconds": [
+     24.4,
+     29.0
+    ]
+   },
+   "k31": {
+    "type": "single",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     0,
+     0
+    ],
+    "input_tokens": [
+     8881,
+     13572
+    ],
+    "seconds": [
+     21.5,
+     47.5
+    ]
+   }
+  },
+  "mem0-b": {
+   "k01": {
+    "type": "aggregation",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     false,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     10
+    ],
+    "input_tokens": [
+     66420,
+     253790
+    ],
+    "seconds": [
+     37.7,
+     80.7
+    ]
+   },
+   "k02": {
+    "type": "update",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     3
+    ],
+    "input_tokens": [
+     22844,
+     36421
+    ],
+    "seconds": [
+     23.2,
+     35.3
+    ]
+   },
+   "k03": {
+    "type": "update",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     true,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     10
+    ],
+    "input_tokens": [
+     40349,
+     102446
+    ],
+    "seconds": [
+     34.3,
+     65.5
+    ]
+   },
+   "k04": {
+    "type": "update",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     4
+    ],
+    "input_tokens": [
+     21876,
+     36098
+    ],
+    "seconds": [
+     22.2,
+     36.5
+    ]
+   },
+   "k05": {
+    "type": "multisource",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     6,
+     7
+    ],
+    "input_tokens": [
+     48056,
+     56833
+    ],
+    "seconds": [
+     36.1,
+     51.9
+    ]
+   },
+   "k06": {
+    "type": "multisource",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     3
+    ],
+    "input_tokens": [
+     21229,
+     26914
+    ],
+    "seconds": [
+     27.4,
+     28.9
+    ]
+   },
+   "k07": {
+    "type": "nearname",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     4
+    ],
+    "input_tokens": [
+     34281,
+     40510
+    ],
+    "seconds": [
+     31.4,
+     34.8
+    ]
+   },
+   "k08": {
+    "type": "nearname",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     4
+    ],
+    "input_tokens": [
+     21197,
+     27019
+    ],
+    "seconds": [
+     25.2,
+     31.1
+    ]
+   },
+   "k09": {
+    "type": "nearname",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     2
+    ],
+    "input_tokens": [
+     22661,
+     37415
+    ],
+    "seconds": [
+     23.7,
+     27.1
+    ]
+   },
+   "k10": {
+    "type": "temporal",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     4
+    ],
+    "input_tokens": [
+     74970,
+     82652
+    ],
+    "seconds": [
+     37.3,
+     39.7
+    ]
+   },
+   "k11": {
+    "type": "temporal",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     2,
+     4
+    ],
+    "input_tokens": [
+     34910,
+     66336
+    ],
+    "seconds": [
+     26.4,
+     40.5
+    ]
+   },
+   "k12": {
+    "type": "temporal",
+    "acc10_src": [
+     false,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     true,
+     false
+    ],
+    "right": [
+     false,
+     true,
+     true
+    ],
+    "calls": [
+     5,
+     10
+    ],
+    "input_tokens": [
+     105487,
+     135821
+    ],
+    "seconds": [
+     39.8,
+     426.6
+    ]
+   },
+   "k13": {
+    "type": "lookalike",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     2,
+     4
+    ],
+    "input_tokens": [
+     31014,
+     53573
+    ],
+    "seconds": [
+     25.8,
+     33.3
+    ]
+   },
+   "k14": {
+    "type": "lookalike",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     4
+    ],
+    "input_tokens": [
+     36903,
+     39556
+    ],
+    "seconds": [
+     30.4,
+     38.9
+    ]
+   },
+   "k15": {
+    "type": "lookalike",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     4
+    ],
+    "input_tokens": [
+     29669,
+     37761
+    ],
+    "seconds": [
+     28.3,
+     30.9
+    ]
+   },
+   "k16": {
+    "type": "lookalike",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     2,
+     4
+    ],
+    "input_tokens": [
+     26059,
+     56250
+    ],
+    "seconds": [
+     24.6,
+     31.7
+    ]
+   },
+   "k17": {
+    "type": "unanswerable",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     5,
+     10
+    ],
+    "input_tokens": [
+     101329,
+     187222
+    ],
+    "seconds": [
+     40.3,
+     51.9
+    ]
+   },
+   "k18": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     10,
+     10
+    ],
+    "input_tokens": [
+     277109,
+     419761
+    ],
+    "seconds": [
+     53.2,
+     93.4
+    ]
+   },
+   "k19": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     7,
+     10
+    ],
+    "input_tokens": [
+     75107,
+     171020
+    ],
+    "seconds": [
+     44.6,
+     84.4
+    ]
+   },
+   "k20": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     8
+    ],
+    "input_tokens": [
+     41263,
+     70486
+    ],
+    "seconds": [
+     28.9,
+     49.2
+    ]
+   },
+   "k21": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     10,
+     10
+    ],
+    "input_tokens": [
+     91523,
+     334215
+    ],
+    "seconds": [
+     49.8,
+     64.5
+    ]
+   },
+   "k22": {
+    "type": "cancel",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ],
+    "input_tokens": [
+     31156,
+     31175
+    ],
+    "seconds": [
+     20.0,
+     22.2
+    ]
+   },
+   "k23": {
+    "type": "cancel",
+    "acc10_src": [
+     true,
+     true,
+     false
+    ],
+    "pass5_src": [
+     true,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     false
+    ],
+    "calls": [
+     3,
+     6
+    ],
+    "input_tokens": [
+     62046,
+     163052
+    ],
+    "seconds": [
+     31.7,
+     42.4
+    ]
+   },
+   "k24": {
+    "type": "cancel",
+    "acc10_src": [
+     true,
+     false,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     false,
+     true
+    ],
+    "calls": [
+     7,
+     9
+    ],
+    "input_tokens": [
+     88978,
+     165852
+    ],
+    "seconds": [
+     45.1,
+     58.0
+    ]
+   },
+   "k25": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     3
+    ],
+    "input_tokens": [
+     20703,
+     26104
+    ],
+    "seconds": [
+     18.3,
+     28.0
+    ]
+   },
+   "k26": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ],
+    "input_tokens": [
+     20881,
+     22382
+    ],
+    "seconds": [
+     17.0,
+     22.4
+    ]
+   },
+   "k27": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     3
+    ],
+    "input_tokens": [
+     23785,
+     32205
+    ],
+    "seconds": [
+     21.4,
+     27.4
+    ]
+   },
+   "k28": {
+    "type": "single",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     3,
+     3
+    ],
+    "input_tokens": [
+     27582,
+     33219
+    ],
+    "seconds": [
+     26.6,
+     34.8
+    ]
+   },
+   "k29": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     3
+    ],
+    "input_tokens": [
+     25810,
+     36514
+    ],
+    "seconds": [
+     21.5,
+     24.6
+    ]
+   },
+   "k30": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ],
+    "input_tokens": [
+     20585,
+     20638
+    ],
+    "seconds": [
+     22.8,
+     27.8
+    ]
+   },
+   "k31": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     3
+    ],
+    "input_tokens": [
+     20502,
+     28344
+    ],
+    "seconds": [
+     19.7,
+     58.1
+    ]
+   }
+  },
+  "openviking-b": {
+   "k01": {
+    "type": "aggregation",
+    "acc10_src": [
+     true,
+     true,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     7,
+     8
+    ],
+    "input_tokens": [
+     108605,
+     121282
+    ],
+    "seconds": [
+     41.1,
+     58.1
+    ]
+   },
+   "k02": {
+    "type": "update",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     5
+    ],
+    "input_tokens": [
+     48637,
+     95948
+    ],
+    "seconds": [
+     30.7,
+     43.1
+    ]
+   },
+   "k03": {
+    "type": "update",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     4,
+     5
+    ],
+    "input_tokens": [
+     66316,
+     85099
+    ],
+    "seconds": [
+     38.5,
+     48.2
+    ]
+   },
+   "k04": {
+    "type": "update",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     10
+    ],
+    "input_tokens": [
+     39666,
+     194092
+    ],
+    "seconds": [
+     39.2,
+     65.4
+    ]
+   },
+   "k05": {
+    "type": "multisource",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     5,
+     9
+    ],
+    "input_tokens": [
+     77676,
+     139332
+    ],
+    "seconds": [
+     41.2,
+     50.6
+    ]
+   },
+   "k06": {
+    "type": "multisource",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     4
+    ],
+    "input_tokens": [
+     35064,
+     75266
+    ],
+    "seconds": [
+     34.9,
+     72.7
+    ]
+   },
+   "k07": {
+    "type": "nearname",
+    "acc10_src": [
+     false,
+     false,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     true
+    ],
+    "calls": [
+     6,
+     10
+    ],
+    "input_tokens": [
+     117291,
+     169931
+    ],
+    "seconds": [
+     41.6,
+     72.3
+    ]
+   },
+   "k08": {
+    "type": "nearname",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     false,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     5,
+     6
+    ],
+    "input_tokens": [
+     52288,
+     73679
+    ],
+    "seconds": [
+     27.7,
+     64.6
+    ]
+   },
+   "k09": {
+    "type": "nearname",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     8
+    ],
+    "input_tokens": [
+     45494,
+     94933
+    ],
+    "seconds": [
+     38.6,
+     64.8
+    ]
+   },
+   "k10": {
+    "type": "temporal",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     false,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     6
+    ],
+    "input_tokens": [
+     63309,
+     106295
+    ],
+    "seconds": [
+     31.3,
+     74.6
+    ]
+   },
+   "k11": {
+    "type": "temporal",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     7
+    ],
+    "input_tokens": [
+     69774,
+     114156
+    ],
+    "seconds": [
+     32.7,
+     45.2
+    ]
+   },
+   "k12": {
+    "type": "temporal",
+    "acc10_src": [
+     true,
+     true,
+     false
+    ],
+    "pass5_src": [
+     false,
+     true,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     false
+    ],
+    "calls": [
+     4,
+     8
+    ],
+    "input_tokens": [
+     103234,
+     256165
+    ],
+    "seconds": [
+     45.6,
+     63.6
+    ]
+   },
+   "k13": {
+    "type": "lookalike",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     6
+    ],
+    "input_tokens": [
+     45114,
+     109570
+    ],
+    "seconds": [
+     27.1,
+     48.3
+    ]
+   },
+   "k14": {
+    "type": "lookalike",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     5
+    ],
+    "input_tokens": [
+     47026,
+     78830
+    ],
+    "seconds": [
+     31.6,
+     42.0
+    ]
+   },
+   "k15": {
+    "type": "lookalike",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     9
+    ],
+    "input_tokens": [
+     73002,
+     135222
+    ],
+    "seconds": [
+     36.5,
+     46.7
+    ]
+   },
+   "k16": {
+    "type": "lookalike",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     8,
+     9
+    ],
+    "input_tokens": [
+     147625,
+     181682
+    ],
+    "seconds": [
+     50.0,
+     53.8
+    ]
+   },
+   "k17": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     11,
+     11
+    ],
+    "input_tokens": [
+     160290,
+     209831
+    ],
+    "seconds": [
+     48.0,
+     54.3
+    ]
+   },
+   "k18": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     10,
+     11
+    ],
+    "input_tokens": [
+     131444,
+     215801
+    ],
+    "seconds": [
+     55.0,
+     61.4
+    ]
+   },
+   "k19": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     10,
+     10
+    ],
+    "input_tokens": [
+     106919,
+     241085
+    ],
+    "seconds": [
+     52.7,
+     57.1
+    ]
+   },
+   "k20": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     false
+    ],
+    "calls": [
+     7,
+     10
+    ],
+    "input_tokens": [
+     143265,
+     176971
+    ],
+    "seconds": [
+     40.4,
+     51.5
+    ]
+   },
+   "k21": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     false,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     false,
+     true
+    ],
+    "calls": [
+     10,
+     10
+    ],
+    "input_tokens": [
+     125525,
+     178016
+    ],
+    "seconds": [
+     50.5,
+     54.0
+    ]
+   },
+   "k22": {
+    "type": "cancel",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     6,
+     7
+    ],
+    "input_tokens": [
+     65837,
+     109589
+    ],
+    "seconds": [
+     41.0,
+     47.3
+    ]
+   },
+   "k23": {
+    "type": "cancel",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     8,
+     8
+    ],
+    "input_tokens": [
+     97390,
+     154208
+    ],
+    "seconds": [
+     41.9,
+     47.1
+    ]
+   },
+   "k24": {
+    "type": "cancel",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     10
+    ],
+    "input_tokens": [
+     46444,
+     115934
+    ],
+    "seconds": [
+     35.2,
+     44.7
+    ]
+   },
+   "k25": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     4
+    ],
+    "input_tokens": [
+     45335,
+     64323
+    ],
+    "seconds": [
+     32.2,
+     33.1
+    ]
+   },
+   "k26": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     5
+    ],
+    "input_tokens": [
+     47748,
+     114552
+    ],
+    "seconds": [
+     32.4,
+     52.1
+    ]
+   },
+   "k27": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     5,
+     11
+    ],
+    "input_tokens": [
+     83636,
+     103046
+    ],
+    "seconds": [
+     37.7,
+     50.8
+    ]
+   },
+   "k28": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     false,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     5,
+     6
+    ],
+    "input_tokens": [
+     42872,
+     153447
+    ],
+    "seconds": [
+     33.8,
+     57.1
+    ]
+   },
+   "k29": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     2,
+     4
+    ],
+    "input_tokens": [
+     34481,
+     47442
+    ],
+    "seconds": [
+     26.6,
+     36.2
+    ]
+   },
+   "k30": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     2,
+     7
+    ],
+    "input_tokens": [
+     35432,
+     87661
+    ],
+    "seconds": [
+     27.6,
+     42.4
+    ]
+   },
+   "k31": {
+    "type": "single",
+    "acc10_src": [
+     false,
+     true,
+     false
+    ],
+    "pass5_src": [
+     false,
+     true,
+     false
+    ],
+    "right": [
+     false,
+     true,
+     false
+    ],
+    "calls": [
+     2,
+     4
+    ],
+    "input_tokens": [
+     36226,
+     50966
+    ],
+    "seconds": [
+     23.9,
+     35.6
+    ]
+   }
+  },
+  "wcat-a": {
+   "k01": {
+    "type": "aggregation",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     false,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     8
+    ],
+    "input_tokens": [
+     32424,
+     67798
+    ],
+    "seconds": [
+     37.0,
+     54.4
+    ]
+   },
+   "k02": {
+    "type": "update",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     true,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     8
+    ],
+    "input_tokens": [
+     33919,
+     103754
+    ],
+    "seconds": [
+     37.0,
+     95.2
+    ]
+   },
+   "k03": {
+    "type": "update",
+    "acc10_src": [
+     true,
+     false,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     10,
+     11
+    ],
+    "input_tokens": [
+     70716,
+     104268
+    ],
+    "seconds": [
+     63.0,
+     88.6
+    ]
+   },
+   "k04": {
+    "type": "update",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     false,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     7
+    ],
+    "input_tokens": [
+     37852,
+     76660
+    ],
+    "seconds": [
+     36.7,
+     59.0
+    ]
+   },
+   "k05": {
+    "type": "multisource",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     7,
+     10
+    ],
+    "input_tokens": [
+     34009,
+     89636
+    ],
+    "seconds": [
+     64.2,
+     73.2
+    ]
+   },
+   "k06": {
+    "type": "multisource",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     9,
+     11
+    ],
+    "input_tokens": [
+     59279,
+     108356
+    ],
+    "seconds": [
+     63.7,
+     80.3
+    ]
+   },
+   "k07": {
+    "type": "nearname",
+    "acc10_src": [
+     false,
+     false,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     true
+    ],
+    "calls": [
+     10,
+     10
+    ],
+    "input_tokens": [
+     105140,
+     126517
+    ],
+    "seconds": [
+     75.0,
+     115.5
+    ]
+   },
+   "k08": {
+    "type": "nearname",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     2,
+     2
+    ],
+    "input_tokens": [
+     23838,
+     38433
+    ],
+    "seconds": [
+     38.0,
+     51.9
+    ]
+   },
+   "k09": {
+    "type": "nearname",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     4
+    ],
+    "input_tokens": [
+     34507,
+     40536
+    ],
+    "seconds": [
+     34.9,
+     46.0
+    ]
+   },
+   "k10": {
+    "type": "temporal",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     4,
+     9
+    ],
+    "input_tokens": [
+     33202,
+     86217
+    ],
+    "seconds": [
+     52.3,
+     69.0
+    ]
+   },
+   "k11": {
+    "type": "temporal",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     6,
+     7
+    ],
+    "input_tokens": [
+     38601,
+     90454
+    ],
+    "seconds": [
+     50.0,
+     71.9
+    ]
+   },
+   "k12": {
+    "type": "temporal",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     9,
+     10
+    ],
+    "input_tokens": [
+     51840,
+     77592
+    ],
+    "seconds": [
+     65.1,
+     281.8
+    ]
+   },
+   "k13": {
+    "type": "lookalike",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     6,
+     10
+    ],
+    "input_tokens": [
+     39048,
+     71904
+    ],
+    "seconds": [
+     39.6,
+     78.8
+    ]
+   },
+   "k14": {
+    "type": "lookalike",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     6,
+     8
+    ],
+    "input_tokens": [
+     43967,
+     47769
+    ],
+    "seconds": [
+     48.6,
+     71.9
+    ]
+   },
+   "k15": {
+    "type": "lookalike",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     false,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     7
+    ],
+    "input_tokens": [
+     38969,
+     59672
+    ],
+    "seconds": [
+     40.7,
+     54.6
+    ]
+   },
+   "k16": {
+    "type": "lookalike",
+    "acc10_src": [
+     false,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     true
+    ],
+    "right": [
+     false,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     10
+    ],
+    "input_tokens": [
+     61898,
+     70992
+    ],
+    "seconds": [
+     45.4,
+     82.5
+    ]
+   },
+   "k17": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     7,
+     10
+    ],
+    "input_tokens": [
+     55112,
+     108837
+    ],
+    "seconds": [
+     66.0,
+     80.9
+    ]
+   },
+   "k18": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     10,
+     10
+    ],
+    "input_tokens": [
+     93537,
+     123066
+    ],
+    "seconds": [
+     53.4,
+     78.3
+    ]
+   },
+   "k19": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     9,
+     11
+    ],
+    "input_tokens": [
+     73863,
+     84301
+    ],
+    "seconds": [
+     64.1,
+     98.4
+    ]
+   },
+   "k20": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     9,
+     10
+    ],
+    "input_tokens": [
+     77888,
+     122535
+    ],
+    "seconds": [
+     70.2,
+     77.3
+    ]
+   },
+   "k21": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     9,
+     10
+    ],
+    "input_tokens": [
+     66222,
+     173643
+    ],
+    "seconds": [
+     56.4,
+     82.0
+    ]
+   },
+   "k22": {
+    "type": "cancel",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     true,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     2,
+     7
+    ],
+    "input_tokens": [
+     46566,
+     76375
+    ],
+    "seconds": [
+     33.1,
+     56.7
+    ]
+   },
+   "k23": {
+    "type": "cancel",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     10
+    ],
+    "input_tokens": [
+     31040,
+     85577
+    ],
+    "seconds": [
+     39.0,
+     59.2
+    ]
+   },
+   "k24": {
+    "type": "cancel",
+    "acc10_src": [
+     true,
+     false,
+     true
+    ],
+    "pass5_src": [
+     true,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     false,
+     true
+    ],
+    "calls": [
+     3,
+     10
+    ],
+    "input_tokens": [
+     42056,
+     80161
+    ],
+    "seconds": [
+     49.4,
+     56.5
+    ]
+   },
+   "k25": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     4
+    ],
+    "input_tokens": [
+     15904,
+     26403
+    ],
+    "seconds": [
+     30.0,
+     35.0
+    ]
+   },
+   "k26": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     6
+    ],
+    "input_tokens": [
+     19190,
+     59843
+    ],
+    "seconds": [
+     30.5,
+     45.8
+    ]
+   },
+   "k27": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     8
+    ],
+    "input_tokens": [
+     19447,
+     84899
+    ],
+    "seconds": [
+     29.3,
+     64.1
+    ]
+   },
+   "k28": {
+    "type": "single",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     4,
+     8
+    ],
+    "input_tokens": [
+     34406,
+     95227
+    ],
+    "seconds": [
+     39.3,
+     82.3
+    ]
+   },
+   "k29": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     false,
+     true
+    ],
+    "pass5_src": [
+     true,
+     false,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     3
+    ],
+    "input_tokens": [
+     22505,
+     39702
+    ],
+    "seconds": [
+     27.2,
+     36.9
+    ]
+   },
+   "k30": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     10
+    ],
+    "input_tokens": [
+     42213,
+     76709
+    ],
+    "seconds": [
+     45.2,
+     66.1
+    ]
+   },
+   "k31": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     2,
+     2
+    ],
+    "input_tokens": [
+     17568,
+     24813
+    ],
+    "seconds": [
+     29.4,
+     50.2
+    ]
+   }
+  },
+  "wcat-b": {
+   "k01": {
+    "type": "aggregation",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     4
+    ],
+    "input_tokens": [
+     23832,
+     34010
+    ],
+    "seconds": [
+     34.3,
+     43.7
+    ]
+   },
+   "k02": {
+    "type": "update",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     2,
+     3
+    ],
+    "input_tokens": [
+     23284,
+     23928
+    ],
+    "seconds": [
+     29.4,
+     45.9
+    ]
+   },
+   "k03": {
+    "type": "update",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     7,
+     10
+    ],
+    "input_tokens": [
+     47190,
+     58901
+    ],
+    "seconds": [
+     43.7,
+     68.3
+    ]
+   },
+   "k04": {
+    "type": "update",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     3
+    ],
+    "input_tokens": [
+     31328,
+     31446
+    ],
+    "seconds": [
+     29.8,
+     38.8
+    ]
+   },
+   "k05": {
+    "type": "multisource",
+    "acc10_src": [
+     true,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     false,
+     false
+    ],
+    "calls": [
+     10,
+     10
+    ],
+    "input_tokens": [
+     51837,
+     69918
+    ],
+    "seconds": [
+     57.7,
+     87.3
+    ]
+   },
+   "k06": {
+    "type": "multisource",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     7,
+     10
+    ],
+    "input_tokens": [
+     52585,
+     57354
+    ],
+    "seconds": [
+     54.0,
+     61.1
+    ]
+   },
+   "k07": {
+    "type": "nearname",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     false,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     8
+    ],
+    "input_tokens": [
+     32606,
+     95626
+    ],
+    "seconds": [
+     39.0,
+     70.9
+    ]
+   },
+   "k08": {
+    "type": "nearname",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ],
+    "input_tokens": [
+     16696,
+     16699
+    ],
+    "seconds": [
+     23.2,
+     34.4
+    ]
+   },
+   "k09": {
+    "type": "nearname",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     2,
+     2
+    ],
+    "input_tokens": [
+     23181,
+     23264
+    ],
+    "seconds": [
+     24.1,
+     30.0
+    ]
+   },
+   "k10": {
+    "type": "temporal",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     4,
+     4
+    ],
+    "input_tokens": [
+     36094,
+     36445
+    ],
+    "seconds": [
+     35.5,
+     55.2
+    ]
+   },
+   "k11": {
+    "type": "temporal",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     5
+    ],
+    "input_tokens": [
+     31867,
+     40330
+    ],
+    "seconds": [
+     36.3,
+     48.2
+    ]
+   },
+   "k12": {
+    "type": "temporal",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     7,
+     9
+    ],
+    "input_tokens": [
+     48373,
+     64481
+    ],
+    "seconds": [
+     54.5,
+     284.7
+    ]
+   },
+   "k13": {
+    "type": "lookalike",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     8
+    ],
+    "input_tokens": [
+     24720,
+     38483
+    ],
+    "seconds": [
+     34.5,
+     68.6
+    ]
+   },
+   "k14": {
+    "type": "lookalike",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     5
+    ],
+    "input_tokens": [
+     25125,
+     33069
+    ],
+    "seconds": [
+     30.7,
+     57.7
+    ]
+   },
+   "k15": {
+    "type": "lookalike",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     false,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     2,
+     6
+    ],
+    "input_tokens": [
+     24193,
+     47152
+    ],
+    "seconds": [
+     27.4,
+     46.3
+    ]
+   },
+   "k16": {
+    "type": "lookalike",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     true,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     6
+    ],
+    "input_tokens": [
+     43146,
+     48669
+    ],
+    "seconds": [
+     40.7,
+     62.8
+    ]
+   },
+   "k17": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     false
+    ],
+    "calls": [
+     5,
+     10
+    ],
+    "input_tokens": [
+     50216,
+     73488
+    ],
+    "seconds": [
+     37.5,
+     75.8
+    ]
+   },
+   "k18": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     8,
+     10
+    ],
+    "input_tokens": [
+     70122,
+     96769
+    ],
+    "seconds": [
+     46.9,
+     67.9
+    ]
+   },
+   "k19": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     6
+    ],
+    "input_tokens": [
+     31586,
+     63291
+    ],
+    "seconds": [
+     34.4,
+     66.7
+    ]
+   },
+   "k20": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     2,
+     4
+    ],
+    "input_tokens": [
+     24092,
+     41757
+    ],
+    "seconds": [
+     32.5,
+     36.6
+    ]
+   },
+   "k21": {
+    "type": "unanswerable",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     false,
+     false,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     3,
+     10
+    ],
+    "input_tokens": [
+     32332,
+     84615
+    ],
+    "seconds": [
+     29.7,
+     73.1
+    ]
+   },
+   "k22": {
+    "type": "cancel",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     2,
+     4
+    ],
+    "input_tokens": [
+     24381,
+     25521
+    ],
+    "seconds": [
+     24.2,
+     37.6
+    ]
+   },
+   "k23": {
+    "type": "cancel",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     5
+    ],
+    "input_tokens": [
+     26007,
+     36424
+    ],
+    "seconds": [
+     32.7,
+     41.0
+    ]
+   },
+   "k24": {
+    "type": "cancel",
+    "acc10_src": [
+     true,
+     true,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     true,
+     true,
+     false
+    ],
+    "calls": [
+     6,
+     9
+    ],
+    "input_tokens": [
+     37316,
+     46207
+    ],
+    "seconds": [
+     37.5,
+     58.1
+    ]
+   },
+   "k25": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ],
+    "input_tokens": [
+     16423,
+     16427
+    ],
+    "seconds": [
+     20.2,
+     23.6
+    ]
+   },
+   "k26": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     5
+    ],
+    "input_tokens": [
+     25998,
+     38702
+    ],
+    "seconds": [
+     32.4,
+     37.2
+    ]
+   },
+   "k27": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     5,
+     5
+    ],
+    "input_tokens": [
+     34228,
+     35075
+    ],
+    "seconds": [
+     42.4,
+     45.4
+    ]
+   },
+   "k28": {
+    "type": "single",
+    "acc10_src": [
+     false,
+     false,
+     false
+    ],
+    "pass5_src": [
+     false,
+     false,
+     false
+    ],
+    "right": [
+     false,
+     false,
+     false
+    ],
+    "calls": [
+     2,
+     6
+    ],
+    "input_tokens": [
+     23966,
+     40045
+    ],
+    "seconds": [
+     33.0,
+     49.3
+    ]
+   },
+   "k29": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     1
+    ],
+    "input_tokens": [
+     16652,
+     16652
+    ],
+    "seconds": [
+     20.7,
+     25.7
+    ]
+   },
+   "k30": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     4,
+     4
+    ],
+    "input_tokens": [
+     37719,
+     46403
+    ],
+    "seconds": [
+     33.6,
+     40.5
+    ]
+   },
+   "k31": {
+    "type": "single",
+    "acc10_src": [
+     true,
+     true,
+     true
+    ],
+    "pass5_src": [
+     true,
+     true,
+     true
+    ],
+    "right": [
+     true,
+     true,
+     true
+    ],
+    "calls": [
+     1,
+     2
+    ],
+    "input_tokens": [
+     16461,
+     23324
+    ],
+    "seconds": [
+     24.1,
+     42.4
+    ]
+   }
+  }
+ }
+}
