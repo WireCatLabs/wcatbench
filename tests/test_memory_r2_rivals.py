@@ -289,6 +289,7 @@ def describe_hindsight_build():
         assert result["llm"] == {"requests": 4, "input": 100, "output": 9}
         assert result["version"] == {"api_version": "1.3.0"}
         assert json.loads((root / "build.json").read_text())["documents"] == 4
+        assert result["first_sent"] == pilot["first_sent"]
 
     def it_stops_waiting_after_the_deadline(monkeypatch):
         busy = SimpleNamespace(request=lambda *a, **k: {"pending_operations": 1})

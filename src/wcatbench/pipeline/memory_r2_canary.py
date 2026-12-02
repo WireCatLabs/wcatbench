@@ -263,7 +263,7 @@ def probes(kind: str) -> list[Probe]:
             one("plain rg", "rg -l смета memory-bank", 1),
             one("bare rg from /work", "rg -l смета", 1),
             one("pipe into head", "rg смета memory-bank | head -3", 1),
-            one("two commands a; b", "rg -c смета memory-bank; cat memory-bank/README.md | head -1", 2),
+            one("two commands a; b", "rg -c смета memory-bank; rg -c смета AGENTS.md", 2),
             one("absolute path", "/usr/bin/rg -l смета /work/memory-bank", 1),
             one("builtin read", 'x="$(< memory-bank/README.md)"; echo "${#x}"', 1),
             one(

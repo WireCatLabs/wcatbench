@@ -13,7 +13,6 @@ and the repository copy are gone.
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import subprocess  # nosec B404
 import time
@@ -139,8 +138,6 @@ def build(dataset: Path, store: Path, ceiling: Path) -> dict[str, Any]:
             text=True,
             timeout=TIMEOUT,
             check=False,
-            # Its shell would otherwise be the owner's login zsh with his profile (review MIN-5).
-            env=os.environ | {"SHELL": "/bin/bash"},
         )
     seconds = time.monotonic() - started
     said = (trial / "stderr.txt").read_text()[-3000:]

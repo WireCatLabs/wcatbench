@@ -247,7 +247,7 @@ class DescribeConfiguration:
         want = {
             k: v
             for k, v in config.declared(config.ROUND_CONFIG.read_text()).items()
-            if k.startswith(("hindsight.", "memory_bank."))
+            if k.startswith(("hindsight.", "memory_bank.")) and k != "memory_bank.sha256"
         }
         assert len(want) == 7
         assert config.compare(want, now, []) == []

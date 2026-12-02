@@ -475,6 +475,9 @@ def main() -> int:
         "--limit", type=int, default=0, help="openviking-build, hindsight-build: only this many files or units"
     )
     parser.add_argument("--pilot", action="store_true", help="mem0-build: only the pilot units")
+    parser.add_argument(
+        "--wait-hours", type=float, default=4.0, help="hindsight-build: how long to wait for retain and consolidation"
+    )
     parser.add_argument("--rows", default="", help="canary, stage: rows (default the free rows)")
     parser.add_argument("--dataset", required=True)
     parser.add_argument("--size", required=True)
@@ -501,7 +504,8 @@ def main() -> int:
     if args.step == "hindsight-build":
         root = hindsight_.root_for(args.size)
         try:
-            print(json.dumps(hindsight_.build(Path(args.dataset), root, args.limit), ensure_ascii=False))
+            built = hindsight_.build(Path(args.dataset), root, args.limit, int(args.wait_hours * 3600))
+            print(json.dumps(built, ensure_ascii=False))
         finally:
             hindsight_.stop(root)
         return 0

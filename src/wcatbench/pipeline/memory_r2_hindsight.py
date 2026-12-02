@@ -167,6 +167,12 @@ def sent(root: Path) -> set[str]:
     return {line.split(",", 1)[0] for line in path.read_text().splitlines()[1:] if ",sent," in line}
 
 
+def first_sent(root: Path) -> str | None:
+    path = paths(root)["status"]
+    rows = path.read_text().splitlines()[1:2] if path.exists() else []
+    return rows[0].rsplit(",", 1)[-1] if rows else None
+
+
 def stats(client: JsonApi) -> dict[str, Any]:
     return dict(client.request("GET", bank_path("/stats")))
 
@@ -237,6 +243,8 @@ def build(dataset: Path, root: Path, limit: int = 0, wait: int = 4 * 3600) -> di
         "failed_operations": final.get("failed_operations"),
         "llm": llm_usage(client),
         "seconds": round(time.monotonic() - started),
+        # A resumed build's `seconds` covers its own leg only; this runs from the first unit sent.
+        "first_sent": first_sent(root),
         "settings": SETTINGS,
         "disk_bytes": sum(f.stat().st_size for f in paths(root)["home"].rglob("*") if f.is_file()),
     }
