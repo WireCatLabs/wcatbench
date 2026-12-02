@@ -270,3 +270,14 @@ class DescribeKeyLint:
         assert "no evidence record" in key_lint(bank("Сколько?", "single", []))[0]
         assert "not in the data" in key_lint(bank("Сколько?", "single", ["r9"]))[0]
         assert key_lint(bank("Во сколько реестр?", "single", ["r1"])) == []
+
+
+class DescribeAllRowsFail:
+    def it_sends_a_question_no_row_answers_to_a_key_audit(self, reference):
+        other = run("r4")
+        other.results.append(result("ceiling", "q5", [call("rg x archive")]))
+        for row in ("ov-b", "ceiling"):
+            other.verdicts["claude"][(row, "q5")] = {"verdict": "wrong", "source_ok": False}
+        found = expect.check(reference, other)
+        assert [d["where"] for d in found["report"] if d["kind"] == "all rows fail"] == ["q5"]
+        assert found["ok"] is True

@@ -47,6 +47,7 @@ RULES = {
     "reported past observed max+3",
     "over stop": "sessions over the stop at most observed max+3; report",
     "sessions": "every expected row and question ran, completed and valid; halt",
+    "all rows fail": "a question no scored row gets right (cell judge) goes to a key and data audit first; report",
 }
 CARRY_OVER = (
     "At another size (10x, 100x) the question ids name new content, so per-question cells do not carry over. Check "
@@ -95,6 +96,10 @@ INSPECT = {
     "row score": [
         "the per-question cells of the row: which questions moved, and whether they are the flaky ones in NOISE.md",
         "if it moved with a verb-mix or tool-error deviation, treat it as a setup fault, not noise",
+    ],
+    "all rows fail": [
+        "the key against its evidence records, field by field (value and who), by someone who did not write it",
+        "the question text against the session's clock and the key's date; `stage.py keycheck`",
     ],
     "calls": ["per_call of the session against its calls.jsonl: a new counting rule or a loop in the agent"],
     "input tokens": ["the session's per_call chars: a search that printed far more, or a turn cap"],
@@ -417,6 +422,7 @@ def check(expect: dict[str, Any], run: Run, scope: str = "id") -> dict[str, Any]
             found += score_deviations(row, ref, row_scores(run, row), len(mine), scope)
         if scope == "id":
             found += cell_deviations(row, expect["cells"].get(row, {}), by_key, run)
+    found += all_rows_fail(run)
     halts = [d for d in found if d["halt"]]
     return {
         "ok": not halts,
@@ -457,6 +463,19 @@ def path_deviations(row: str, ref: dict[str, Any], path: dict[str, Any]) -> list
     lo, hi = ref["median_calls"]
     if path["median_calls"] is not None and not lo - 1 <= path["median_calls"] <= hi + 1:
         found.append(deviation("median calls", row, path["median_calls"], [lo - 1, hi + 1], False))
+    return found
+
+
+def all_rows_fail(run: Run) -> list[dict[str, Any]]:
+    """A question every memory row gets wrong is audited as data first (SWE-bench Verified's audit started from the
+    tasks every model failed; Anthropic: a 0% task is more often a broken task than a hard one)."""
+    by_key = run.verdicts.get(CELL_JUDGE, {})
+    rows = sorted({r["row"] for r in run.results if r["row"] not in GATE_ROWS})
+    found = []
+    for q in sorted({r["question"] for r in run.results}):
+        seen = [by_key.get((row, q)) for row in rows if (row, q) in by_key]
+        if len(seen) >= 2 and all((v or {}).get("verdict") != "correct" for v in seen):
+            found.append(deviation("all rows fail", q, f"0 of {len(seen)} rows right", "a key or data audit", False))
     return found
 
 
