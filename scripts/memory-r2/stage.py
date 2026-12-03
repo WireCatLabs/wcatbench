@@ -119,6 +119,9 @@ def build(args: argparse.Namespace) -> R2Round:
     if run is None and getattr(args, "family", ""):
         run = runs_of(args)
     round_ = R2Round(dataset=Path(args.dataset), size=args.size, agent=agent(), run=run)
+    # Its recall reranks for about a minute on every core; side by side, recalls pass the relay's 180 s.
+    if args.step != "build" and "hindsight" in {ROWS[r].kind for r in rows_of(args)}:
+        round_.workers = 1
     if args.step == "build" or {ROWS[r].kind for r in rows_of(args)} & {"wcat", "archive"}:
         built = round_.build()
         print(json.dumps({"wcat": built}, ensure_ascii=False)[:600])

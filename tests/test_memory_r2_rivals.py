@@ -157,6 +157,7 @@ def describe_hindsight():
         assert environment["DBUS_SESSION_BUS_ADDRESS"] == "disabled:"
         assert environment["HINDSIGHT_API_LLM_MAX_CONCURRENT"] == "5"
         assert environment["HINDSIGHT_API_EMBEDDINGS_LOCAL_MODEL"] == "BAAI/bge-m3"
+        assert environment["HINDSIGHT_API_RERANKER_LOCAL_BUCKET_BATCHING"] == "true"
         assert environment["HINDSIGHT_API_TEXT_SEARCH_EXTENSION_NATIVE_LANGUAGE"] == "russian"
         assert environment["HOME"] == str(tmp_path / "home")
 

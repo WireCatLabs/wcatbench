@@ -88,6 +88,8 @@ def server_env(root: Path) -> dict[str, str]:
         "HINDSIGHT_API_EMBEDDINGS_LOCAL_MODEL": SETTINGS["embeddings"],
         "HINDSIGHT_API_RERANKER_PROVIDER": "local",
         "HINDSIGHT_API_RERANKER_LOCAL_MODEL": SETTINGS["reranker"],
+        # The same results in the same order, 57 s a recall instead of 99 s on this CPU (AM-11 addendum).
+        "HINDSIGHT_API_RERANKER_LOCAL_BUCKET_BATCHING": "true",
         "HINDSIGHT_API_TEXT_SEARCH_EXTENSION": SETTINGS["text_search"],
         "HINDSIGHT_API_TEXT_SEARCH_EXTENSION_NATIVE_LANGUAGE": SETTINGS["text_search_language"],
     }
