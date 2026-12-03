@@ -68,7 +68,7 @@ def build(dataset: Path, root: Path, limit: int = 0) -> dict[str, Any]:
     lines = (root / "build.log").read_text().rstrip().splitlines()
     start = len(lines) - 1 - lines[::-1].index("{") if "{" in lines else len(lines)
     tail = "\n".join(lines[start:]) or "{}"
-    result = json.loads(tail) | {"version": VERSION}
+    result: dict[str, Any] = json.loads(tail) | {"version": VERSION}
     (root / ("build-pilot.json" if limit else "build.json")).write_text(
         json.dumps(result, ensure_ascii=False, indent=1)
     )

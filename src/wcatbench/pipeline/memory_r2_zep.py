@@ -127,7 +127,7 @@ def build(dataset: Path, root: Path, limit: int = 0) -> dict[str, Any]:
 
 
 def user_of(root: Path) -> str:
-    return json.loads((root / "user.json").read_text())["uuid"]
+    return str(json.loads((root / "user.json").read_text())["uuid"])
 
 
 # zepctl 0.3.3's read commands; writes, deletes, config and other projects are refused, and so are `user list` (the

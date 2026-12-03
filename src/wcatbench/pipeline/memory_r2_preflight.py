@@ -285,7 +285,10 @@ def text_store_checks(outputs: list[str], probe: Known, root: Path, seconds: flo
     reported and not failed (Basic Memory ranked it 10th or lower in the rivals-3 pilot)."""
     recorded = json.loads((root / "build.json").read_text())
     echoes = root.name in ("mempalace", "basic-memory")
-    found = (lambda out: bool(probe.unit) and probe.unit in out) if echoes else (lambda out: probe.marker in out)
+
+    def found(out: str) -> bool:
+        return bool(probe.unit) and probe.unit in out if echoes else probe.marker in out
+
     ranked = "in the top 10" if found(outputs[0]) else "not in the top 10"
     proof = f"unit {probe.unit}" if echoes else f"value {probe.marker!r}"
     return [

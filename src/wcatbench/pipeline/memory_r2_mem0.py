@@ -285,7 +285,7 @@ def set_instructions(store: Any, text: str, folder: Path) -> str:
     now = store.api.request("GET", path).get("custom_instructions")
     if now != text:
         raise PermanentError("Mem0 did not keep the project's custom instructions")
-    return now
+    return str(now)
 
 
 def coverage(store: Any, user: str, built_units: list[dict[str, Any]], texts: dict[str, str]) -> dict[str, Any]:

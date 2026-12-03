@@ -362,3 +362,111 @@ def describe_memory_bank_build():
             bank.build(data, store, ceiling)
         assert not (store / "curated").exists()
         assert any(p.name.startswith("curation.failed-") for p in store.iterdir())
+
+
+class ProjectApi:
+    def __init__(self, keeps=True, pages=()):
+        self.instructions = None
+        self.keeps = keeps
+        self.pages = list(pages)
+        self.calls = []
+
+    def request(self, method, path, body=None):
+        self.calls.append((method, path))
+        if path == "/v1/ping/":
+            return {"org_id": "o1", "project_id": "p1", "user_email": "x@example.com"}
+        if path.startswith("/v3/memories/"):
+            return self.pages.pop(0)
+        if method == "PATCH" and self.keeps:
+            self.instructions = body["custom_instructions"]
+        return {"custom_instructions": self.instructions}
+
+
+def describe_mem0_best():
+    def it_saves_the_old_instructions_and_checks_the_new_ones_stuck(tmp_path):
+        store = SimpleNamespace(api=ProjectApi())
+        assert mem0.set_instructions(store, "keep names", tmp_path) == "keep names"
+        assert json.loads((tmp_path / "custom-instructions-before.json").read_text()) == {"custom_instructions": None}
+        assert ("PATCH", "/api/v1/orgs/organizations/o1/projects/p1/") in store.api.calls
+
+    def it_stops_when_mem0_drops_the_instructions(tmp_path):
+        with pytest.raises(WcatbenchError):
+            mem0.set_instructions(SimpleNamespace(api=ProjectApi(keeps=False)), "keep names", tmp_path)
+
+    def it_counts_units_whose_memory_holds_a_name_or_date_from_the_unit():
+        pages = [
+            {"results": [{"memory": "Анна просит купить рыбу", "metadata": {"rid": "u1"}}], "next": "2"},
+            {"results": [{"memory": "the user likes fish", "metadata": {"rid": "u2"}}, {"memory": "loose"}]},
+        ]
+        store = SimpleNamespace(api=ProjectApi(pages=pages))
+        units = [{"id": "u1"}, {"id": "u2"}, {"id": "u3"}]
+        texts = {"u1": "Анна: Купи рыбу", "u2": "Игорь: Завтра планёрка", "u3": "Нонна забирает Алису"}
+        got = mem0.coverage(store, "user", units, texts)
+        assert {k: got[k] for k in ("memories", "unattributed", "units_with_memory", "units_with_name_or_date")} == {
+            "memories": 3,
+            "unattributed": 1,
+            "units_with_memory": 2,
+            "units_with_name_or_date": 1,
+        }
+
+
+class BatchApi:
+    def __init__(self, failed=0):
+        self.batches = []
+        self.failed = failed
+
+    def request(self, method, path, body=None, timeout=None):
+        self.batches.append((path, [d["id"] for d in body["documents"]]))
+        return {"failed": self.failed}
+
+    def close(self):
+        pass
+
+
+def describe_supermemory_build():
+    def it_sends_dated_documents_oldest_first_once_and_resumes(tmp_path, monkeypatch):
+        from wcatbench.pipeline import memory_r2_supermemory as sm
+
+        client = BatchApi()
+        monkeypatch.setattr(sm, "api", lambda: client)
+        root, data = tmp_path / "store", dataset(tmp_path)
+        sm.build(data, root, "1x", limit=2)
+        sm.build(data, root, "1x")
+        sent = [i for _, ids in client.batches for i in ids]
+        assert len(sent) == len(set(sent)) == len(sm.documents(data))
+        assert client.batches[0][0] == "/ns/wcatbench-r2-1x/document/batch"
+        assert all(d["date"] for d in sm.documents(data))
+
+    def it_stops_on_a_failed_document(tmp_path, monkeypatch):
+        from wcatbench.pipeline import memory_r2_supermemory as sm
+
+        monkeypatch.setattr(sm, "api", lambda: BatchApi(failed=1))
+        with pytest.raises(WcatbenchError):
+            sm.build(dataset(tmp_path), tmp_path / "store", "1x")
+        assert (tmp_path / "store" / "failed-batch.json").exists()
+
+
+def fake_cli(tmp_path, body):
+    script = tmp_path / "fake-cli"
+    script.write_text(f"#!/bin/sh\n{body}\n")
+    script.chmod(0o755)
+    return script
+
+
+def describe_hosted_cli_runs():
+    def it_masks_the_key_logs_the_call_and_stops_on_a_failure(tmp_path, monkeypatch):
+        from wcatbench.pipeline import memory_r2_zep as zep
+
+        monkeypatch.setattr(zep, "CLI", fake_cli(tmp_path, 'echo "key $ZEP_API_KEY"; [ "$1" = ok ]'))
+        assert zep.run(tmp_path, "secret-key-123", "ok") == "key ***\n"
+        assert "exit 0" in (tmp_path / "build.log").read_text()
+        with pytest.raises(WcatbenchError):
+            zep.run(tmp_path, "secret-key-123", "bad")
+
+    def it_runs_supermemory_with_the_key_masked(tmp_path, monkeypatch):
+        from wcatbench.pipeline import memory_r2_supermemory as sm
+
+        monkeypatch.setattr(sm, "NODE", Path("/bin/sh"))
+        monkeypatch.setattr(sm, "CLI", fake_cli(tmp_path, 'echo "key $SUPERMEMORY_API_KEY"'))
+        monkeypatch.setattr(sm, "service_key", lambda *_: "secret-key-123")
+        assert sm.cli(tmp_path, "1x", "search", "q") == "key ***\n"
