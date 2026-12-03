@@ -400,6 +400,9 @@ def configuration(args: argparse.Namespace, folder: Path, rows: list[str]) -> li
     previous = config_.previous_configs(runs_of(args), folder)
     declared = config_.declared(text)
     if args.family.startswith("retest-"):
+        # A retest family holds both sets (AM-21): a stage compares only with earlier runs of its own set.
+        own_set = folder.name.rsplit("-run-", 1)[0] + "-run-"
+        previous = config_.previous_configs(runs_of(args), folder, own_set)
         # A retest family runs one pinned wcat by version (AM-21): its install is recorded, not the round's 3.10.11.
         declared = {k: v for k, v in declared.items() if not k.startswith("wcat.")}
     drift = config_.compare(declared, now, previous)
@@ -479,8 +482,8 @@ def gate_files(
         if not done.get("passed") or not set(questions) <= set(done.get("questions", [])):
             problems.append(f"calibration not passed for these questions: {calibration}")
     if number > 1:
-        # A retest family runs the reviewed unseen setup with another pinned wcat; its own canary checks the install.
-        family = "unseen" if runs.name.startswith("retest-") else runs.name
+        # Retests and set 2 run the reviewed unseen setup on other keys or another wcat; their own canary checks it.
+        family = "unseen" if runs.name.startswith(("retest-", "unseen2")) else runs.name
         review = ROOT / "reviews" / f"stage-{number - 1}-{family}.md"
         if not review.exists() or not review.read_text().startswith("verdict: go"):
             problems.append(f"no go review for stage {number - 1}: {review}")
