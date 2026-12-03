@@ -1,0 +1,102 @@
+"""Eight keys per archive that WireCat was never fixed on (owner, NEED-2979 B): uv run --group data python
+scripts/memory-r2/pick_unseen.py <data folder, e.g. .../data/1x> <replayed queries .jsonl> [...] [--seed N]
+
+The search and skill fixes of 2026-12-02 (cli-core #3606, wirecat #993) came from misses on the round's 31 keys and
+were checked on agents' queries for them. These keys come from the same ledger by the same seeded draw
+(pick_keys.py), one per question type, with nothing in common with that work: no event, evidence or trap record of
+any of the 31 keys, and no evidence record that a replayed query returned in its top 10 (a trap it returned
+helps no one answer; counting traps too left 4 keys at 1x). A key may still be about a project or
+person a seen key names: excluding those left 2 candidates at 1x.
+
+Writes a dataset folder `<data>/../unseen/<size>`: a copy of the archive with keys u01..u08 and their questions
+(written by Claude from the key alone, as for the 31). The original folder is only read.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+
+import pick_keys
+
+from wcatbench.datasets.archive_round import llm, questions
+
+QUOTA = dict.fromkeys(
+    ("single", "update", "cancel", "lookalike", "nearname", "temporal", "multisource", "unanswerable"), 1
+)
+# The 31 keys' wording draw scaled to 8 keys; no second wording (the rewordings were the first idea, set aside).
+FLAGS = {"no_source": 4, "typo": 3, "two_meaning": 1, "misremembered": 1}
+WRITTEN = ("keys.json", "roles.json", "key.json", "manifest.json", "pick-report.json", "questions.json")
+
+
+def seen(source: Path, replays: list[Path]) -> tuple[set[str], set[str], set[str]]:
+    keys = json.loads((source / "keys.json").read_text())
+    roles = json.loads((source / "roles.json").read_text())
+    events = {e for k in keys for e in [*k["events"], *k["trap_events"], k["event"]]}
+    records = {r for k in keys for r in [*k["evidence"], *k["traps"]]}
+    records |= {rid for rid, role in roles.items() if role["role"] != "noise"}
+    state = json.loads((source.parent.parent / "stores" / source.name / "wcat" / "store" / "state.json").read_text())
+    by_ref = {ref: rid for rid, ref in state["keys"].items()}
+    returned: set[str] = set()
+    for path in replays:
+        for line in path.read_text().splitlines():
+            row = json.loads(line) if line.strip() else {}
+            returned |= {by_ref[ref] for ref in row.get("refs") or [] if ref in by_ref}
+    return events, records, returned
+
+
+def copy(source: Path) -> Path:
+    target = source.parent / "unseen" / source.name
+    if target.exists():
+        raise SystemExit(f"{target} exists: move it aside first")
+    shutil.copytree(source, target, ignore=shutil.ignore_patterns("second-answers", "questions*", "*.raw*.txt"))
+    world = target.parent / "world"
+    if not world.exists():
+        world.symlink_to(source.parent / "world")
+    return target
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("folder", type=Path)
+    parser.add_argument("replays", type=Path, nargs="+")
+    parser.add_argument("--seed", type=int, default=20261203)
+    parser.add_argument("--claude-model", default="sonnet")
+    args = parser.parse_args()
+    events, records, returned = seen(args.folder, args.replays)
+    target = copy(args.folder)
+    for name in WRITTEN:
+        (target / name).unlink(missing_ok=True)
+    picker = pick_keys.Picker(target, args.seed)
+    picker.quota = QUOTA
+    check, near = picker.check, picker.near_trap
+
+    def fresh_check(cand, used_events, used_records):
+        if {rid for e in cand["evidence"] for rid in picker.records[e]} & returned:
+            return "evidence a replayed query returned"
+        return check(cand, used_events | events, used_records | records)
+
+    picker.check = fresh_check
+    picker.near_trap = lambda cand, used_events, used_records: near(cand, used_events | events, used_records | records)
+    picked, report = picker.pick(1.0)
+    if len(picked) < sum(QUOTA.values()):
+        # A type with no candidate left gives its place to a single fact; same seed, so the others stay.
+        picker.quota = QUOTA | {"single": 1 + sum(QUOTA.values()) - len(picked)}
+        picker.rng = pick_keys.random.Random(args.seed)
+        picked, report = picker.pick(1.0)
+    report["excluded"] = {"events": len(events), "records": len(records), "returned by replays": len(returned)}
+    pick_keys.write(picker, picked, report, prefix="u")
+    questions.FLAGS = FLAGS
+    questions.SECOND = 0
+    questions.write(target, args.claude_model, llm.Ledger(target.parent.parent / "usage.csv"), args.seed)
+    print(json.dumps(report | {"folder": str(target)}, ensure_ascii=False, indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

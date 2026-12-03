@@ -373,7 +373,9 @@ def row_checks(round_: R2Round, name: str, into: Path, probe: Known) -> dict[str
 
 def preflight(round_: R2Round, rows: list[str], into: Path, qid: str = PROBE_QUESTION) -> dict[str, Any]:
     """Every row side by side; the rivals' relay and servers must already run, as for the sessions."""
-    probe = known(round_.dataset, qid)
+    # The unseen keys (scripts/memory-r2/pick_unseen.py) search the same archive; its probe record is the round's.
+    source = round_.dataset.parent.parent / round_.dataset.name if round_.dataset.parent.name == "unseen" else None
+    probe = known(source or round_.dataset, qid)
     started = time.monotonic()
     into.mkdir(parents=True, exist_ok=True)
 

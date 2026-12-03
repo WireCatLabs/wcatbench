@@ -491,7 +491,8 @@ amendments:
       mem0 relay keeps TZ unset: Mem0 returns ISO times with their offset.
   - id: AM-18
     date: 2026-12-03
-    ruling: the owner (coordinator, 2026-12-03): Graphiti through the Codex subscription via CLIProxyAPI; a thin
+    ruling: >-
+      the owner (coordinator, 2026-12-03): Graphiti through the Codex subscription via CLIProxyAPI; a thin
       read-only CLI over graphiti-core search
     what: >-
       graphiti-a, unranked: Graphiti 0.32.1 (graphiti-core[falkordblite]) at 1x. The LLM is the Codex subscription
@@ -513,7 +514,8 @@ amendments:
       and episode counts are checked for duplicates after the build.
   - id: AM-19
     date: 2026-12-03
-    ruling: the owner (coordinator, 2026-12-03): Mem0 at its best (`infer=True`) on the owner's OpenRouter key (Mem0
+    ruling: >-
+      the owner (coordinator, 2026-12-03): Mem0 at its best (`infer=True`) on the owner's OpenRouter key (Mem0
       BYOK, deepseek/deepseek-v4.1-flash, per-key limit $3), within the account's remaining credit with a 30% margin
     what: >-
       mem0-best: a 20-unit pilot of the 1x set into a new Mem0 user (`<1x user>-best`, apart from the raw stores)
@@ -534,7 +536,8 @@ amendments:
       not touch raw adds (`infer=False`).
   - id: AM-15
     date: 2026-12-03
-    ruling: the owner (coordinator, 2026-12-03): Supermemory hosted on the owner's free account, synthetic data only,
+    ruling: >-
+      the owner (coordinator, 2026-12-03): Supermemory hosted on the owner's free account, synthetic data only,
       its key in the keyring (supermemory / wirecat), read in-process
     what: >-
       supermemory-a, unranked: Supermemory's own CLI, `supermemory` 5.1.2 from npm, is the agent's tool, with
@@ -554,7 +557,8 @@ amendments:
       reported, not a stop, as for the other rivals (AM-14).
   - id: AM-16
     date: 2026-12-03
-    ruling: the owner (coordinator, 2026-12-03): Zep Cloud on the owner's free account, synthetic data only, its key in
+    ruling: >-
+      the owner (coordinator, 2026-12-03): Zep Cloud on the owner's free account, synthetic data only, its key in
       the keyring (zep / wirecat), read in-process
     what: >-
       zep-a, unranked: Zep Cloud through its own CLI, zepctl 0.3.3 (checksum-verified release, no telemetry in its
@@ -571,3 +575,19 @@ amendments:
       `observation list/get` stay refused. The pilot's 0 of 2 is zepctl's own `--limit is not supported with scope
       auto` and the help reads it takes to learn a CLI with no agent skill (Zep's building-with-zep skill covers the
       SDK, not zepctl).
+  - id: AM-20
+    date: 2026-12-03
+    ruling: the owner (NEED-2979, option B, coordinator 2026-12-03)
+    what: >-
+      Questions WireCat was never fixed on. wcat's search and skill were fixed during this round on misses from the
+      31 keys (cli-core #3606, wirecat #993) and checked on agents' queries for them, so the 31 favour wcat. The
+      rewordings in questions-second.json ask the same keys and do not count. scripts/memory-r2/pick_unseen.py draws 8
+      new keys per archive from the same ledger with the same picker and its checks, one per question type where a
+      candidate is left and single facts for the rest: no event, evidence or trap record of the 31 keys, and no
+      evidence record that a replayed query (225 at 1x, 387 at 10x) returned in its top 10. A key may concern a
+      project or person a seen key names (excluding those left 2 candidates at 1x). Questions are written by Claude
+      from the key alone, as for the 31. The keys live in data/unseen/<size>, a copy of the archive (same corpus, so
+      the same stores and Mem0 users), with ids u01-u08; an independent review checks them before they are frozen.
+      wcat-b and mem0-b run once per archive in the family `unseen`, judged blind on one sheet per question by both
+      judges, with a calibration of their own. The preflight probes the round's own k26 record. 8 questions per
+      archive is a small sample: a result is reported as a count out of 8, not a rate.

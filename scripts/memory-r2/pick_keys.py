@@ -531,7 +531,7 @@ def answer(p: Picker, cand: dict[str, Any]) -> str:
     return f"{ev[0]['value']}: {ev[0]['text']}{extra}"
 
 
-def write(p: Picker, picked: list[dict[str, Any]], report: dict[str, Any]) -> None:
+def write(p: Picker, picked: list[dict[str, Any]], report: dict[str, Any], prefix: str = "k") -> None:
     bank, roles = [], {}
     for rid, tag in p.tags.items():
         roles[rid] = {
@@ -545,7 +545,7 @@ def write(p: Picker, picked: list[dict[str, Any]], report: dict[str, Any]) -> No
             "events": tag["events"],
         }
     for n, cand in enumerate(picked, 1):
-        kid = f"k{n:02d}"
+        kid = f"{prefix}{n:02d}"
         ev = [p.ledger[i] for i in cand["evidence"]]
         traps = [(p.ledger[i], label) for i, label in cand["traps"]]
         evidence, trap_ids, trap_kinds = [], [], []

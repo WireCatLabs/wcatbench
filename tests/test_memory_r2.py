@@ -1023,3 +1023,15 @@ def describe_relay():
         finally:
             relay.stop()
         assert done.stdout == "args: --version\n"
+
+
+def describe_round_config():
+    def it_parses_as_yaml_with_every_amendment():
+        import yaml
+
+        from wcatbench.pipeline import memory_r2_config as config
+
+        found = yaml.safe_load(config.ROUND_CONFIG.read_text())
+        ids = [a["id"] for a in found["amendments"]]
+        assert len(ids) == len(set(ids))
+        assert all(config.amendment_text(config.ROUND_CONFIG.read_text(), i) for i in ids)

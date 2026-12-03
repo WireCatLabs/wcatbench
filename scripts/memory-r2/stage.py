@@ -64,7 +64,10 @@ def runs_of(args: argparse.Namespace) -> Path:
 
 
 def calibration_of(args: argparse.Namespace) -> Path:
-    """Judge calibration is per size and shared by every family (it depends on the keys, not the rows)."""
+    """Judge calibration is per size and shared by every family (it depends on the keys, not the rows); the unseen
+    keys are another bank, so their family keeps its own."""
+    if Path(args.dataset).parent.name == "unseen":
+        return runs_of(args) / "calibration"
     return ROOT / "runs" / args.size / "calibration"
 
 
