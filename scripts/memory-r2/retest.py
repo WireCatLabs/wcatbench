@@ -41,7 +41,7 @@ SETS = {"dev": ("unseen", 1), "set2": ("heldout-2", 3)}
 # mem0-b's sessions on the same questions, judged in their own stages.
 MEM0 = {
     "dev": ("unseen", ["stage-2-unseen", "stage-2-unseen-run-1", "stage-2-unseen-run-2"]),
-    "set2": ("heldout-2", ["stage-2-heldout-2"]),
+    "set2": ("heldout-2", ["stage-2-heldout-2", "stage-2-heldout-2-run-1", "stage-2-heldout-2-run-2"]),
 }
 HINDSIGHT_UNIT = "wcat-r2-hindsight-runs"
 HINDSIGHT_SCRIPT = ROOT / "rivals" / "hindsight-runs.sh"
