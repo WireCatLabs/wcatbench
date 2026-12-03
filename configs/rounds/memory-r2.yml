@@ -414,3 +414,9 @@ amendments:
       and `instructions` as orientation; this branch takes the same counting code so every row is counted alike, and
       the reports count every session (new and reused) with it. Whichever of AM-12 and AM-13 merges second carries
       the other's counting_sha256 unchanged.
+      GATE-SLIP (named rule, added 2026-12-03, reversible: stage.py stops passing `fresh` to expect.check): a gate
+      row's miss (gate score, gate cell) on a session the stage reused rather than ran is reported, not a halt; the
+      ranked rows' own deviations keep their own rules. Every 3.10.11 run halted on such a slip (1x k07, k22, k25; 10x
+      k29, k01 and k16, k29), each the same miss the reused session had in its own run. A gate session the stage ran
+      still halts. The six 3.10.11 runs are rendered again under the rule. Final tables: every finished row of the round judged
+      on one joint sheet per question with the 3.10.11 runs (scripts/memory-r2/joint.py, run n with run n).

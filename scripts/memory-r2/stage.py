@@ -25,7 +25,7 @@ import random
 import signal
 import sys
 import time
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -235,6 +235,7 @@ def stage(args: argparse.Namespace) -> int:
             )
             return 2
         started = time.monotonic()
+        stage_started = datetime.now(UTC)
         results = round_.go(row_names, questions)
     finally:
         stop_rivals(round_, row_names, args.size)
@@ -272,6 +273,7 @@ def stage(args: argparse.Namespace) -> int:
     gates["G9 tool errors"] = report.tool_error_gate(report.tool_errors(replies, known))
     for r in results:
         r["trial"] = str(round_.trial(ROWS[r["row"]], r["question"]))
+    fresh = {(r["row"], r["question"]) for r in results if datetime.fromisoformat(r["finished"]) >= stage_started}
     run = expect_.Run(
         folder.name,
         results,
@@ -280,7 +282,7 @@ def stage(args: argparse.Namespace) -> int:
         {q: str(bank.slot(q).get("type") or "") for q in questions},
     )
     expected = (
-        expect_.check(reference[0], run, reference[1], row_names)
+        expect_.check(reference[0], run, reference[1], row_names, fresh)
         if reference
         else {"ok": True, "scope": "none", "halt": [], "report": [], "counts": {"halt": 0, "report": 0}}
     )
