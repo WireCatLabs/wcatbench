@@ -77,12 +77,14 @@ rows:
 
 allowed_differences:
   - the tool sentence of the prompt
-  - wcat rows mount /opt/wcat, /opt/node, /opt/wcat-bin, and wcat's database folder through a throwaway overlay
+  - wcat rows mount /opt/wcat, /opt/node/bin/node (the program alone, AM-13), /opt/wcat-bin, and wcat's database
+    folder through a throwaway overlay
   - wcat rows' HOME is a copy of the build's HOME without run logs; wcat-b's adds ~/.agents/skills/wcat, so the
     two differ in the skill index only (wcat-a can still run `wcat skill show`, which is wcat's own behaviour)
   - wcat rows set XDG_CONFIG_HOME, XDG_STATE_HOME, XDG_DATA_HOME and XDG_CACHE_HOME to their default places
   - ceiling's /work/archive is one export mounted read-only; gate-key's workspace holds memory/context.md
-  - WCATBENCH_MEMORY_ROOTS names each row's memory for the shim; PATH adds /opt/node/bin in wcat rows
+  - WCATBENCH_MEMORY_ROOTS and WCATBENCH_MEMORY_GUIDES name each row's memory and guides for the shim; PATH adds
+    /opt/node/bin in wcat rows
   - everything else (Hermes config, toolsets, shim folder, TZ, turn cap) is the same text for every row
   - G3 checks this per question from each session's input record (memory_r2_report.compare_inputs)
 
@@ -398,8 +400,10 @@ amendments:
       (final review of FULL-31-new-wcat and 10x, MAJOR-1). In the 1,775 finished sessions of 2026-12-03 the pages over
       12,000 characters were Hermes' bundled google-workspace (72 views, gate-none), xurl (2, gate-none) and
       hermes-agent (5, wcat-a), and mem0-b's own mem0-cli skill (1); wcat-b's wcat skill never went over, so the rule
-      gives the product nothing a rival does not get. counting_sha256 changes with it; every reused session is
-      counted again, and reports show the old and new numbers side by side. New sessions run in their own families
+      gives the product nothing a rival does not get (the scored row it helps is wcat-a, through Hermes' own page).
+      counting_sha256 changes with it; every reused session is counted again, and the write-up shows the old and new
+      numbers side by side. G3 lets WCATBENCH_MEMORY_GUIDES differ between rows, as it lets the memory roots: AM-11's
+      sessions set it, the reused older ones do not carry it. New sessions run in their own families
       (runs/<size>/wcat-3111-<size>, stage.py --family) with their own canary, HALT.md and reviews; the other rows'
       finished trials are hard-linked into the family's repeat folders, which the stage reuses read-only and counts
       again, so they are judged on the same sheets. Only wcat-a and wcat-b get new sessions;
