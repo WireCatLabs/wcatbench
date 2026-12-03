@@ -592,4 +592,7 @@ amendments:
       the same stores and Mem0 users), with ids u01-u08; an independent review checks them before they are frozen.
       wcat-b and mem0-b run once per archive in the family `unseen`, judged blind on one sheet per question by both
       judges, with a calibration of their own. The preflight probes the round's own k26 record. 8 questions per
-      archive is a small sample: a result is reported as a count out of 8, not a rate.
+      archive is a small sample: a result is reported as a count out of 8, not a rate. Three runs per row, as for the
+      round (coordinator 2026-12-03), reported as mean and min-max. These 16 questions stay held out: no change to
+      wcat (search, output, skill or prompt) may be chosen, tuned or tested on them or on their transcripts; a fix
+      found from them is checked on other questions first, and these are asked again only as a held-out check.
