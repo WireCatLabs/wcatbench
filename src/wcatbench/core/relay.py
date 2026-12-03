@@ -57,6 +57,9 @@ class Tool:
     subverbs: dict[str, frozenset[str]] = field(default_factory=dict)
     # A third level where a subcommand group mixes reads and writes (`bm tool project list` vs `create`).
     nested: dict[str, frozenset[str]] = field(default_factory=dict)
+    # Flags refused on one verb only, where the same short flag means something harmless on another
+    # (`hindsight memory reflect -s <path>` reads a host file; on `memory list`, `-s` is the offset).
+    verb_forbidden: dict[str, frozenset[str]] = field(default_factory=dict)
 
 
 HELP = frozenset({"-h", "--help", "-V", "--version"})
@@ -107,10 +110,12 @@ def verb_of(tool: Tool, argv: list[str]) -> str:
             return f"refused: {verb} {rest[1] if len(rest) > 1 else ''}".rstrip()
         if verb in tool.nested:
             verb = f"{verb} {rest[1]}"
+    forbidden = tool.forbidden | tool.verb_forbidden.get(verb, frozenset())
     for word in argv[n + 1 :]:
         flag = word.split("=", 1)[0]
-        short = [f for f in tool.forbidden if len(f) == 2 and word.startswith(f) and not word.startswith("--")]
-        if flag in tool.forbidden or short:
+        # A single-dash word may cluster short flags: `-vs /x` is `-v -s /x` to the CLI (re-review, BLOCKER-1).
+        short = [f"-{c}" for c in word[1:] if f"-{c}" in forbidden] if word[:1] == "-" and word[:2] != "--" else []
+        if flag in forbidden or short:
             return f"refused: option {flag}"
     return verb
 

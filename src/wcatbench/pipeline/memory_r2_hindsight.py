@@ -88,6 +88,8 @@ def server_env(root: Path) -> dict[str, str]:
         "HINDSIGHT_API_EMBEDDINGS_LOCAL_MODEL": SETTINGS["embeddings"],
         "HINDSIGHT_API_RERANKER_PROVIDER": "local",
         "HINDSIGHT_API_RERANKER_LOCAL_MODEL": SETTINGS["reranker"],
+        # The same results in the same order, 57 s a recall instead of 99 s on this CPU (AM-11 addendum).
+        "HINDSIGHT_API_RERANKER_LOCAL_BUCKET_BATCHING": "true",
         "HINDSIGHT_API_TEXT_SEARCH_EXTENSION": SETTINGS["text_search"],
         "HINDSIGHT_API_TEXT_SEARCH_EXTENSION_NATIVE_LANGUAGE": SETTINGS["text_search_language"],
     }
@@ -290,7 +292,9 @@ READS = {
 }
 GLOBALS = {"-o": 1, "--output": 1, "-v": 0, "--verbose": 0}
 # Another server or profile would take the call elsewhere; a file output would write on the host.
-FORBIDDEN = frozenset({"-p", "--profile", "--api-url", "--api-key", "--out"})
+FORBIDDEN = frozenset({"-p", "--profile", "--api-url", "--api-key", "--out", "--schema"})
+# reflect's schema is a host path the server would read (review stage-1-rivals-hindsight, BLOCKER-1).
+VERB_FORBIDDEN = {"memory reflect": frozenset({"-s", "--schema"})}
 
 
 def relay_tool(root: Path) -> Tool:
@@ -306,4 +310,5 @@ def relay_tool(root: Path) -> Tool:
         globals=GLOBALS,
         forbidden=FORBIDDEN,
         subverbs=READS,
+        verb_forbidden=VERB_FORBIDDEN,
     )

@@ -278,3 +278,22 @@ class DescribeRowChecks:
 
         assert result["passed"] is True
         assert ran == [("mem0-b", ["mem0 search 'Во сколько уходит в банк итоговый реестр?'"])]
+
+
+def it_reads_a_hindsight_recall_that_hermes_cut_in_the_middle(tmp_path, monkeypatch):
+    from wcatbench.pipeline import memory_r2_hindsight as hs
+    from wcatbench.pipeline import memory_r2_preflight as pf
+
+    (tmp_path / "build.json").write_text('{"documents": 3}')
+    client = type("C", (), {"close": lambda self: None})()
+    monkeypatch.setattr(hs, "api", lambda: client)
+    monkeypatch.setattr(hs, "stats", lambda _: {"total_documents": 3})
+    monkeypatch.setattr(hs, "effective", lambda _: {})
+    cut = (
+        '{"results": [{"text": "в 9:40", "type": "world"},'
+        '\n... [OUTPUT TRUNCATED - 5 chars omitted] ...\n "type": "observation"}]}'
+    )
+    probe = pf.Known("вопрос", "9:40", "", "u1", "")
+    checks = {c["name"]: c["ok"] for c in pf.hindsight_checks([cut], probe, tmp_path, 10.0)}
+    assert checks["recall answers with memories"]
+    assert checks["a recalled memory or its chunk holds the known record"]

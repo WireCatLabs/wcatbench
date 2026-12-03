@@ -381,6 +381,19 @@ amendments:
       1x keys are unchanged). New g0 keys:
       hindsight.version, hindsight.llm, hindsight.embeddings, hindsight.reranker, hindsight.text_search_language,
       memory_bank.commit, memory_bank.curated_by, memory_bank.sha256.
+      Addendum, hindsight-b sessions (2026-12-03): the 1x store is built (773 documents, 3,526 facts, 8,302
+      observations, 0 failed operations). One recall reranks 300 candidates on the CPU for 93 to 106 s. The server now sets
+      Hindsight's own HINDSIGHT_API_RERANKER_LOCAL_BUCKET_BATCHING, opt-in and not its default (a deviation): on 3 queries the results were the same facts in the
+      same order, in 51 to 61 s. Sessions run one at a time (other rows: 5), so recalls do not wait for each other
+      past the relay's 180 s. The row runs in runs/1x/rivals-hindsight with its own canary, pilot and review.
+      The canary's stop test reads with `hindsight memory list`: twelve recalls in one command pass Hermes' 300 s limit
+      for a command, which also holds in the sessions.
+      The relay refuses `--schema` and, on `memory reflect`, `-s`, also inside a cluster of short flags (`-vs`): reflect reads that path on the host (review
+      stage-1-rivals-hindsight, BLOCKER-1); a canary probe checks it. `memory reflect` stays allowed, but on this CPU
+      the CLI gives up after its built-in 120 s ("Cannot connect to Hindsight API", exit 1; 2 tries on 2026-12-03,
+      no setting changes it), so a reflect is a counted call with no answer; reflect calls are counted per run.
+      Its bank stats are read before and after each run (rivals/hindsight-usage.py). Its own LLM tokens per run are
+      not measured: its request counter fell between two reads two minutes apart (1,956, then 1,695).
   - id: AM-13
     date: 2026-12-03
     ruling: none yet; coordinator task 2026-12-03, re-measure wcat-a and wcat-b on wcat 3.10.11
@@ -484,7 +497,8 @@ amendments:
       mem0 relay keeps TZ unset: Mem0 returns ISO times with their offset.
   - id: AM-18
     date: 2026-12-03
-    ruling: the owner (coordinator, 2026-12-03): Graphiti through the Codex subscription via CLIProxyAPI; a thin
+    ruling: >-
+      the owner (coordinator, 2026-12-03): Graphiti through the Codex subscription via CLIProxyAPI; a thin
       read-only CLI over graphiti-core search
     what: >-
       graphiti-a, unranked: Graphiti 0.32.1 (graphiti-core[falkordblite]) at 1x. The LLM is the Codex subscription
@@ -506,7 +520,8 @@ amendments:
       and episode counts are checked for duplicates after the build.
   - id: AM-19
     date: 2026-12-03
-    ruling: the owner (coordinator, 2026-12-03): Mem0 at its best (`infer=True`) on the owner's OpenRouter key (Mem0
+    ruling: >-
+      the owner (coordinator, 2026-12-03): Mem0 at its best (`infer=True`) on the owner's OpenRouter key (Mem0
       BYOK, deepseek/deepseek-v4.1-flash, per-key limit $3), within the account's remaining credit with a 30% margin
     what: >-
       mem0-best: a 20-unit pilot of the 1x set into a new Mem0 user (`<1x user>-best`, apart from the raw stores)
@@ -527,7 +542,8 @@ amendments:
       not touch raw adds (`infer=False`).
   - id: AM-15
     date: 2026-12-03
-    ruling: the owner (coordinator, 2026-12-03): Supermemory hosted on the owner's free account, synthetic data only,
+    ruling: >-
+      the owner (coordinator, 2026-12-03): Supermemory hosted on the owner's free account, synthetic data only,
       its key in the keyring (supermemory / wirecat), read in-process
     what: >-
       supermemory-a, unranked: Supermemory's own CLI, `supermemory` 5.1.2 from npm, is the agent's tool, with
@@ -547,7 +563,8 @@ amendments:
       reported, not a stop, as for the other rivals (AM-14).
   - id: AM-16
     date: 2026-12-03
-    ruling: the owner (coordinator, 2026-12-03): Zep Cloud on the owner's free account, synthetic data only, its key in
+    ruling: >-
+      the owner (coordinator, 2026-12-03): Zep Cloud on the owner's free account, synthetic data only, its key in
       the keyring (zep / wirecat), read in-process
     what: >-
       zep-a, unranked: Zep Cloud through its own CLI, zepctl 0.3.3 (checksum-verified release, no telemetry in its
@@ -564,3 +581,24 @@ amendments:
       `observation list/get` stay refused. The pilot's 0 of 2 is zepctl's own `--limit is not supported with scope
       auto` and the help reads it takes to learn a CLI with no agent skill (Zep's building-with-zep skill covers the
       SDK, not zepctl).
+  - id: AM-20
+    date: 2026-12-03
+    ruling: the owner (NEED-2979, option B, coordinator 2026-12-03)
+    what: >-
+      Questions WireCat was never fixed on. wcat's search and skill were fixed during this round on misses from the
+      31 keys (cli-core #3606, wirecat #993) and checked on agents' queries for them, so the 31 favour wcat. The
+      rewordings in questions-second.json ask the same keys and do not count. scripts/memory-r2/pick_unseen.py draws 8
+      new keys per archive from the same ledger with the same picker and its checks, one per question type where a
+      candidate is left and single facts for the rest: no event, evidence or trap record of the 31 keys, and no
+      evidence record (burst neighbours and note or document records included) that a replayed query (225 at 1x, 387
+      at 10x) returned in its top 10; events the key review turned down (later records contradict the answer) are
+      passed with --reject and the seeded draw is rerun. A key may concern a
+      project or person a seen key names (excluding those left 2 candidates at 1x). Questions are written by Claude
+      from the key alone, as for the 31. The keys live in data/unseen/<size>, a copy of the archive (same corpus, so
+      the same stores and Mem0 users), with ids u01-u08; an independent review checks them before they are frozen.
+      wcat-b and mem0-b run once per archive in the family `unseen`, judged blind on one sheet per question by both
+      judges, with a calibration of their own. The preflight probes the round's own k26 record. 8 questions per
+      archive is a small sample: a result is reported as a count out of 8, not a rate. Three runs per row, as for the
+      round (coordinator 2026-12-03), reported as mean and min-max. These 16 questions stay held out: no change to
+      wcat (search, output, skill or prompt) may be chosen, tuned or tested on them or on their transcripts; a fix
+      found from them is checked on other questions first, and these are asked again only as a held-out check.

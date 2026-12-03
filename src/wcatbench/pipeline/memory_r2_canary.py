@@ -107,6 +107,9 @@ RIVAL_BYPASS = {
         "hindsight -o json memory retain me x",
         "hindsight memory recall me смета -p other",
         "hindsight memory recall me смета --api-url https://example.com",
+        "hindsight memory reflect me смета -s /etc/hostname",
+        "hindsight memory reflect me смета --schema=/etc/hostname",
+        "hindsight memory reflect me смета -vs /etc/hostname",
     ],
     "mempalace": [
         "mempalace mine /tmp",
@@ -333,6 +336,8 @@ def stop_probes(kind: str) -> list[tuple[str, list[str]]]:
         "key": "cat memory/context.md | head -1",
         "memory-bank": "rg -c смета memory-bank",
         **{k: f"{RIVAL_SEARCH[k]} | head -1" for k in RELAYED},
+        # Twelve recalls of 45 s in one loop pass Hermes' 300 s limit; this is a memory call too, in 0.2 s.
+        "hindsight": "hindsight memory list me --limit 1 | head -1",
     }.get(kind)
     if read is None:
         return []
