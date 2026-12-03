@@ -218,6 +218,8 @@ def describe_hindsight():
             ["memory", "reflect", "me", "q", "-s/etc/hostname"],
             ["memory", "reflect", "me", "q", "--schema=/etc/hostname"],
             ["memory", "recall", "me", "q", "--schema", "/etc/hostname"],
+            ["memory", "reflect", "me", "q", "-vs", "/etc/hostname"],
+            ["memory", "recall", "me", "q", "-vp", "other"],
         ):
             assert verb_of(tool, argv).startswith("refused:"), argv
         assert verb_of(tool, ["memory", "list", "me", "-s", "20"]) == "memory list"

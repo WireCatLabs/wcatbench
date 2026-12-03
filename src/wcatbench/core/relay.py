@@ -113,7 +113,8 @@ def verb_of(tool: Tool, argv: list[str]) -> str:
     forbidden = tool.forbidden | tool.verb_forbidden.get(verb, frozenset())
     for word in argv[n + 1 :]:
         flag = word.split("=", 1)[0]
-        short = [f for f in forbidden if len(f) == 2 and word.startswith(f) and not word.startswith("--")]
+        # A single-dash word may cluster short flags: `-vs /x` is `-v -s /x` to the CLI (re-review, BLOCKER-1).
+        short = [f"-{c}" for c in word[1:] if f"-{c}" in forbidden] if word[:1] == "-" and word[:2] != "--" else []
         if flag in forbidden or short:
             return f"refused: option {flag}"
     return verb

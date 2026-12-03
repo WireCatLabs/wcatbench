@@ -388,11 +388,12 @@ amendments:
       past the relay's 180 s. The row runs in runs/1x/rivals-hindsight with its own canary, pilot and review.
       The canary's stop test reads with `hindsight memory list`: twelve recalls in one command pass Hermes' 300 s limit
       for a command, which also holds in the sessions.
-      The relay refuses `--schema` and, on `memory reflect`, `-s`: reflect reads that path on the host (review
+      The relay refuses `--schema` and, on `memory reflect`, `-s`, also inside a cluster of short flags (`-vs`): reflect reads that path on the host (review
       stage-1-rivals-hindsight, BLOCKER-1); a canary probe checks it. `memory reflect` stays allowed, but on this CPU
       the CLI gives up after its built-in 120 s ("Cannot connect to Hindsight API", exit 1; 2 tries on 2026-12-03,
       no setting changes it), so a reflect is a counted call with no answer; reflect calls are counted per run.
-      Hindsight's own LLM tokens and bank stats are read before and after each run (rivals/hindsight-usage.py).
+      Its bank stats are read before and after each run (rivals/hindsight-usage.py). Its own LLM tokens per run are
+      not measured: its request counter fell between two reads two minutes apart (1,956, then 1,695).
   - id: AM-13
     date: 2026-12-03
     ruling: none yet; coordinator task 2026-12-03, re-measure wcat-a and wcat-b on wcat 3.10.11
