@@ -37,12 +37,22 @@ FLAGS = {"no_source": 4, "typo": 3, "two_meaning": 1, "misremembered": 1}
 WRITTEN = ("keys.json", "roles.json", "key.json", "manifest.json", "pick-report.json", "questions.json")
 
 
-def seen(source: Path, replays: list[Path]) -> tuple[set[str], set[str], set[str]]:
-    keys = json.loads((source / "keys.json").read_text())
-    roles = json.loads((source / "roles.json").read_text())
+def used(folder: Path) -> tuple[set[str], set[str]]:
+    """Every event and record a key set in `folder` uses: events, trap events, evidence, traps, non-noise roles."""
+    keys = json.loads((folder / "keys.json").read_text())
+    roles = json.loads((folder / "roles.json").read_text())
     events = {e for k in keys for e in [*k["events"], *k["trap_events"], k["event"]]}
     records = {r for k in keys for r in [*k["evidence"], *k["traps"]]}
     records |= {rid for rid, role in roles.items() if role["role"] != "noise"}
+    return events, records
+
+
+def seen(source: Path, replays: list[Path], earlier: list[Path]) -> tuple[set[str], set[str], set[str]]:
+    events, records = used(source)
+    for folder in earlier:
+        more_events, more_records = used(folder)
+        events |= more_events
+        records |= more_records
     state_path = source.parent.parent / "stores" / source.name / "wcat" / "store" / "state.json"
     state = json.loads(state_path.read_text())
     by_ref = {ref: rid for rid, ref in state["keys"].items()}
@@ -68,8 +78,8 @@ def seen(source: Path, replays: list[Path]) -> tuple[set[str], set[str], set[str
     return events, records, returned
 
 
-def copy(source: Path) -> Path:
-    target = source.parent / "unseen" / source.name
+def copy(source: Path, name: str) -> Path:
+    target = source.parent / name / source.name
     if target.exists():
         raise SystemExit(f"{target} exists: move it aside first")
     shutil.copytree(source, target, ignore=shutil.ignore_patterns("second-answers", "questions*", "*.raw*.txt"))
@@ -124,13 +134,16 @@ def main() -> int:
         default="",
         help="a written key id: draw its type again, keep the other keys and wordings",
     )
+    parser.add_argument("--set", default="unseen", help="the dataset folder's name beside the archive (unseen2, ...)")
+    parser.add_argument("--prefix", default="u", help="key ids: u01.. for the first set, v01.. for the second")
+    parser.add_argument("--also-seen", type=Path, nargs="*", default=[], help="earlier sets' folders, as seen keys")
     args = parser.parse_args()
-    events, records, returned = seen(args.folder, args.replays)
+    events, records, returned = seen(args.folder, args.replays, args.also_seen)
     events |= set(args.reject)
-    target = args.folder.parent / "unseen" / args.folder.name
+    target = args.folder.parent / args.set / args.folder.name
     kept = json.loads((target / "keys.json").read_text()) if args.replace else []
     if not args.replace:
-        target = copy(args.folder)
+        target = copy(args.folder, args.set)
         for name in WRITTEN:
             (target / name).unlink(missing_ok=True)
     picker = pick_keys.Picker(target, args.seed)
@@ -159,7 +172,8 @@ def main() -> int:
         "returned by replays": len(returned),
         "rejected by review": sorted(args.reject),
     }
-    pick_keys.write(picker, picked, report, prefix="u")
+    report["excluded"]["earlier sets"] = [str(p) for p in args.also_seen]
+    pick_keys.write(picker, picked, report, prefix=args.prefix)
     questions.FLAGS = FLAGS
     questions.SECOND = 0
     only = {args.replace} if args.replace else None
