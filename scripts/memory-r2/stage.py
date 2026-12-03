@@ -69,7 +69,7 @@ def calibration_of(args: argparse.Namespace) -> Path:
     bank = Path(args.dataset).parent.name
     if bank == "unseen":
         return runs_of(args) / "calibration"
-    if bank.startswith("unseen"):
+    if bank.startswith(("unseen", "heldout-")):
         return runs_of(args) / f"calibration-{bank}"
     return ROOT / "runs" / args.size / "calibration"
 
@@ -483,7 +483,7 @@ def gate_files(
             problems.append(f"calibration not passed for these questions: {calibration}")
     if number > 1:
         # Retests and set 2 run the reviewed unseen setup on other keys or another wcat; their own canary checks it.
-        family = "unseen" if runs.name.startswith(("retest-", "unseen2")) else runs.name
+        family = "unseen" if runs.name.startswith(("retest-", "unseen2", "heldout-")) else runs.name
         review = ROOT / "reviews" / f"stage-{number - 1}-{family}.md"
         if not review.exists() or not review.read_text().startswith("verdict: go"):
             problems.append(f"no go review for stage {number - 1}: {review}")
