@@ -45,7 +45,9 @@ from wcatbench.stores.wcat import last_json
 
 ROOT = Path(os.environ.get("WCATBENCH_R2_ROOT", "/home/leemour/.cache/wcat-bench2"))
 TOOLS = ROOT / "tools"
-WCAT_PREFIX = TOOLS / "wcat"
+# Each pinned wcat has its own install, store and HOMEs, so a round on one version never rebuilds another's (AM-13).
+WCAT_LABEL = "wcat-3.10.11"
+WCAT_PREFIX = TOOLS / WCAT_LABEL
 # A stage family that runs beside another session's stages keeps its own shim folder, so writing the shims for its
 # rows never changes the folder the other session's running jails mount.
 SHIMS = Path(os.environ.get("WCATBENCH_R2_SHIMS", str(TOOLS / "shim")))
@@ -301,7 +303,7 @@ class R2Round:
 
     @property
     def wcat_root(self) -> Path:
-        return self.stores / "wcat" / "store"
+        return self.stores / WCAT_LABEL / "store"
 
     def build(self) -> dict[str, Any]:
         records = archive.load(self.dataset)
@@ -317,10 +319,20 @@ class R2Round:
             (self.stores / "ceiling" / "written.json").write_text(json.dumps(written, ensure_ascii=False))
         return built
 
+    def reembed(self) -> dict[str, Any]:
+        """This version's store from the previous pinned version's, embedded again (AM-13), then its HOMEs."""
+        records = archive.load(self.dataset)
+        owner, address = archive.owner_of(self.dataset, records)
+        builder = archive.R2WcatBuild(self.wcat_root, WCAT_PREFIX, NODE, owner, address)
+        built = builder.reembed(self.stores / "wcat" / "store")
+        settle(self.wcat_root / "home" / ".local/share/WireCat" / "wirecat.db")
+        self.templates()
+        return built
+
     def templates(self) -> None:
         """`wcat-a`'s HOME is the build's HOME; `wcat-b`'s is the same plus the skill wcat's own installer writes."""
         for name in ("wcat-a", "wcat-b"):
-            target = self.stores / "homes" / name
+            target = self.stores / WCAT_LABEL / "homes" / name
             if target.exists():
                 continue
             archive.copy_home(self.wcat_root / "home", target, HOME_SKIP)
@@ -376,7 +388,7 @@ class R2Round:
     def home(self, row: Row, trial: Path) -> Path:
         home = trial / "home"
         if row.kind == "wcat":
-            archive.copy_home(self.stores / "homes" / row.name, home, HOME_SKIP)
+            archive.copy_home(self.stores / WCAT_LABEL / "homes" / row.name, home, HOME_SKIP)
         else:
             home.mkdir(parents=True)
         (home / ".agents" / "skills").mkdir(parents=True, exist_ok=True)

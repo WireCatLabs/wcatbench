@@ -460,6 +460,7 @@ def main() -> int:
         "step",
         choices=[
             "build",
+            "reembed",
             "mem0-build",
             "openviking-build",
             "hindsight-build",
@@ -492,6 +493,10 @@ def main() -> int:
     args = parser.parse_args()
     if args.step == "build":
         build(args)
+        return 0
+    if args.step == "reembed":
+        round_ = R2Round(dataset=Path(args.dataset), size=args.size, agent=agent())
+        print(json.dumps(round_.reembed(), ensure_ascii=False)[:2000])
         return 0
     if args.step == "mem0-build":
         user = mem0_.user_for(Path(args.dataset)) + "-raw"

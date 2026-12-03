@@ -112,6 +112,14 @@ def describe_count_session():
         assert count.counted_big == 3 + 3
         assert not count.over_stop
 
+    def it_adds_no_output_pages_for_a_hermes_skill_page(tmp_path: Path):
+        db = state(
+            tmp_path / "state.db",
+            [("skill_view", "hermes-agent", 18_172, 1.0, 2.0), ("terminal", "wcat search all x", 100, 3.0, 4.0)],
+        )
+        count = count_session(db, tmp_path / "none.jsonl", WCAT)
+        assert (count.orientation, count.counted, count.counted_big) == (1, 1, 1)
+
     def it_flags_a_session_over_the_stop(tmp_path: Path):
         calls = [("terminal", f"wcat search all q{n}", 10, float(n), n + 0.5) for n in range(11)]
         count = count_session(state(tmp_path / "s.db", calls), tmp_path / "none.jsonl", WCAT)

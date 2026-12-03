@@ -674,7 +674,9 @@ def count_session(state_db: Path, shim_log: Path, view: MemoryView) -> Count:
         pages = math.ceil(call.chars / BIG_OUTPUT) if call.chars > BIG_OUTPUT else 0
         if call.memory:
             big += max(call.memory, pages)
-        elif pages:
+        elif pages and call.tool not in HERMES_ORIENTATION:
+            # A Hermes skill page is the agent reading instructions, not the store: an 18,172-character
+            # `hermes-agent` page cost wcat-a two calls at 10x and gate-none one at 1x (AM-13).
             big += pages
     return Count(
         memory=memory,
