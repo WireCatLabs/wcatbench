@@ -99,6 +99,17 @@ class DescribeExpectations:
         found = expect.check(reference, run("r4", flip_gate=True))
         assert kinds(found["halt"]) == ["gate cell", "gate score"]
 
+    def it_notes_a_reused_gate_slip_without_halting(self, reference):
+        found = expect.check(reference, run("r4", flip_gate=True), fresh={("ov-b", "q2")})
+        assert found["ok"] is True
+        assert {d.get("rule", "")[:9] for d in found["report"] if d["kind"].startswith("gate")} == {"GATE-SLIP"}
+
+    def it_still_halts_on_a_fresh_gate_session_or_a_scored_row_on_the_same_question(self, reference):
+        assert not expect.check(reference, run("r4", flip_gate=True), fresh={("gate-key", "q2")})["ok"]
+        both = run("r4", flip_gate=True)
+        both.verdicts["claude"][("ov-b", "q2")] = {"verdict": "wrong", "source_ok": True}
+        assert not expect.check(reference, both, fresh=set())["ok"]
+
     def it_only_reports_a_scored_row_that_flips(self, reference):
         found = expect.check(reference, run("r4", flip_row=True))
         assert found["ok"] is True

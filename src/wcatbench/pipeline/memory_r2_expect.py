@@ -399,10 +399,16 @@ def stable(outcomes: list[bool]) -> bool | None:
     return outcomes[0] if outcomes and len(set(outcomes)) == 1 else None
 
 
-def check(expect: dict[str, Any], run: Run, scope: str = "id", rows: list[str] | None = None) -> dict[str, Any]:
+def check(
+    expect: dict[str, Any],
+    run: Run,
+    scope: str = "id",
+    rows: list[str] | None = None,
+    fresh: set[tuple[str, str]] | None = None,
+) -> dict[str, Any]:
     """Every deviation of a run from the reference. `scope` is `id` at the reference size and `type` at another one
-    (CARRY_OVER). `rows` are the rows the stage asked for: one with no session halts. A run passes when no deviation
-    halts."""
+    (CARRY_OVER). `rows` are the rows the stage asked for: one with no session halts. `fresh` names the sessions this
+    stage ran; given, it turns on GATE-SLIP. A run passes when no deviation halts."""
     found: list[dict[str, Any]] = []
     ran = {r["row"] for r in run.results}
     found += [deviation("sessions", row, "no session", "the row ran", True) for row in rows or [] if row not in ran]
@@ -438,6 +444,8 @@ def check(expect: dict[str, Any], run: Run, scope: str = "id", rows: list[str] |
         if scope == "id":
             found += cell_deviations(row, expect["cells"].get(row, {}), by_key, run)
     found += all_rows_fail(run)
+    if fresh is not None:
+        found = gate_slips(found, fresh)
     halts = [d for d in found if d["halt"]]
     return {
         "ok": not halts,
@@ -557,6 +565,27 @@ def gate_deviations(row: str, mine: list[dict[str, Any]], run: Run, unanswerable
     return found
 
 
+def gate_slips(found: list[dict[str, Any]], fresh: set[tuple[str, str]]) -> list[dict[str, Any]]:
+    """GATE-SLIP (AM-13): a gate row's miss on a session this stage reused, not ran, is reported, not a halt, when no
+    scored row deviates on the same question. Such a session was already checked in its own run; judged again on a
+    joint sheet, its slip says nothing about the rows this stage measured. A fresh gate session, or a scored row's
+    deviation on the same question, still halts."""
+    scored = {
+        d["where"].split()[0].split("/", 1)[1]
+        for d in found
+        if "/" in d["where"] and d["where"].split("/", 1)[0] not in GATE_ROWS and d["kind"] in ("cell", "leaks")
+    }
+    out = []
+    for d in found:
+        if d["halt"] and d["kind"] in ("gate score", "gate cell"):
+            row, rest = d["where"].split("/", 1)
+            question = rest.split()[0]
+            if (row, question) not in fresh and question not in scored:
+                d = {**d, "halt": False, "kind": d["kind"], "rule": "GATE-SLIP: reused gate session, noted"}
+        out.append(d)
+    return out
+
+
 def cell_deviations(
     row: str, cells: dict[str, Any], by_key: dict[tuple[str, str], dict[str, Any]], run: Run
 ) -> list[dict[str, Any]]:
@@ -590,7 +619,11 @@ def render(result: dict[str, Any]) -> str:
             kinds.setdefault(d["kind"], []).append(d)
         for kind, group in kinds.items():
             lines.append(f"- **{kind}** ({len(group)}):")
-            lines += [f"  - {d['where']}: {d['observed']} (expected {d['expected']})" for d in group[:20]]
+            lines += [
+                f"  - {d['where']}: {d['observed']} (expected {d['expected']})"
+                + (f" [{d['rule']}]" if d.get("rule") else "")
+                for d in group[:20]
+            ]
             lines += [f"  - … and {len(group) - 20} more"] * (len(group) > 20)
             lines += [f"  - inspect: {step}" for step in group[0]["inspect"]]
     return "\n".join(lines) + "\n"
