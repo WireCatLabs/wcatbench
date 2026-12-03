@@ -21,6 +21,7 @@ import shutil
 import sqlite3
 import sys
 from pathlib import Path
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).parent))
 
@@ -46,17 +47,19 @@ def seen(source: Path, replays: list[Path]) -> tuple[set[str], set[str], set[str
     state = json.loads(state_path.read_text())
     by_ref = {ref: rid for rid, ref in state["keys"].items()}
     # Notes and documents are not in state.json: a search returns them as document:<id> of the store's own table.
-    titles = {}
+    # Only note and document titles, and only unique ones: 135 calls at 10x are all titled «звонок» (review 2).
+    named: dict[str, list[str]] = {}
     for line in (source / "corpus.jsonl").read_text().splitlines():
         record = json.loads(line)
         if record["kind"] in ("note", "document"):
-            titles[record["metadata"]["title"]] = record["id"]
+            named.setdefault(record["metadata"]["title"], []).append(record["id"])
+    titles = {title: ids[0] for title, ids in named.items() if len(ids) == 1}
     db = state_path.parent / "home" / ".local" / "share" / "WireCat" / "wirecat.db"
     with sqlite3.connect(f"file:{db}?mode=ro", uri=True) as con:
         for doc_id, name in con.execute("select id, file_name from documents"):
             rid = titles.get(name) or titles.get(name.rsplit(".", 1)[0])
             if rid:
-                by_ref[f"document:{doc_id}"] = rid
+                by_ref.setdefault(f"document:{doc_id}", rid)
     returned: set[str] = set()
     for path in replays:
         for line in path.read_text().splitlines():
@@ -76,6 +79,39 @@ def copy(source: Path) -> Path:
     return target
 
 
+def replace(
+    picker: pick_keys.Picker,
+    picked: list[dict[str, Any]],
+    kept: list[dict[str, Any]],
+    kid: str,
+    events: set[str],
+    records: set[str],
+    seed: int,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """The same draw gives the written set again (checked), then only the replaced key's type is drawn once more,
+    past the rejected event and every event and record of the 7 kept keys."""
+
+    def event(c: dict[str, Any]) -> str:
+        return c["evidence"][0] if c["evidence"] else c["traps"][0][0]
+
+    at = next(n for n, k in enumerate(kept) if k["id"] == kid)
+    if [event(c) for n, c in enumerate(picked) if n != at] != [k["event"] for n, k in enumerate(kept) if n != at]:
+        raise SystemExit("the draw no longer gives the written keys: pass the --seed and --reject they were drawn with")
+    others = [c for n, c in enumerate(picked) if n != at]
+    ids = {i for c in others for i in [*c["evidence"], *(t for t, _ in c["traps"])]}
+    # The drawn key and the one written in its place (a replace run before) both go.
+    events |= ids | {event(picked[at]), kept[at]["event"]}
+    own = [rid for i in ids for rid in picker.records[i]]
+    records |= {*own, *picker.burst_of(own)}
+    picker.quota = {picked[at]["type"]: 1}
+    picker.rng = pick_keys.random.Random(seed)
+    new, report = picker.pick(1.0)
+    if not new:
+        raise SystemExit(f"no {picked[at]['type']} candidate left for {kid}")
+    report["replaced"] = {kid: {"was": event(picked[at]), "now": event(new[0])}}
+    return [*picked[:at], new[0], *picked[at + 1 :]], report
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("folder", type=Path)
@@ -83,12 +119,20 @@ def main() -> int:
     parser.add_argument("--seed", type=int, default=20261203)
     parser.add_argument("--claude-model", default="sonnet")
     parser.add_argument("--reject", nargs="*", default=[])
+    parser.add_argument(
+        "--replace",
+        default="",
+        help="a written key id: draw its type again, keep the other keys and wordings",
+    )
     args = parser.parse_args()
     events, records, returned = seen(args.folder, args.replays)
     events |= set(args.reject)
-    target = copy(args.folder)
-    for name in WRITTEN:
-        (target / name).unlink(missing_ok=True)
+    target = args.folder.parent / "unseen" / args.folder.name
+    kept = json.loads((target / "keys.json").read_text()) if args.replace else []
+    if not args.replace:
+        target = copy(args.folder)
+        for name in WRITTEN:
+            (target / name).unlink(missing_ok=True)
     picker = pick_keys.Picker(target, args.seed)
     picker.quota = QUOTA
     check, near = picker.check, picker.near_trap
@@ -107,6 +151,8 @@ def main() -> int:
         picker.quota = QUOTA | {"single": 1 + sum(QUOTA.values()) - len(picked)}
         picker.rng = pick_keys.random.Random(args.seed)
         picked, report = picker.pick(1.0)
+    if args.replace:
+        picked, report = replace(picker, picked, kept, args.replace, events, records, args.seed)
     report["excluded"] = {
         "events": len(events),
         "records": len(records),
@@ -116,7 +162,8 @@ def main() -> int:
     pick_keys.write(picker, picked, report, prefix="u")
     questions.FLAGS = FLAGS
     questions.SECOND = 0
-    questions.write(target, args.claude_model, llm.Ledger(target.parent.parent / "usage.csv"), args.seed)
+    only = {args.replace} if args.replace else None
+    questions.write(target, args.claude_model, llm.Ledger(target.parent.parent / "usage.csv"), args.seed, only)
     print(json.dumps(report | {"folder": str(target)}, ensure_ascii=False, indent=1))
     return 0
 
