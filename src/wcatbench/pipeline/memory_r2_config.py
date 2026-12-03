@@ -205,11 +205,15 @@ def compare(want: dict[str, str], now: dict[str, Any], previous: list[dict[str, 
     return problems
 
 
-def previous_configs(runs: Path, folder: Path) -> list[dict[str, Any]]:
+def previous_configs(runs: Path, folder: Path, prefix: str = "") -> list[dict[str, Any]]:
     """Earlier stages' config.json at this size, newest first: not this folder, not a blocked one, not one moved
-    aside."""
+    aside; with a prefix, only stages whose folder name starts with it."""
     found = sorted(
-        (p for p in runs.glob("*/config.json") if p.parent != folder and not p.parent.name.startswith("aside")),
+        (
+            p
+            for p in runs.glob(f"{prefix}*/config.json")
+            if p.parent != folder and not p.parent.name.startswith("aside")
+        ),
         key=lambda p: p.stat().st_mtime,
         reverse=True,
     )

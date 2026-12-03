@@ -278,6 +278,12 @@ class DescribeConfiguration:
         (tmp_path / "aside-old" / "config.json").write_text(json.dumps({"tz": "Y"}))
         assert config.previous_configs(tmp_path, tmp_path / "stage-3") == [{"tz": "UTC"}]
 
+    def it_compares_a_retest_set_only_with_earlier_runs_of_that_set(self, tmp_path):
+        for name, bank in (("dev-run-1", "a"), ("set2-run-1", "b")):
+            (tmp_path / name).mkdir()
+            (tmp_path / name / "config.json").write_text(json.dumps({"bank_sha256": bank}))
+        assert config.previous_configs(tmp_path, tmp_path / "set2-run-2", "set2-run-") == [{"bank_sha256": "b"}]
+
     def it_accepts_only_the_changes_an_amendment_names(self):
         text = (
             "amendments:\n  - id: AM-8\n    what: bank_sha256 changed by the k22 overlay\n  - id: AM-9\n    what: x\n"
