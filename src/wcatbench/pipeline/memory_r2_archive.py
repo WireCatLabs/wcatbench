@@ -25,6 +25,7 @@ from email.utils import format_datetime
 from pathlib import Path
 from typing import Any, ClassVar
 
+from wcatbench.core.errors import PermanentError
 from wcatbench.core.jail import INSIDE_HOME, Jail
 from wcatbench.core.types import BatchReceipt, Record
 from wcatbench.stores.wcat import MESSAGE_KINDS, NOTE_FOLDERS, PROFILE, WcatStore, last_json
@@ -517,6 +518,40 @@ class R2WcatBuild:
             "steps": steps,
             "seconds": round(time.perf_counter() - started, 1),
             "bytes": sum(p.stat().st_size for p in self.root.rglob("*") if p.is_file() and not p.is_symlink()),
+            "at": datetime.now(UTC).isoformat(),
+        }
+        done.write_text(json.dumps(built, ensure_ascii=False, indent=2))
+        return built
+
+    def reembed(self, source: Path) -> dict[str, Any]:
+        """The upgrade a user runs: a copy of the store an older pinned wcat built, embedded again by this one until
+        no chat or note is left (the embedding text changes with the version, so every message is pending)."""
+        done = self.root / "built.json"
+        built = dict(json.loads(done.read_text())) if done.exists() else {}
+        if "reembedded" in built:
+            return built
+        if not self.root.exists():
+            shutil.copytree(source, self.root, symlinks=True)
+            built = dict(json.loads(done.read_text()))
+        started = time.perf_counter()
+        store = self.store()
+        runs = []
+        for command in (("tg", PROFILE, "conversations", "embed"), ("sync",)):
+            for _ in range(500):
+                mark = time.perf_counter()
+                item = store.wcat(*command, *store.step_timeout())["item"]
+                parts = [item, *(v for v in item.values() if isinstance(v, dict))]
+                left = sum(int(p["left"]) for p in parts if isinstance(p.get("left"), int | float))
+                seconds = round(time.perf_counter() - mark, 1)
+                runs.append({"command": " ".join(command[-2:]), "seconds": seconds, "left": left})
+                if not left:
+                    break
+            else:
+                raise PermanentError(f"wcat {' '.join(command)} still had work left after 500 runs")
+        built["reembedded"] = {
+            "from": str(source),
+            "runs": runs,
+            "seconds": round(time.perf_counter() - started, 1),
             "at": datetime.now(UTC).isoformat(),
         }
         done.write_text(json.dumps(built, ensure_ascii=False, indent=2))

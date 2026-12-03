@@ -77,12 +77,14 @@ rows:
 
 allowed_differences:
   - the tool sentence of the prompt
-  - wcat rows mount /opt/wcat, /opt/node, /opt/wcat-bin, and wcat's database folder through a throwaway overlay
+  - wcat rows mount /opt/wcat, /opt/node/bin/node (the program alone, AM-13), /opt/wcat-bin, and wcat's database
+    folder through a throwaway overlay
   - wcat rows' HOME is a copy of the build's HOME without run logs; wcat-b's adds ~/.agents/skills/wcat, so the
     two differ in the skill index only (wcat-a can still run `wcat skill show`, which is wcat's own behaviour)
   - wcat rows set XDG_CONFIG_HOME, XDG_STATE_HOME, XDG_DATA_HOME and XDG_CACHE_HOME to their default places
   - ceiling's /work/archive is one export mounted read-only; gate-key's workspace holds memory/context.md
-  - WCATBENCH_MEMORY_ROOTS names each row's memory for the shim; PATH adds /opt/node/bin in wcat rows
+  - WCATBENCH_MEMORY_ROOTS and WCATBENCH_MEMORY_GUIDES name each row's memory and guides for the shim; PATH adds
+    /opt/node/bin in wcat rows
   - everything else (Hermes config, toolsets, shim folder, TZ, turn cap) is the same text for every row
   - G3 checks this per question from each session's input record (memory_r2_report.compare_inputs)
 
@@ -209,9 +211,9 @@ known_risks:
 # Gate G0 compares these with each stage's config.json before any session (memory_r2_config). One key per line; a
 # key that is missing here or in the stage is a G0 problem. A change needs an amendment that names the key.
 g0:
-  wcat.version: 3.10.8
-  wcat.tools.tg-cli: 0.144.1
-  wcat.tools.mail-cli: 0.43.1
+  wcat.version: 3.10.11
+  wcat.tools.tg-cli: 0.144.2
+  wcat.tools.mail-cli: 0.43.2
   wcat.tools.files-cli: 0.6.3
   wcat.tools.whatsapp-cli: 0.55.0
   wcat.tools.max-cli: 0.129.1
@@ -375,3 +377,40 @@ amendments:
       1x keys are unchanged). New g0 keys:
       hindsight.version, hindsight.llm, hindsight.embeddings, hindsight.reranker, hindsight.text_search_language,
       memory_bank.commit, memory_bank.curated_by, memory_bank.sha256.
+  - id: AM-13
+    date: 2026-12-03
+    ruling: none yet; coordinator task 2026-12-03, re-measure wcat-a and wcat-b on wcat 3.10.11
+    what: >-
+      wcat moves to npm @wirecat/wirecat 3.10.11 (cli-core 3.10.1: search matches a message by chat title, sender and
+      local date, embeddings carry the header line, excerpts start at the matching place; skill fixes from 3.10.10),
+      with the companion CLIs of today: wcat.version 3.10.8 -> 3.10.11, wcat.tools.tg-cli 0.144.1 -> 0.144.2,
+      wcat.tools.mail-cli 0.43.1 -> 0.43.2 (files-cli, whatsapp-cli and max-cli unchanged). Each pinned wcat now has its
+      own install (tools/wcat-3.10.11), store and HOMEs (stores/<size>/wcat-3.10.11), so the 3.10.8 ones stay as they
+      were. The store is not built again: a copy of the 3.10.8 store is embedded again by 3.10.11, as a user upgrading
+      runs it (`tg conversations embed`, then `sync`, each until nothing is left; stage.py reembed, time and runs in
+      built.json), and wcat-b's HOME gets the skill 3.10.11 installs. Harness fix found doing it: the wcat jails mounted
+      the whole node bin folder, which holds the owner's global wcat-wirecat; with it first on PATH, `wcat skill
+      install` ran the owner's copy (3.10.8) instead of the pinned one. They now mount only the node program, and the
+      skill install must report the pinned version. Sessions were not affected: their PATH starts with the shim folder,
+      whose wcat-wirecat points at the pinned install. The 3.10.8 runs installed wcat-b's skill while the owner's
+      global was also 3.10.8 (since 2026-12-02 11:09 +01:00); the earlier 3.4.0 stages' skill came from whatever the
+      owner had installed then. Counting rule (all rows, all sizes): a Hermes
+      skill page (skill_view, skills_list) adds no output pages in the big-output form; it still counts as orientation
+      as before. An 18,172-character `hermes-agent` page had cost wcat-a two calls at 10x and gate-none one at 1x
+      (final review of FULL-31-new-wcat and 10x, MAJOR-1). In the 1,775 finished sessions of 2026-12-03 the pages over
+      12,000 characters were Hermes' bundled google-workspace (72 views, gate-none), xurl (2, gate-none) and
+      hermes-agent (5, wcat-a), and mem0-b's own mem0-cli skill (1); wcat-b's wcat skill never went over, so the rule
+      gives the product nothing a rival does not get (the scored row it helps is wcat-a, through Hermes' own page).
+      counting_sha256 changes with it; every reused session is counted again, and the write-up shows the old and new
+      numbers side by side. G3 lets WCATBENCH_MEMORY_GUIDES differ between rows, as it lets the memory roots: AM-11's
+      sessions set it, the reused older ones do not carry it. New sessions run in their own families
+      (runs/<size>/wcat-3111-<size>, stage.py --family) with their own canary, HALT.md and reviews; the other rows'
+      finished trials are hard-linked into the family's repeat folders, which the stage reuses read-only and counts
+      again, so they are judged on the same sheets. Only wcat-a and wcat-b get new sessions;
+      the other rows' Moscow sessions of 2026-12-02 are reused and judged again on joint sheets. Drift from main since
+      those sessions: prompt.sha256 21b62c1f… -> 1674c54f… (AM-11 added the hindsight-b and memory-bank-b tool
+      sentences; the wcat rows' prompt text is byte for byte the same) and counting_sha256 (AM-11's Memory Bank guide
+      reads, no other row's count). AM-12 (branch feat/memory-r2-rivals-3, commit 1f5f4d2) counts `--version`, `-V`
+      and `instructions` as orientation; this branch takes the same counting code so every row is counted alike, and
+      the reports count every session (new and reused) with it. Whichever of AM-12 and AM-13 merges second carries
+      the other's counting_sha256 unchanged.

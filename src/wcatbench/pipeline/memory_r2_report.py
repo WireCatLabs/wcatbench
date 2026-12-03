@@ -277,7 +277,8 @@ SHEET_TELLS = (
     "hermes",
 )
 SHELL_WORDS = frozenset({"cd", "ls", "cat", "echo", "head", "tail", "for", "do", "done", "if", "then", "fi", "true"})
-ALLOWED_ENV = ("PATH", "WCATBENCH_MEMORY_ROOTS", "XDG_")
+# Per-row shim settings, like the memory roots; AM-11 added the guides, which reused older sessions do not carry.
+ALLOWED_ENV = ("PATH", "WCATBENCH_MEMORY_ROOTS", "WCATBENCH_MEMORY_GUIDES", "XDG_")
 
 
 def tells(results: list[dict[str, Any]]) -> set[str]:

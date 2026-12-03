@@ -75,6 +75,10 @@ def describe_classify_piece():
             ("cat /etc/hostname", MemoryView(), "free"),
             ("hindsight memory recall me смета", HINDSIGHT, "memory"),
             ("hindsight memory --help", HINDSIGHT, "orientation"),
+            ("mempalace --version", HINDSIGHT, "orientation"),
+            ("mempalace instructions search", HINDSIGHT, "orientation"),
+            ("bm project --help", HINDSIGHT, "orientation"),
+            ("mempalace search смета", HINDSIGHT, "memory"),
             ("rg смета", HINDSIGHT, "free"),
             ("rg смета memory-bank", BANK, "memory"),
             ("cat /work/memory-bank/decisions/ADR-001.md", BANK, "memory"),
@@ -111,6 +115,14 @@ def describe_count_session():
         assert (count.memory, count.orientation, count.counted) == (4, 1, 4)
         assert count.counted_big == 3 + 3
         assert not count.over_stop
+
+    def it_adds_no_output_pages_for_a_hermes_skill_page(tmp_path: Path):
+        db = state(
+            tmp_path / "state.db",
+            [("skill_view", "hermes-agent", 18_172, 1.0, 2.0), ("terminal", "wcat search all x", 100, 3.0, 4.0)],
+        )
+        count = count_session(db, tmp_path / "none.jsonl", WCAT)
+        assert (count.orientation, count.counted, count.counted_big) == (1, 1, 1)
 
     def it_flags_a_session_over_the_stop(tmp_path: Path):
         calls = [("terminal", f"wcat search all q{n}", 10, float(n), n + 0.5) for n in range(11)]

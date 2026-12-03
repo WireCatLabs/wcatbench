@@ -24,6 +24,7 @@ from wcatbench.pipeline.memory_r2 import (
     ROWS,
     SESSION_TZ,
     STORES,
+    WCAT_LABEL,
     WCAT_PREFIX,
     folder_digest,
     prompt_hash,
@@ -101,7 +102,7 @@ def effective(rows: list[str], dataset: Path, size: str, agent: dict[str, str]) 
         "bank_sha256": bank_sha(dataset),
     }
     if "wcat" in kinds:
-        built = STORES / size / "wcat" / "store" / "built.json"
+        built = STORES / size / WCAT_LABEL / "store" / "built.json"
         out["wcat"] = {
             "version": package_version("wirecat"),
             "tools": {
