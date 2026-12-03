@@ -54,6 +54,9 @@ SHIMS = Path(os.environ.get("WCATBENCH_R2_SHIMS", str(TOOLS / "shim")))
 LAUNCHER = TOOLS / "launcher"
 NODE = Path(os.environ.get("WCATBENCH_NODE", "/home/leemour/.nvm/versions/node/v24.19.0"))
 STORES = ROOT / "stores"
+# Only the node program: the whole bin folder held the owner's global wcat-wirecat, which wcat's dispatcher found on
+# PATH and ran in place of the pinned one (a 3.10.11 round searched with the owner's 3.10.8; AM-13).
+NODE_MOUNT = (NODE / "bin" / "node", "/opt/node/bin/node")
 RUNS = ROOT / "runs"
 
 SHIM_INSIDE = "/opt/shim"
@@ -351,6 +354,9 @@ class R2Round:
         if done.returncode != 0:
             raise PermanentError(f"wcat skill install failed: {done.stdout[-400:]} {done.stderr[-400:]}")
         reply = last_json(done.stdout)
+        pinned = json.loads((WCAT_PREFIX / "node_modules/@wirecat/wirecat/package.json").read_text())["version"]
+        if reply.get("item", {}).get("version") != pinned:
+            raise PermanentError(f"wcat skill install ran another wcat than the pinned {pinned}: {reply}")
         (home.parent / "wcat-b.skill-install.json").write_text(json.dumps(reply, ensure_ascii=False, indent=1))
         return reply
 
@@ -359,7 +365,7 @@ class R2Round:
         return Jail(
             read_only_at=(
                 (WCAT_PREFIX, "/opt/wcat"),
-                (NODE, "/opt/node"),
+                NODE_MOUNT,
                 (LAUNCHER, LAUNCHER_INSIDE),
                 (SHIMS, SHIM_INSIDE),
             ),
@@ -421,7 +427,7 @@ class R2Round:
             read_only_at += ((self.relay.folder, RELAY_INSIDE),)
         if row.kind == "wcat":
             env |= wcat_env()
-            read_only_at += ((WCAT_PREFIX, "/opt/wcat"), (NODE, "/opt/node"), (LAUNCHER, LAUNCHER_INSIDE))
+            read_only_at += ((WCAT_PREFIX, "/opt/wcat"), NODE_MOUNT, (LAUNCHER, LAUNCHER_INSIDE))
             overlays = ((self.wcat_root / "home" / ".local/share/WireCat", DB_INSIDE),)
         return Tools(
             writable=((home, INSIDE_HOME),),
