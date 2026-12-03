@@ -618,6 +618,7 @@ amendments:
       (WCATBENCH_R2_WCAT_VERSION, tools/wcat-<version> with the companion CLIs current on npm at install time, its
       store re-embedded from the 3.10.8 copy as in AM-13) and runs wcat-b in the family retest-<version>: the dev set
       once per size and set 2 three times per size, sessions 5 at a time, judged by the frozen judges with the
-      calibrations of their sets, and printed against mem0-b's sessions on the same questions. In retest families G0
+      calibrations of their sets, and printed against mem0-b's sessions on the same questions. A retest family stands on
+      the unseen family's reviewed pilot (reviews/stage-1-unseen.md) plus its own canary per size. In retest families G0
       records the wcat.* versions of the install instead of comparing them with the round's 3.10.11. mem0-b runs set 2
       once per size when it is frozen (family unseen2).

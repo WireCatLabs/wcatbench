@@ -479,7 +479,9 @@ def gate_files(
         if not done.get("passed") or not set(questions) <= set(done.get("questions", [])):
             problems.append(f"calibration not passed for these questions: {calibration}")
     if number > 1:
-        review = ROOT / "reviews" / f"stage-{number - 1}-{runs.name}.md"
+        # A retest family runs the reviewed unseen setup with another pinned wcat; its own canary checks the install.
+        family = "unseen" if runs.name.startswith("retest-") else runs.name
+        review = ROOT / "reviews" / f"stage-{number - 1}-{family}.md"
         if not review.exists() or not review.read_text().startswith("verdict: go"):
             problems.append(f"no go review for stage {number - 1}: {review}")
     return problems

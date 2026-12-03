@@ -232,24 +232,25 @@ def table(version: str, family: str) -> str:
     lines = [
         f"# Retest of wcat {version} (AM-21), {datetime.now(UTC).date()}",
         "",
-        "wcat-b against mem0-b on the same questions; out of 8; Pass@5 with source, big-output form; Acc@10 with",
-        "source; mean (min–max) over runs. mem0-b's numbers are its own sessions, judged on their own sheets.",
+        f"wcat-b {version} against mem0-b, and against wcat-b 3.10.11 where it ran, on the same questions; out of 8;",
+        "Pass@5 with source, big-output form, then Acc@10 with source; mean (min–max) over runs. The other rows are",
+        "their own sessions, judged on their own sheets. Runs: this version / mem0-b / 3.10.11.",
         "",
-        "| Set | Size | Judge | wcat-b Pass@5 | mem0-b Pass@5 | wcat-b Acc@10 | mem0-b Acc@10 | runs |",
-        "|---|---|---|---|---|---|---|---|",
+        "| Set | Size | Judge | Pass@5 | mem0-b | 3.10.11 | Acc@10 | mem0-b | 3.10.11 | runs |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for name, (_bank, runs) in SETS.items():
         mem_bank, mem_reports = MEM0[name]
         for size in SIZES:
             mine = [RUNS / size / family / f"{name}-run-{n}" / "REPORT.md" for n in range(1, runs + 1)]
             ours = [s for s in (scores(p, "wcat-b") for p in mine) if s]
-            theirs = [scores(RUNS / size / mem_bank / r / "REPORT.md", "mem0-b") for r in mem_reports]
-            theirs = [s for s in theirs if s]
+            mem = [RUNS / size / mem_bank / r / "REPORT.md" for r in mem_reports]
+            theirs = [s for s in (scores(p, "mem0-b") for p in mem) if s]
+            old = [s for s in (scores(p, "wcat-b") for p in mem) if s]
             for judge in ("claude", "gpt"):
+                cells = [cell([s[judge][k] for s in group]) for k in (0, 1) for group in (ours, theirs, old)]
                 lines.append(
-                    f"| {name} | {size} | {judge} | {cell([s[judge][0] for s in ours])} | "
-                    f"{cell([s[judge][0] for s in theirs])} | {cell([s[judge][1] for s in ours])} | "
-                    f"{cell([s[judge][1] for s in theirs])} | {len(ours)} / {len(theirs)} |"
+                    f"| {name} | {size} | {judge} | {' | '.join(cells)} | {len(ours)} / {len(theirs)} / {len(old)} |"
                 )
     return "\n".join(lines) + "\n"
 
