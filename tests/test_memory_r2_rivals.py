@@ -214,8 +214,13 @@ def describe_hindsight():
             ["memory", "list", "me", "--out", "copy.json"],
             ["--api-key", "k", "memory", "recall", "me", "q"],
             ["config", "set", "api_url", "x"],
+            ["memory", "reflect", "me", "q", "-s", "/etc/hostname"],
+            ["memory", "reflect", "me", "q", "-s/etc/hostname"],
+            ["memory", "reflect", "me", "q", "--schema=/etc/hostname"],
+            ["memory", "recall", "me", "q", "--schema", "/etc/hostname"],
         ):
             assert verb_of(tool, argv).startswith("refused:"), argv
+        assert verb_of(tool, ["memory", "list", "me", "-s", "20"]) == "memory list"
 
 
 def describe_memory_bank_curation():

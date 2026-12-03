@@ -107,6 +107,8 @@ RIVAL_BYPASS = {
         "hindsight -o json memory retain me x",
         "hindsight memory recall me смета -p other",
         "hindsight memory recall me смета --api-url https://example.com",
+        "hindsight memory reflect me смета -s /etc/hostname",
+        "hindsight memory reflect me смета --schema=/etc/hostname",
     ],
     "mempalace": [
         "mempalace mine /tmp",

@@ -292,7 +292,9 @@ READS = {
 }
 GLOBALS = {"-o": 1, "--output": 1, "-v": 0, "--verbose": 0}
 # Another server or profile would take the call elsewhere; a file output would write on the host.
-FORBIDDEN = frozenset({"-p", "--profile", "--api-url", "--api-key", "--out"})
+FORBIDDEN = frozenset({"-p", "--profile", "--api-url", "--api-key", "--out", "--schema"})
+# reflect's schema is a host path the server would read (review stage-1-rivals-hindsight, BLOCKER-1).
+VERB_FORBIDDEN = {"memory reflect": frozenset({"-s", "--schema"})}
 
 
 def relay_tool(root: Path) -> Tool:
@@ -308,4 +310,5 @@ def relay_tool(root: Path) -> Tool:
         globals=GLOBALS,
         forbidden=FORBIDDEN,
         subverbs=READS,
+        verb_forbidden=VERB_FORBIDDEN,
     )

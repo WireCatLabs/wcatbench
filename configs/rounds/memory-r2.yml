@@ -382,12 +382,17 @@ amendments:
       hindsight.version, hindsight.llm, hindsight.embeddings, hindsight.reranker, hindsight.text_search_language,
       memory_bank.commit, memory_bank.curated_by, memory_bank.sha256.
       Addendum, hindsight-b sessions (2026-12-03): the 1x store is built (773 documents, 3,526 facts, 8,302
-      observations, 0 failed operations). One recall reranks 300 candidates on the CPU for 78 to 106 s. The server now sets
-      Hindsight's own HINDSIGHT_API_RERANKER_LOCAL_BUCKET_BATCHING: on 3 queries the results were the same facts in the
+      observations, 0 failed operations). One recall reranks 300 candidates on the CPU for 93 to 106 s. The server now sets
+      Hindsight's own HINDSIGHT_API_RERANKER_LOCAL_BUCKET_BATCHING, opt-in and not its default (a deviation): on 3 queries the results were the same facts in the
       same order, in 51 to 61 s. Sessions run one at a time (other rows: 5), so recalls do not wait for each other
       past the relay's 180 s. The row runs in runs/1x/rivals-hindsight with its own canary, pilot and review.
       The canary's stop test reads with `hindsight memory list`: twelve recalls in one command pass Hermes' 300 s limit
       for a command, which also holds in the sessions.
+      The relay refuses `--schema` and, on `memory reflect`, `-s`: reflect reads that path on the host (review
+      stage-1-rivals-hindsight, BLOCKER-1); a canary probe checks it. `memory reflect` stays allowed, but on this CPU
+      the CLI gives up after its built-in 120 s ("Cannot connect to Hindsight API", exit 1; 2 tries on 2026-12-03,
+      no setting changes it), so a reflect is a counted call with no answer; reflect calls are counted per run.
+      Hindsight's own LLM tokens and bank stats are read before and after each run (rivals/hindsight-usage.py).
   - id: AM-13
     date: 2026-12-03
     ruling: none yet; coordinator task 2026-12-03, re-measure wcat-a and wcat-b on wcat 3.10.11
