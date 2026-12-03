@@ -4,7 +4,8 @@
    from the 3.10.8 copy (as in AM-13). Both are done once per version.
 2. Pauses the Hindsight runs (they compete for the CPU) and resumes them at the end.
 3. Runs wcat-b in the family retest-<version>, 5 sessions at a time: the dev set (data/unseen, u01-u08) once per size,
-   and set 2 (data/unseen2, v01-v08) three times per size once that set is frozen. It never prints set 2's questions.
+   and set 2 (data/heldout-2, 8 questions at 1x, 16 at 10x) three times per size once that set is frozen. It never
+   prints set 2's questions.
 4. Prints wcat-b against mem0-b's sessions on the same questions and writes it to runs/RETEST-<version>.md.
 
 A finished stage is not run again: a rerun with the same version only prints the table.
@@ -36,11 +37,11 @@ RUNS = ROOT / "runs"
 LOGS = ROOT / "rivals" / "logs"
 SIZES = ("1x", "10x")
 COMPANIONS = ("tg-cli", "mail-cli", "files-cli", "whatsapp-cli", "max-cli")
-SETS = {"dev": ("unseen", 1), "set2": ("unseen2", 3)}
+SETS = {"dev": ("unseen", 1), "set2": ("heldout-2", 3)}
 # mem0-b's sessions on the same questions, judged in their own stages.
 MEM0 = {
     "dev": ("unseen", ["stage-2-unseen", "stage-2-unseen-run-1", "stage-2-unseen-run-2"]),
-    "set2": ("unseen2", ["stage-2-unseen2"]),
+    "set2": ("heldout-2", ["stage-2-heldout-2"]),
 }
 HINDSIGHT_UNIT = "wcat-r2-hindsight-runs"
 HINDSIGHT_SCRIPT = ROOT / "rivals" / "hindsight-runs.sh"
@@ -232,7 +233,8 @@ def table(version: str, family: str) -> str:
     lines = [
         f"# Retest of wcat {version} (AM-21), {datetime.now(UTC).date()}",
         "",
-        f"wcat-b {version} against mem0-b, and against wcat-b 3.10.11 where it ran, on the same questions; out of 8;",
+        f"wcat-b {version} against mem0-b, and against wcat-b 3.10.11 where it ran, on the same questions. Counts of",
+        "questions: the dev set has 8, set 2 has 8 at 1x and 16 at 10x.",
         "Pass@5 with source, big-output form, then Acc@10 with source; mean (min–max) over runs. The other rows are",
         "their own sessions, judged on their own sheets. Runs: this version / mem0-b / 3.10.11.",
         "",

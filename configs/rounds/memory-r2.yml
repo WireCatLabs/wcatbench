@@ -624,4 +624,7 @@ amendments:
       once per size when it is frozen (family unseen2). mem0-b on set 2 also stands on reviews/stage-1-unseen.md plus its own
       canary per size: a pilot on set 2 would spend held-out questions, and the harness and rows are the ones that
       pilot reviewed. In a retest family each set's stages compare G0 only with earlier runs of the same set, since the
-      two sets have different bank_sha256 by design.
+      two sets have different bank_sha256 by design. Set 2 as run is data/heldout-2/<size> (h01-h08 at 1x, h01-h16 at
+      10x after a swap of h06; frozen 2026-12-03 18:42, family heldout-2), the writer's final reviewed set. An earlier
+      draw, data/unseen2 (v01-v08), was frozen at 1x only and run at 1x by mistake (family unseen2 and retest
+      set2-run-1..3 at 17:30); those results are superseded, kept aside and never reported.
