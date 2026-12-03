@@ -48,7 +48,8 @@ from wcatbench.stores.wcat import last_json
 ROOT = Path(os.environ.get("WCATBENCH_R2_ROOT", "/home/leemour/.cache/wcat-bench2"))
 TOOLS = ROOT / "tools"
 # Each pinned wcat has its own install, store and HOMEs, so a round on one version never rebuilds another's (AM-13).
-WCAT_LABEL = "wcat-3.10.11"
+# A retest pins another version by name (scripts/memory-r2/retest.py, AM-21); the round's own is 3.10.11.
+WCAT_LABEL = f"wcat-{os.environ.get('WCATBENCH_R2_WCAT_VERSION', '3.10.11')}"
 WCAT_PREFIX = TOOLS / WCAT_LABEL
 # A stage family that runs beside another session's stages keeps its own shim folder, so writing the shims for its
 # rows never changes the folder the other session's running jails mount.

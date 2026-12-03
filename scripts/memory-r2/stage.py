@@ -64,10 +64,13 @@ def runs_of(args: argparse.Namespace) -> Path:
 
 
 def calibration_of(args: argparse.Namespace) -> Path:
-    """Judge calibration is per size and shared by every family (it depends on the keys, not the rows); the unseen
-    keys are another bank, so their family keeps its own."""
-    if Path(args.dataset).parent.name == "unseen":
+    """Judge calibration is per size and shared by every family (it depends on the keys, not the rows); each unseen
+    set is another bank, so a family keeps its own per set (`calibration` for the first, `calibration-<set>` after)."""
+    bank = Path(args.dataset).parent.name
+    if bank == "unseen":
         return runs_of(args) / "calibration"
+    if bank.startswith("unseen"):
+        return runs_of(args) / f"calibration-{bank}"
     return ROOT / "runs" / args.size / "calibration"
 
 
@@ -395,7 +398,11 @@ def configuration(args: argparse.Namespace, folder: Path, rows: list[str]) -> li
     )
     text = config_.ROUND_CONFIG.read_text()
     previous = config_.previous_configs(runs_of(args), folder)
-    drift = config_.compare(config_.declared(text), now, previous)
+    declared = config_.declared(text)
+    if args.family.startswith("retest-"):
+        # A retest family runs one pinned wcat by version (AM-21): its install is recorded, not the round's 3.10.11.
+        declared = {k: v for k, v in declared.items() if not k.startswith("wcat.")}
+    drift = config_.compare(declared, now, previous)
     if args.amendment:
         if not config_.amendment_text(text, args.amendment):
             drift.append(f"--amendment {args.amendment} is not in {config_.ROUND_CONFIG}")
@@ -472,7 +479,9 @@ def gate_files(
         if not done.get("passed") or not set(questions) <= set(done.get("questions", [])):
             problems.append(f"calibration not passed for these questions: {calibration}")
     if number > 1:
-        review = ROOT / "reviews" / f"stage-{number - 1}-{runs.name}.md"
+        # A retest family runs the reviewed unseen setup with another pinned wcat; its own canary checks the install.
+        family = "unseen" if runs.name.startswith("retest-") else runs.name
+        review = ROOT / "reviews" / f"stage-{number - 1}-{family}.md"
         if not review.exists() or not review.read_text().startswith("verdict: go"):
             problems.append(f"no go review for stage {number - 1}: {review}")
     return problems

@@ -602,3 +602,23 @@ amendments:
       round (coordinator 2026-12-03), reported as mean and min-max. These 16 questions stay held out: no change to
       wcat (search, output, skill or prompt) may be chosen, tuned or tested on them or on their transcripts; a fix
       found from them is checked on other questions first, and these are asked again only as a held-out check.
+
+  - id: AM-21
+    date: 2026-12-03
+    ruling: the owner, through the coordinator 2026-12-03 (fix wcat fast and retest)
+    what: >-
+      Replaces AM-20's hold. The 16 unseen questions (data/unseen/<size>, u01-u08) become the dev set: people fixing
+      wcat may now read them, their keys and the transcripts, and test fixes on them. Their AM-20 results stand as
+      measured before anyone read them; any result on them after 2026-12-03 is a dev-set result and is reported as
+      such, never as unseen. A second set (data/unseen2/<size>, v01-v08) is drawn by another agent with the same
+      picker (--set unseen2 --prefix v --also-seen data/unseen/<size>, so it shares nothing with the 31 keys or the
+      dev set), reviewed and frozen the same way; the agent that runs retests never reads its keys or questions, and
+      no change to wcat may be chosen or tested on it. Its exclusion uses the same replayed queries as AM-20, not the
+      dev set's transcripts, which is a limit. A retest (scripts/memory-r2/retest.py) pins one wcat version by name
+      (WCATBENCH_R2_WCAT_VERSION, tools/wcat-<version> with the companion CLIs current on npm at install time, its
+      store re-embedded from the 3.10.8 copy as in AM-13) and runs wcat-b in the family retest-<version>: the dev set
+      once per size and set 2 three times per size, sessions 5 at a time, judged by the frozen judges with the
+      calibrations of their sets, and printed against mem0-b's sessions on the same questions. A retest family stands on
+      the unseen family's reviewed pilot (reviews/stage-1-unseen.md) plus its own canary per size. In retest families G0
+      records the wcat.* versions of the install instead of comparing them with the round's 3.10.11. mem0-b runs set 2
+      once per size when it is frozen (family unseen2).
