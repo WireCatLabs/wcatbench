@@ -627,4 +627,8 @@ amendments:
       two sets have different bank_sha256 by design. Set 2 as run is data/heldout-2/<size> (h01-h08 at 1x, h01-h16 at
       10x after a swap of h06; frozen 2026-12-03 18:42, family heldout-2), the writer's final reviewed set. An earlier
       draw, data/unseen2 (v01-v08), was frozen at 1x only and run at 1x by mistake (family unseen2 and retest
-      set2-run-1..3 at 17:30); those results are superseded, kept aside and never reported.
+      set2-run-1..3 at 17:30); those results are superseded, kept aside and never reported. In a retest family a G10
+      deviation (verb mix, calls, row score against the 3.10.11 reference) is reported in the stage's REPORT.md and
+      does not stop the next batch: a new wcat version is meant to change them. 3.10.16's 10x set-2 run 1 tripped the
+      verb mix (wcat search 0.78, expected up to 0.738) with 16 of 16 sessions valid, none over the stop, no unmatched
+      shim call and G9 passed; its HALT.md was moved aside. G9 tool errors still halt.

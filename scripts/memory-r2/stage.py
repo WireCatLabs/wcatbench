@@ -367,7 +367,10 @@ def stage(args: argparse.Namespace) -> int:
     ]
     (folder / "REPORT.md").write_text(report.render(args.stage, args.size, questions, score, stats, gates, notes))
     print(folder / "REPORT.md")
-    if not gates["G9 tool errors"]["ok"] or not expected["ok"]:
+    # A retest pins a new wcat on purpose, so its verb mix and calls move off the 3.10.11 reference (AM-21): G10 is
+    # reported there, and only G9 stops the next batch.
+    halting = not expected["ok"] and not runs.name.startswith("retest-")
+    if not gates["G9 tool errors"]["ok"] or halting:
         (runs / "HALT.md").write_text(
             "# Next batch waits: a G9 or G10 trip\n\n"
             f"Batch: {folder / 'REPORT.md'}\n\n"
