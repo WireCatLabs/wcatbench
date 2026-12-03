@@ -52,8 +52,11 @@ class Tool:
     forbidden: frozenset[str] = frozenset()
     # A CLI that writes its own config (mem0-cli saves the key it was given) gets a HOME removed with the relay.
     temporary_home: bool = False
-    # A CLI with command groups (`hindsight memory recall <bank> …`): the read subcommands of each group.
+    # A CLI with command groups (`hindsight memory recall <bank> …`): the read subcommands of each group. A verb with
+    # no entry here is a plain command (`bm grep`).
     subverbs: dict[str, frozenset[str]] = field(default_factory=dict)
+    # A third level where a subcommand group mixes reads and writes (`bm tool project list` vs `create`).
+    nested: dict[str, frozenset[str]] = field(default_factory=dict)
 
 
 HELP = frozenset({"-h", "--help", "-V", "--version"})
@@ -74,9 +77,12 @@ def verb_of(tool: Tool, argv: list[str]) -> str:
     if n >= len(argv):
         return "help"
     verb = argv[n]
+    # Help on any command prints usage and reads no memory (review stage-1-rivals-3: `bm project --help` was refused).
+    if any(w.split("=", 1)[0] in HELP for w in argv[n + 1 :]):
+        return "help"
     if verb not in tool.reads:
         return f"refused: {verb}"
-    if tool.subverbs:
+    if verb in tool.subverbs:
         if any(w.split("=", 1)[0] in HELP for w in argv[n + 1 :]):
             return "help"
         rest, skip = [], 0
@@ -89,15 +95,40 @@ def verb_of(tool: Tool, argv: list[str]) -> str:
                 rest.append(word)
         if not rest or rest[0] == "help":
             return "help"
+        # The subcommand words follow the verb with no option between: `bm tool project --name list create` is a
+        # create whose name is "list" (review stage-1-rivals-3, round 3, BLOCKER-2).
+        depth = 2 if f"{verb} {rest[0]}" in tool.nested else 1
+        if argv[n + 1 : n + 1 + depth] != rest[:depth]:
+            return f"refused: options before the {verb} subcommand"
         if rest[0] not in tool.subverbs.get(verb, frozenset()):
             return f"refused: {verb} {rest[0]}"
         verb = f"{verb} {rest[0]}"
+        if verb in tool.nested and (len(rest) < 2 or rest[1] not in tool.nested[verb]):
+            return f"refused: {verb} {rest[1] if len(rest) > 1 else ''}".rstrip()
+        if verb in tool.nested:
+            verb = f"{verb} {rest[1]}"
     for word in argv[n + 1 :]:
         flag = word.split("=", 1)[0]
         short = [f for f in tool.forbidden if len(f) == 2 and word.startswith(f) and not word.startswith("--")]
         if flag in tool.forbidden or short:
             return f"refused: option {flag}"
     return verb
+
+
+def mask(text: str, secrets: tuple[str, ...], least: int = 8) -> str:
+    """Every run of 8 or more characters that starts a secret, masked: a CLI's help may print the key's first 30
+    characters (`supermemory --help`, review rivals-hosted SEC-1)."""
+    for secret in secrets:
+        if len(secret) < least:
+            continue
+        start = text.find(secret[:least])
+        while start >= 0:
+            end = start + least
+            while end < len(text) and end - start < len(secret) and text[end] == secret[end - start]:
+                end += 1
+            text = text[:start] + "***" + text[end:]
+            start = text.find(secret[:least], start + 3)
+    return text
 
 
 @dataclass
@@ -113,8 +144,15 @@ class Relay:
         verb = verb_of(tool, argv)
         help_at = next((n for n, word in enumerate(argv) if word.split("=", 1)[0] in HELP), None)
         if verb == "help" and help_at is not None:
-            # Words after a help flag never reach the real CLI (review stage-3-joint SEC-1: `ov --version rm …`).
-            argv = argv[: help_at + 1]
+            # Only the command words and the help flag reach the real CLI: words after it could be a command
+            # (review stage-3-joint SEC-1: `ov --version rm …`), and typer takes `--help` as an option's value, so
+            # `tool move x --destination --help` would move a note (review stage-1-rivals-3 BLOCKER-1).
+            words = []
+            for word in argv[:help_at]:
+                if word.startswith("-"):
+                    break
+                words.append(word)
+            argv = [*words, argv[help_at].split("=", 1)[0]]
         if verb.startswith("refused:"):
             why = verb.removeprefix("refused: ")
             return {"code": 2, "stdout": "", "stderr": f"{name} {why}: this benchmark allows only reading memory\n"}
@@ -131,9 +169,7 @@ class Relay:
             out, err, code = done.stdout, done.stderr, done.returncode
         except subprocess.TimeoutExpired:
             out, err, code = "", f"{name}: no answer in {self.timeout} s\n", 124
-        for secret in tool.secrets:
-            out, err = out.replace(secret, "***"), err.replace(secret, "***")
-        return {"code": code, "stdout": out, "stderr": err}
+        return {"code": code, "stdout": mask(out, tool.secrets), "stderr": mask(err, tool.secrets)}
 
     def start(self) -> None:
         relay = self

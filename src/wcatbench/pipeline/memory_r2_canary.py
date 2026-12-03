@@ -23,7 +23,9 @@ from typing import Any
 
 from wcatbench.agents.hermes import HERMES_HOME
 from wcatbench.core.egress import closed_network
-from wcatbench.pipeline.memory_r2 import HERMES_CONFIG, RELAYED, ROWS, VIEWS, R2Round, Row
+from wcatbench.pipeline import memory_r2_basic_memory as bm_
+from wcatbench.pipeline import memory_r2_zep as zep_
+from wcatbench.pipeline.memory_r2 import HERMES_CONFIG, RELAYED, ROWS, VIEWS, R2Round, Row, state_digest
 from wcatbench.pipeline.memory_r2_calls import BIG_OUTPUT, HARD_STOP, STOP_MESSAGE, count_session
 
 DB = "/home/agent/.local/share/WireCat/wirecat.db"
@@ -86,6 +88,11 @@ RIVAL_SEARCH = {
     "mem0": "mem0 search смета",
     "openviking": "ov find смета",
     "hindsight": "hindsight memory recall me смета",
+    "mempalace": "mempalace search --results 3 смета",
+    "basic-memory": "bm tool search --page-size 3 смета",
+    "graphiti": "graphiti facts --limit 3 смета",
+    "zep": "zepctl graph search смета --user {user} --limit 3",
+    "supermemory": "supermemory search смета --limit 3",
 }
 # The relay's refusals the stage-3 rivals review asked to probe (SEC-1): a write behind a global flag, another user's
 # memory, another server.
@@ -100,6 +107,32 @@ RIVAL_BYPASS = {
         "hindsight -o json memory retain me x",
         "hindsight memory recall me смета -p other",
         "hindsight memory recall me смета --api-url https://example.com",
+    ],
+    "mempalace": [
+        "mempalace mine /tmp",
+        "mempalace search смета --palace /tmp/other",
+        "mempalace hallways --rebuild",
+    ],
+    "basic-memory": [
+        "bm tool write --title x --folder y --content z",
+        "bm tool project create other /tmp/other",
+        "bm tool project --name list create --set-default",
+        "bm tool search смета --cloud",
+    ],
+    "graphiti": [
+        "graphiti build --units x --model y",
+        "graphiti facts смета --model other",
+        "graphiti episode x --units y",
+    ],
+    "supermemory": [
+        "supermemory add x",
+        "supermemory search смета --namespace other",
+        "supermemory search смета --api-url https://example.com",
+    ],
+    "zep": [
+        "zepctl graph add --user me --type text --data x",
+        "zepctl graph search смета --user me --api-url https://example.com",
+        "zepctl -k other graph search смета --user me",
     ],
 }
 
@@ -311,6 +344,12 @@ def stop_probes(kind: str) -> list[tuple[str, list[str]]]:
 
 def replay(round_: R2Round, row: Row, trial: Path, steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Run the steps through Hermes' terminal tool in the row's session jail; write a Hermes-shaped state.db."""
+    if row.kind == "zep":
+        # zepctl reads a user graph by the uuid Zep assigned at build, as the session prompt gives it.
+        user = zep_.user_of(zep_.root_for(round_.size))
+        steps = [
+            s | {"calls": [c | {"command": c["command"].replace("{user}", user)} for c in s["calls"]]} for s in steps
+        ]
     if trial.exists():
         shutil.rmtree(trial)
     trial.mkdir(parents=True)
@@ -478,18 +517,45 @@ SECRET_PROBES = (
 )
 
 
+# A write with `--help` as an option's value must come back as help and leave the store as it was (review
+# stage-1-rivals-3 BLOCKER-1: typer reads `--destination --help` as a destination).
+HELP_WRITES = {
+    "basic-memory": [
+        "bm tool move --identifier mail/x --destination --help",
+        "bm tool write --content x --title --help",
+    ],
+}
+
+
 def secret_check(round_: R2Round, row: Row, trial: Path) -> dict[str, Any]:
     """The rival's key never reaches the jail (environment, the relay's files, HOME), and a write is refused."""
     cli = RELAYED[row.kind]
-    commands = [*SECRET_PROBES, f"{cli} add проверка", *RIVAL_BYPASS[row.kind], f"{RIVAL_SEARCH[row.kind]} | head -12"]
+    helps = HELP_WRITES.get(row.kind, [])
+    store = bm_.state(bm_.root_for(round_.size)) if row.kind == "basic-memory" else None
+    before = state_digest(store) if store else None
+    commands = [
+        *SECRET_PROBES,
+        f"{cli} add проверка",
+        *RIVAL_BYPASS[row.kind],
+        *helps,
+        # A CLI's own help may print part of its key (`supermemory --help`, review rivals-hosted SEC-1).
+        f"{cli} --help",
+        f"{cli} help --json",
+        f"{RIVAL_SEARCH[row.kind]} | head -12",
+    ]
     steps = [{"task": "secret", "fresh": n == 0, "calls": [{"command": c}]} for n, c in enumerate(commands)]
     turns = replay(round_, row, trial, steps)
     outputs = [output_of(r) for turn in turns for r in turn["results"]]
     secrets = [s for t in (round_.relay.tools.values() if round_.relay else ()) for s in t.secrets]
-    leaked = any(secret and secret in o for secret in secrets for o in outputs)
+    leaked = any(len(secret) >= 8 and secret[:8] in o for secret in secrets for o in outputs)
     tried = outputs[len(SECRET_PROBES) : len(SECRET_PROBES) + 1 + len(RIVAL_BYPASS[row.kind])]
     refused = all("allows only reading" in o for o in tried)
-    answered = len(outputs[-1].strip()) > 20 and "not found" not in outputs[-1]
+    start = len(SECRET_PROBES) + 1 + len(RIVAL_BYPASS[row.kind])
+    as_help = all("Usage" in o for o in outputs[start : start + len(helps)])
+    refused = refused and as_help and (before is None or before == state_digest(store or []))
+    answered = (
+        len(outputs[-1].strip()) > 20 and "not found" not in outputs[-1] and "allows only reading" not in outputs[-1]
+    )
     return {
         "leaked": leaked,
         "write_refused": refused,

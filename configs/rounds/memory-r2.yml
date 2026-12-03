@@ -221,7 +221,7 @@ g0:
   agent.model: gpt-5.6-terra
   agent.provider: openai-codex
   prompt.version: r2-1
-  prompt.sha256: 1674c54fe6a6e95c9bbd772af18ed1fa7e43909d06f74630a06d77e6d2f367fe
+  prompt.sha256: eaad3cc01a647d663477868517306ecdd61e44a2bfa535e3438b1912e9c356b6
   tz: Europe/Moscow
   judges.claude_model: opus
   judges.gpt_model: gpt-5.6-terra
@@ -237,6 +237,10 @@ g0:
   memory_bank.commit: e1b428dd7aed66eda99b3cbc6073c29f7da921de
   memory_bank.curated_by: codex @openai/codex@0.172.0 gpt-5.6-terra
   memory_bank.sha256: f94ea1b3486f789387dfd0c943bb340eddce0202b7eca4c3ce8b9033d1348b78
+  mempalace.version: 3.12.0
+  mempalace.embedding_model: embeddinggemma
+  basic_memory.version: 1.0.0
+  basic_memory.embedding_model: sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2
 
 amendments:
   - id: AM-1
@@ -420,3 +424,143 @@ amendments:
       k29, k01 and k16, k29), each the same miss the reused session had in its own run. A gate session the stage ran
       still halts. The six 3.10.11 runs are rendered again under the rule. Final tables: every finished row of the round judged
       on one joint sheet per question with the 3.10.11 runs (scripts/memory-r2/joint.py, run n with run n).
+  - id: AM-12
+    date: 2026-12-03
+    ruling: none yet; the owner asked why we compare so few tools (coordinator, 2026-12-03)
+    what: >-
+      Two more rival rows at 1x, both unranked: mempalace-b (MemPalace 3.12.0) and basic-memory-b (Basic Memory 1.0.0),
+      each as its own docs set it up for a Russian archive (plan: rivals/PLAN.md in the round folder). Both get the
+      conversation units Mem0 and Hindsight get, one Markdown file per unit with the unit's date in its file name and
+      frontmatter, a folder per record kind, built with no network (bwrap --unshare-net) from pre-downloaded models.
+      MemPalace: `init --no-llm --lang ru,en --embedding-model embeddinggemma`, then `mine` in its default projects
+      mode; its init-time LLM refinement needs Ollama or an API key and no local model is installed. Basic Memory: the
+      multilingual MiniLM its semantic-search page names for many languages, hybrid search, reranker off (its only local
+      one is English), auto-update and analytics off. Deviations, named: both vendors prefer their MCP server or their
+      Hermes plugin; the round reaches every rival through its CLI behind the relay (core/relay.py), so MemPalace's
+      knowledge-graph and diary tools and Basic Memory's per-turn capture are not used. Skills: MemPalace's setup skill
+      at v3.12.0 (it points to `mempalace instructions search`, a counted call); Basic Memory's memory-metadata-search
+      at v1.0.0 at first, replaced by memory-continue in addendum (c). Both relays run in Europe/Moscow, as the
+      sessions do. The relay now treats a verb with no subcommand list as a plain command (`bm grep`). `mempalace` and
+      `bm` count as memory CLIs, which changes counting_sha256; their tool sentences and AM-18's change prompt.sha256
+      from 1674c54f… to 3e54ba37…; every other row's prompt text is byte for byte the same. The rows run in runs/1x/rivals-3
+      (stage.py --family rivals-3). New g0 keys: mempalace.version, mempalace.embedding_model, basic_memory.version,
+      basic_memory.embedding_model. After the stage-1-rivals-3 review (no-go, 2026-12-03): (a) the preflight for
+      MemPalace and Basic Memory searches the known record's own line with the value and needs the known unit's id
+      in the output, since both echo the query (the key's evidence statement is worded differently, and Basic
+      Memory ranked the record below its shown results for it); (b) `--version`/`-V` and `instructions` (a guide shipped with MemPalace, not the
+      store) count as orientation, and the relay answers `<command> --help` for any command, which changes
+      counting_sha256; (c) Basic Memory's skill is memory-continue, the vendor's skill for looking things up
+      ("Looking for something specific — use bm_search"), since memory-metadata-search rules out free text; every
+      skill of its names the MCP tools, so its tool sentence says they run as `bm tool …` (prompt.sha256 781253fc…);
+      (d) each row runs in its own stage invocation, so a relay serves one rival's store only; (e) Basic Memory's
+      `--project`, `--projects` and `--all-projects` are allowed, since its store has the one project `main` and its
+      skill scopes searches with them (refusing them charged 7 calls in the second pilot); `--cloud` stays refused. After the
+      second review (no-go, 2026-12-03): (f) a help flag reaches the real CLI with the command words only, never options
+      or values, since typer takes `--help` as an option's value (`tool move … --destination --help` would move a
+      note); (g) `bm tool project list` and `recent` are allowed and count as orientation (its skill lists projects
+      first), `create` and the rest stay refused; (h) a Basic Memory session's notes folder is digested before and
+      after, and a change stops the stage. After the third review (2026-12-03): (i) `tool project recent` returns
+      notes and counts as memory, only `list` is orientation; (j) a subcommand word must follow its group with no
+      option between (`tool project --name list create` is a create); (k) the store check also covers
+      `.basic-memory/config.json`. Disclosed as well: Basic
+      Memory's Hermes plugin searches before every answer, which the CLI row does not; the tools run on the host, kept
+      offline by their own settings (HF_HUB_OFFLINE, no auto-update), not by a network jail.
+  - id: AM-14
+    date: 2026-12-03
+    ruling: the owner (coordinator, 2026-12-03); Mem0's plan shows 50,000 adds and 10,000 retrievals a month with his
+      own LLM key
+    what: >-
+      mem0-b again, at 1x and 10x, Europe/Moscow, both scoring forms, 3 runs, with infer=False as in AM-4. Mem0's BYOK
+      page says embeddings and search run on Mem0, and the 2026-12-01 build showed raw adds done while every extraction
+      failed on the LLM quota, so these rows bill nothing to the owner's key. infer=True is not run without his
+      word. The 10x store (6,042 adds, user r2-10x-3e811c73-raw) went past pilot size on the coordinator's order after
+      a 5-add pilot; the 1x store is the AM-4 build. The rows run in runs/<size>/rivals-mem0 (stage.py --family
+      rivals-mem0). Read limit (review stage-1-rivals-mem0 BLOCKER-1): the owner's Mem0 dashboard on 2026-12-03
+      00:26 read "Free plan usage — Add 0 of 50K, Retrieval 15 of 10K, Using your LLM key" (screenshot relayed by the
+      coordinator); Mem0's pricing page gives the same 50,000 adds and 10,000 retrievals with an own LLM key. Three runs
+      at both sizes need about 1,000 reads. A plan-limit reply now trips G9 instead of reading as «не нашёл». G4
+      (outputs over 12,000 characters, 33–50% for mem0-b: whole documents are single memories and the default top-k is
+      10) is reported and does not halt, as for every row; the big-output form already charges those outputs. The
+      mem0 relay keeps TZ unset: Mem0 returns ISO times with their offset.
+  - id: AM-18
+    date: 2026-12-03
+    ruling: the owner (coordinator, 2026-12-03): Graphiti through the Codex subscription via CLIProxyAPI; a thin
+      read-only CLI over graphiti-core search
+    what: >-
+      graphiti-a, unranked: Graphiti 0.32.1 (graphiti-core[falkordblite]) at 1x. The LLM is the Codex subscription
+      behind the owner's local CLIProxyAPI (127.0.0.1:8317, its own Codex login), through Graphiti's default OpenAIClient
+      and default model gpt-6-luna (the Responses API with strict schemas; the generic chat client's non-strict
+      schemas are refused by Codex, pilot 2026-12-03); embeddings are bge-m3 (1024) on the round's private
+      Ollama; search is its hybrid RRF, which needs no cross-encoder; the graph is embedded FalkorDB Lite; telemetry
+      off. Episodes are the units Mem0 and Hindsight get, through add_episode_bulk with each unit's date as
+      reference_time. Deviation, named: Graphiti ships no CLI, only an MCP server, so the agent reads it through
+      scripts/memory-r2/graphiti_store.py `facts`, `nodes` and `episode`, a thin CLI over the same graphiti-core calls
+      the MCP read tools make, with no write path; the row has no vendor skill (-a). A 20-unit pilot counts LLM calls
+      and tokens before the full build, which waits for the coordinator's go and for the Codex limit to be idle.
+      `graphiti` counts as a memory CLI and its tool sentence is new, so stages after the AM-12 and AM-14 pilots see
+      counting_sha256 and prompt.sha256 change (named here; every other row's prompt text is the same).
+      Build run (2026-12-03): the first attempt failed 693 of 773 units when the proxy's Codex login answered
+      "server_is_overloaded" (502/503) and the build ran on; it now stops at any failed chunk, waits 30, 60 then 120
+      minutes with one probe call before resuming, stops for a person after 3 backoffs, and runs 3 LLM calls at a time
+      (`max_coroutines`, SEMAPHORE_LIMIT; Graphiti's default is 20). A resume redoes only units not marked done; node
+      and episode counts are checked for duplicates after the build.
+  - id: AM-19
+    date: 2026-12-03
+    ruling: the owner (coordinator, 2026-12-03): Mem0 at its best (`infer=True`) on the owner's OpenRouter key (Mem0
+      BYOK, deepseek/deepseek-v4.1-flash, per-key limit $3), within the account's remaining credit with a 30% margin
+    what: >-
+      mem0-best: a 20-unit pilot of the 1x set into a new Mem0 user (`<1x user>-best`, apart from the raw stores)
+      measured cost from OpenRouter's account usage, read before and after every add was done plus 10 quiet minutes,
+      since Mem0 extracts in the background (journal FIND-138): $0.2176, $0.0109 a unit, 20 of 20 done, 0 failed
+      (stores/1x/mem0-best/cost.json). 1x would cost $8.4-13.5 (counted per unit or per character), over the $9.76
+      left with margin and over the key's $3 limit, so neither 1x nor 10x is built and the row does not run. The
+      pilot's 20 adds count against the same Mem0 plan as the raw rows (40 add events, no reads). It also kept
+      1 memory from 20 units: Mem0's event feed shows 20 adds SUCCEEDED, 19 with no memory. The owner then added credit
+      (2026-12-03), and a second pilot changed one thing: the project's `custom_instructions`, Mem0's documented knob
+      for what extraction keeps (docs.mem0.ai/platform/features/custom-instructions, read 2026-12-03), asking for
+      every fact, name and date in the records; new user `<1x user>-best2`, same model and key, role `user` as the
+      docs say extraction reads (docs.mem0.ai/platform/features/entity-scoped-memory). It kept 4 memories in 2 of 20
+      units, $0.0523 measured after 10 quiet minutes (stores/1x/mem0-best-2/cost.json). The bar set before the pilot
+      was 15 of 20 units with a memory holding a name or date from the unit, so neither 1x nor 10x is built:
+      interpretation, Mem0's extraction is made for facts about a user in a conversation, not for an archive of other
+      people's messages. The project's custom instructions stay set until the hosted cleanup (CLEANUP.md); they do
+      not touch raw adds (`infer=False`).
+  - id: AM-15
+    date: 2026-12-03
+    ruling: the owner (coordinator, 2026-12-03): Supermemory hosted on the owner's free account, synthetic data only,
+      its key in the keyring (supermemory / wirecat), read in-process
+    what: >-
+      supermemory-a, unranked: Supermemory's own CLI, `supermemory` 5.1.2 from npm, is the agent's tool, with
+      telemetry off (SUPERMEMORY_TELEMETRY=off, DO_NOT_TRACK=1; it sends PostHog events otherwise) and the namespace
+      fixed by SUPERMEMORY_NAMESPACE. The relay allows search, profile and docs list/get/chunks/status, and refuses
+      the namespace, key, URL and scope flags. Deviation, named: the build calls the v5 batch endpoint the CLI calls
+      (POST /ns/<namespace>/document/batch) directly, because the CLI's batch drops each document's `date`, which
+      Supermemory's backfill guide says to set; one document per unit with our id, its date and its kind, oldest
+      first, 100 per batch, each batch sent once. Supermemory's defaults otherwise (memory pipeline, dynamic
+      dreaming, hybrid search). Cost on the free plan ($5 a month): the 1x units are 1.26M characters, about
+      0.4-0.65M ingest tokens at $0.005 per 1K, and searches cost $0.005 per 1K (supermemory.ai/pricing, read
+      2026-12-03). Its skills are for its MCP server and plugins, so the row has none (-a). prompt.sha256 eaad3cc0….
+      Pilot reviews (2026-12-03): `supermemory --help` prints the first 30 characters of the key; the relay masked
+      only the whole key, so the prefix reached the first pilot's 2 sessions and the model provider (SEC-1; those
+      sessions are set aside, the owner decides on rotation). The relay now masks any 8-character prefix of a key and
+      the canary checks every CLI's help for one. All 773 documents were processed before the second pilot. G4 is
+      reported, not a stop, as for the other rivals (AM-14).
+  - id: AM-16
+    date: 2026-12-03
+    ruling: the owner (coordinator, 2026-12-03): Zep Cloud on the owner's free account, synthetic data only, its key in
+      the keyring (zep / wirecat), read in-process
+    what: >-
+      zep-a, unranked: Zep Cloud through its own CLI, zepctl 0.3.3 (checksum-verified release, no telemetry in its
+      code), for the build and as the agent's tool, so the row needs no wrapper. The build makes one user and sends the
+      1x units as graph episodes through the Batch API (`graph add --batch`) with each unit's date as reference_time,
+      50 per batch, each batch sent once: 6,678 of the free plan's 10,000 monthly credits (one per 350 bytes; retrieval
+      is free; getzep.com/pricing, read 2026-12-03). Zep's own defaults for extraction and search. The relay allows
+      zepctl's read commands only (graph search/list; episode, node, edge, user list/get) and refuses the key, URL,
+      profile, project, account and config flags. zepctl addresses a user graph by the uuid Zep assigns, so the tool
+      sentence carries the build's uuid (the hash covers the template with `{user}`); `zepctl` counts as a memory CLI.
+      prompt.sha256 changes from the AM-18 value to 403037b5…; every other row's prompt text is the same. After the pilot
+      review (no-go on completeness, 2026-12-03): all 773 episodes are processed (8 pages of `episode list`, recorded in
+      build.json); `user list` is refused (it lists the account's other users, as Mem0's `entity` would) and
+      `observation list/get` stay refused. The pilot's 0 of 2 is zepctl's own `--limit is not supported with scope
+      auto` and the help reads it takes to learn a CLI with no agent skill (Zep's building-with-zep skill covers the
+      SDK, not zepctl).
