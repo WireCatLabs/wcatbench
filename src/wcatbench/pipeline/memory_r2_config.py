@@ -15,8 +15,10 @@ from pathlib import Path
 from typing import Any
 
 from wcatbench.pipeline import memory_bank
+from wcatbench.pipeline import memory_r2_basic_memory as bm_
 from wcatbench.pipeline import memory_r2_hindsight as hindsight_
 from wcatbench.pipeline import memory_r2_judge as judge
+from wcatbench.pipeline import memory_r2_mempalace as mempalace_
 from wcatbench.pipeline import memory_r2_openviking as viking
 from wcatbench.pipeline.memory_r2 import (
     HERMES_CONFIG,
@@ -41,6 +43,8 @@ KIND_PREFIX = {
     "openviking": "openviking.",
     "hindsight": "hindsight.",
     "memory-bank": "memory_bank.",
+    "mempalace": "mempalace.",
+    "basic-memory": "basic_memory.",
 }
 # Recorded but not compared: any edit of the yml changes its hash, and the `g0` block holds what matters in it.
 BOOKKEEPING = ("rows", "network", "previous", "amendment", "blocked", "round_config_sha256")
@@ -151,7 +155,26 @@ def effective(rows: list[str], dataset: Path, size: str, agent: dict[str, str]) 
             # The bank's content, not only its file count: a rebuilt bank is a change to name (review MIN-3).
             "sha256": folder_digest(STORES / size / "memory-bank" / "curated"),
         }
+    if "mempalace" in kinds:
+        recorded = built_record(mempalace_.root_for(size))
+        out["mempalace"] = {
+            "version": recorded.get("version"),
+            "embedding_model": (recorded.get("settings") or {}).get("embedding_model"),
+            "files": recorded.get("files"),
+        }
+    if "basic-memory" in kinds:
+        recorded = built_record(bm_.root_for(size))
+        out["basic_memory"] = {
+            "version": recorded.get("version"),
+            "embedding_model": (recorded.get("settings") or {}).get("semantic_embedding_model"),
+            "files": recorded.get("files"),
+        }
     return out
+
+
+def built_record(root: Path) -> dict[str, Any]:
+    build = root / "build.json"
+    return json.loads(build.read_text()) if build.exists() else {}
 
 
 def needed(key: str, kinds: set[str]) -> bool:

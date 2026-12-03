@@ -19,6 +19,14 @@ PINS = {
     "openviking": ("volcengine/OpenViking", "v0.5.6", "agent-plugins/skills/ov-resources"),
     # v1.3.0; the repository moved from vectorize-io/hindsight.
     "hindsight": ("hindsightai/hindsight", "937886199e0e3443f41f4d8180a16b12cc95c547", "skills/hindsight-self-hosted"),
+    # v3.12.0: its setup skill, which points the agent to `mempalace instructions search` for the CLI.
+    "mempalace": ("MemPalace/mempalace", "4df7b830ff1398332d4118884520a24f1aab9cc1", ".claude-plugin/skills/mempalace"),
+    # v1.0.0: the search skill; its skills name the MCP tools, and the CLI keeps their shapes (skills/README.md).
+    "basic-memory": (
+        "basicmachines-co/basic-memory",
+        "c9bd187b83baba549d5cd16bacc180f8023d51c8",
+        "skills/memory-continue",
+    ),
 }
 
 

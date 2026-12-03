@@ -32,18 +32,23 @@ from typing import Any
 from wcatbench.agents.hermes import HermesAgent, tool_activity
 from wcatbench.core.errors import PermanentError
 from wcatbench.core.relay import Relay
+from wcatbench.pipeline import memory_r2_basic_memory as bm_
 from wcatbench.pipeline import memory_r2_canary as canary_
 from wcatbench.pipeline import memory_r2_config as config_
 from wcatbench.pipeline import memory_r2_expect as expect_
+from wcatbench.pipeline import memory_r2_graphiti as graphiti_
 from wcatbench.pipeline import memory_r2_hindsight as hindsight_
 from wcatbench.pipeline import memory_r2_judge as judge
 from wcatbench.pipeline import memory_r2_mem0 as mem0_
 from wcatbench.pipeline import memory_r2_memory_bank as bank_
+from wcatbench.pipeline import memory_r2_mempalace as mempalace_
 from wcatbench.pipeline import memory_r2_openviking as viking
 from wcatbench.pipeline import memory_r2_preflight as preflight_
 from wcatbench.pipeline import memory_r2_provenance as provenance
 from wcatbench.pipeline import memory_r2_report as report
-from wcatbench.pipeline.memory_r2 import HERMES_CONFIG, ROOT, ROWS, STORES, R2Round
+from wcatbench.pipeline import memory_r2_supermemory as sm_
+from wcatbench.pipeline import memory_r2_zep as zep_
+from wcatbench.pipeline.memory_r2 import HERMES_CONFIG, ROOT, ROWS, SESSION_TZ, STORES, R2Round
 
 MODEL = "gpt-5.6-terra"
 FREE_ROWS = ["wcat-a", "wcat-b", "ceiling", "gate-key", "gate-none"]
@@ -88,6 +93,17 @@ def start_relay(round_: R2Round, rows: list[str], dataset: Path) -> None:
         tools["ov"] = viking.relay_tool(viking.root_for(round_.size))
     if "hindsight" in kinds:
         tools["hindsight"] = hindsight_.relay_tool(hindsight_.root_for(round_.size))
+    # Both print dates as stored or in local time: the relay runs in the session's zone (AM-12).
+    if "mempalace" in kinds:
+        tools["mempalace"] = mempalace_.relay_tool(mempalace_.root_for(round_.size), SESSION_TZ)
+    if "supermemory" in kinds:
+        tools["supermemory"] = sm_.relay_tool(sm_.root_for(round_.size), round_.size, SESSION_TZ)
+    if "zep" in kinds:
+        tools["zepctl"] = zep_.relay_tool(zep_.root_for(round_.size), SESSION_TZ)
+    if "graphiti" in kinds:
+        tools["graphiti"] = graphiti_.relay_tool(graphiti_.root_for(round_.size), SESSION_TZ)
+    if "basic-memory" in kinds:
+        tools["bm"] = bm_.relay_tool(bm_.root_for(round_.size), SESSION_TZ)
     if tools:
         round_.relay = Relay(tools)
         round_.relay.start()
@@ -464,9 +480,17 @@ def main() -> int:
             "build",
             "reembed",
             "mem0-build",
+            "mem0-best-pilot",
             "openviking-build",
             "hindsight-build",
             "memory-bank-build",
+            "mempalace-build",
+            "basic-memory-build",
+            "graphiti-build",
+            "zep-check",
+            "supermemory-check",
+            "supermemory-build",
+            "zep-build",
             "canary",
             "calibrate",
             "keycheck",
@@ -500,6 +524,19 @@ def main() -> int:
         round_ = R2Round(dataset=Path(args.dataset), size=args.size, agent=agent())
         print(json.dumps(round_.reembed(), ensure_ascii=False)[:2000])
         return 0
+    if args.step == "mem0-best-pilot":
+        if os.environ.get("WCATBENCH_MEM0_BEST_TRY") == "instructions":
+            report = mem0_.best_pilot(
+                Path(args.dataset),
+                STORES / args.size / "mem0-best-2",
+                args.limit or 20,
+                suffix="-best2",
+                instructions=mem0_.ARCHIVE_INSTRUCTIONS,
+            )
+        else:
+            report = mem0_.best_pilot(Path(args.dataset), STORES / args.size / "mem0-best", args.limit or 20)
+        print(json.dumps(report, ensure_ascii=False))
+        return 0
     if args.step == "mem0-build":
         user = mem0_.user_for(Path(args.dataset)) + "-raw"
         built = mem0_.Mem0Build(Path(args.dataset), STORES / args.size / "mem0-raw", user)
@@ -515,6 +552,31 @@ def main() -> int:
             print(json.dumps(built, ensure_ascii=False))
         finally:
             hindsight_.stop(root)
+        return 0
+    if args.step == "mempalace-build":
+        print(
+            json.dumps(
+                mempalace_.build(Path(args.dataset), mempalace_.root_for(args.size), args.limit), ensure_ascii=False
+            )
+        )
+        return 0
+    if args.step == "graphiti-build":
+        print(json.dumps(graphiti_.build(Path(args.dataset), graphiti_.root_for(args.size), args.limit)))
+        return 0
+    if args.step == "supermemory-check":
+        print(json.dumps(sm_.check(args.size)))
+        return 0
+    if args.step == "supermemory-build":
+        print(json.dumps(sm_.build(Path(args.dataset), sm_.root_for(args.size), args.size, args.limit)))
+        return 0
+    if args.step == "zep-check":
+        print(json.dumps(zep_.check(zep_.root_for(args.size))))
+        return 0
+    if args.step == "zep-build":
+        print(json.dumps(zep_.build(Path(args.dataset), zep_.root_for(args.size), args.limit)))
+        return 0
+    if args.step == "basic-memory-build":
+        print(json.dumps(bm_.build(Path(args.dataset), bm_.root_for(args.size), args.limit), ensure_ascii=False))
         return 0
     if args.step == "memory-bank-build":
         store = STORES / args.size / "memory-bank"

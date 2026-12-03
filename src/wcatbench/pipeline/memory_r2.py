@@ -39,6 +39,8 @@ from wcatbench.core.relay import Relay
 from wcatbench.core.secrets import redact_tree
 from wcatbench.core.types import Outcome
 from wcatbench.pipeline import memory_r2_archive as archive
+from wcatbench.pipeline import memory_r2_basic_memory as bm_
+from wcatbench.pipeline import memory_r2_zep as zep_
 from wcatbench.pipeline.full_use import CLAUDE_LIMIT, QUOTA, auth_failed, guard_disk, guard_spend, system_prompts
 from wcatbench.pipeline.memory_r2_calls import MemoryView, count_session, install_shims, write_executable
 from wcatbench.stores.wcat import last_json
@@ -80,6 +82,8 @@ RIVAL_SKILLS = {
     "mem0": RIVALS / "skills" / "mem0-cli",
     "openviking": RIVALS / "skills" / "ov-resources",
     "hindsight": RIVALS / "skills" / "hindsight-self-hosted",
+    "mempalace": RIVALS / "skills" / "mempalace",
+    "basic-memory": RIVALS / "skills" / "memory-continue",
 }
 # Memory Bank's curated bank (memory_r2_memory_bank): mounted read-only at /work/memory-bank, AGENTS.md copied in.
 BANK_INSIDE = "/work/memory-bank"
@@ -111,6 +115,15 @@ TOOL_SENTENCE = {
     "mem0": f"Мои {KINDS_LIST} — в памяти Mem0 (команда `mem0`).",
     "openviking": f"Мои {KINDS_LIST} — в OpenViking (команда `ov`).",
     "hindsight": f"Мои {KINDS_LIST} — в памяти Hindsight (команда `hindsight`, банк `me`).",
+    "mempalace": f"Мои {KINDS_LIST} — в MemPalace (команда `mempalace`).",
+    # Its skills name the MCP tools (`bm_search`), which its CLI runs as `bm tool search` (review stage-1-rivals-3).
+    "basic-memory": (
+        f"Мои {KINDS_LIST} — в Basic Memory (команда `bm`; её инструменты `bm_*` вызываются как `bm tool …`)."
+    ),
+    "graphiti": f"Мои {KINDS_LIST} — в графе памяти Graphiti (команда `graphiti`).",
+    # zepctl reads a user graph by the uuid Zep assigned at build time; the hash covers the template with `{user}`.
+    "supermemory": f"Мои {KINDS_LIST} — в Supermemory (команда `supermemory`).",
+    "zep": f"Мои {KINDS_LIST} — в памяти Zep (команда `zepctl`, мой пользователь `{{user}}`).",
     "memory-bank": (
         f"Мои {KINDS_LIST} — в Memory Bank: папка `memory-bank/`, как с ней работать, сказано в `AGENTS.md`."
     ),
@@ -137,10 +150,27 @@ ROWS = {
     "mem0-b": Row("mem0-b", "mem0", skill=True, ranked=False),
     "openviking-b": Row("openviking-b", "openviking", skill=True, ranked=False),
     "hindsight-b": Row("hindsight-b", "hindsight", skill=True, ranked=False),
+    "mempalace-b": Row("mempalace-b", "mempalace", skill=True, ranked=False),
+    "basic-memory-b": Row("basic-memory-b", "basic-memory", skill=True, ranked=False),
+    # Graphiti ships no CLI and no CLI skill; its read CLI is ours (AM-18), so the row has no skill.
+    "graphiti-a": Row("graphiti-a", "graphiti", ranked=False),
+    # zepctl is Zep's own CLI; Zep ships no skill for it (AM-16).
+    "zep-a": Row("zep-a", "zep", ranked=False),
+    # The CLI is Supermemory's own; its skills are for its MCP and plugins (AM-15).
+    "supermemory-a": Row("supermemory-a", "supermemory", ranked=False),
     # The bank's own instructions are AGENTS.md in the work folder, which Hermes loads as project context.
     "memory-bank-b": Row("memory-bank-b", "memory-bank", skill=True, ranked=False),
 }
-RELAYED = {"mem0": "mem0", "openviking": "ov", "hindsight": "hindsight"}
+RELAYED = {
+    "mem0": "mem0",
+    "openviking": "ov",
+    "hindsight": "hindsight",
+    "mempalace": "mempalace",
+    "basic-memory": "bm",
+    "graphiti": "graphiti",
+    "zep": "zepctl",
+    "supermemory": "supermemory",
+}
 # wcat's store is also read by its own code: a direct `node /opt/wcat/...` run is a memory read like `wcat`.
 VIEWS = {
     "wcat": MemoryView(roots=(DB_INSIDE, "/opt/wcat", *SPILL, *SCRATCH)),
@@ -151,6 +181,11 @@ VIEWS = {
     "mem0": MemoryView(roots=(RELAY_INSIDE, *SPILL, *SCRATCH)),
     "openviking": MemoryView(roots=(RELAY_INSIDE, *SPILL, *SCRATCH)),
     "hindsight": MemoryView(roots=(RELAY_INSIDE, *SPILL, *SCRATCH)),
+    "mempalace": MemoryView(roots=(RELAY_INSIDE, *SPILL, *SCRATCH)),
+    "basic-memory": MemoryView(roots=(RELAY_INSIDE, *SPILL, *SCRATCH)),
+    "graphiti": MemoryView(roots=(RELAY_INSIDE, *SPILL, *SCRATCH)),
+    "zep": MemoryView(roots=(RELAY_INSIDE, *SPILL, *SCRATCH)),
+    "supermemory": MemoryView(roots=(RELAY_INSIDE, *SPILL, *SCRATCH)),
     "memory-bank": MemoryView(
         roots=(BANK_INSIDE, "/work/AGENTS.md", *SPILL, *SCRATCH),
         relative=("memory-bank", "AGENTS.md"),
@@ -203,8 +238,8 @@ exec {HERMES_ROOT}/venv/bin/python {HERMES_ROOT}/hermes "$@"
 """
 
 
-def prompt_for(row: Row, question: str) -> str:
-    return PROMPT.format(tool=TOOL_SENTENCE[row.kind], question=question)
+def prompt_for(row: Row, question: str, user: str = "") -> str:
+    return PROMPT.format(tool=TOOL_SENTENCE[row.kind].replace("{user}", user), question=question)
 
 
 def prompt_hash() -> str:
@@ -228,6 +263,11 @@ def install_tools() -> list[str]:
             "mem0": f"{RELAY_INSIDE}/mem0",
             "ov": f"{RELAY_INSIDE}/ov",
             "hindsight": f"{RELAY_INSIDE}/hindsight",
+            "mempalace": f"{RELAY_INSIDE}/mempalace",
+            "bm": f"{RELAY_INSIDE}/bm",
+            "graphiti": f"{RELAY_INSIDE}/graphiti",
+            "zepctl": f"{RELAY_INSIDE}/zepctl",
+            "supermemory": f"{RELAY_INSIDE}/supermemory",
         },
     )
     write_executable(SHIMS / "hermes", HERMES_LAUNCHER)
@@ -281,6 +321,15 @@ def folder_digest(root: Path, skip: tuple[str, ...] = ()) -> str | None:
         digest.update(relative.encode())
         digest.update(path.read_bytes())
     return digest.hexdigest()
+
+
+def state_digest(paths: list[Path]) -> str:
+    """One digest over folders and single files, for a store kept in more than one place."""
+    parts = [
+        (folder_digest(p) if p.is_dir() else hashlib.sha256(p.read_bytes()).hexdigest() if p.exists() else "-") or "-"
+        for p in paths
+    ]
+    return hashlib.sha256("|".join(parts).encode()).hexdigest()
 
 
 @dataclass
@@ -455,14 +504,18 @@ class R2Round:
             shutil.move(str(trial), str(trial.with_name(f"{trial.name}.aborted-{int(time.time())}")))
         trial.mkdir(parents=True)
         (trial / "out").mkdir()
-        prompt = prompt_for(row, self.questions[qid]["text"])
+        prompt = prompt_for(
+            row, self.questions[qid]["text"], zep_.user_of(zep_.root_for(self.size)) if row.kind == "zep" else ""
+        )
         (trial / "prompt.txt").write_text(prompt)
         workspace = trial / "workspace"
         self.workspace(row, qid, workspace)
         guard_disk()
         guard_spend()
         database = self.wcat_root / "home" / ".local/share/WireCat"
-        before = folder_digest(database) if row.kind == "wcat" else None
+        # Basic Memory's notes and config are where a write lands; its database and logs change on plain reads.
+        store = bm_.state(bm_.root_for(self.size)) if row.kind == "basic-memory" else [database]
+        before = state_digest(store) if row.kind in ("wcat", "basic-memory") else None
         tools = self.tools(row, trial)
         own = trial / "hermes-home"
         agent = self.agent.for_session(own) if hasattr(self.agent, "for_session") else self.agent
@@ -523,7 +576,7 @@ class R2Round:
             "skills_created": created,
             "skill_in_index": "wcat" in skills_seen,
             "skills_index": skills_seen,
-            "store_changed": (before != folder_digest(database)) if before is not None else None,
+            "store_changed": (before != state_digest(store)) if before is not None else None,
             "inputs": self.inputs(row, trial, prompt, tools, prompts),
             "finished": datetime.now(UTC).isoformat(),
         }
@@ -604,7 +657,7 @@ class R2Round:
                 if auth_failed(trial):
                     problem = f"{row.name}/{qid}: sign-in failed; stopping the stage"
                 elif result.get("store_changed"):
-                    problem = f"{row.name}/{qid} changed wcat's store: stopping"
+                    problem = f"{row.name}/{qid} changed its store: stopping"
                 if problem:
                     halt.set()
                     raise PermanentError(problem)

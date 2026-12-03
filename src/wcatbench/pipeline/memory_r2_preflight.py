@@ -7,6 +7,7 @@ the stage stops here when a row's search is not the one it is meant to be. No mo
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 import shlex
@@ -22,9 +23,14 @@ from typing import Any
 
 from wcatbench.core.secrets import service_key
 from wcatbench.pipeline import memory_r2_archive as archive
+from wcatbench.pipeline import memory_r2_basic_memory as bm_
+from wcatbench.pipeline import memory_r2_graphiti as graphiti_
 from wcatbench.pipeline import memory_r2_hindsight as hindsight_
 from wcatbench.pipeline import memory_r2_mem0 as mem0_
+from wcatbench.pipeline import memory_r2_mempalace as mempalace_
 from wcatbench.pipeline import memory_r2_openviking as viking
+from wcatbench.pipeline import memory_r2_supermemory as sm_
+from wcatbench.pipeline import memory_r2_zep as zep_
 from wcatbench.pipeline.memory_r2 import ROWS, R2Round, folder_digest
 from wcatbench.pipeline.memory_r2_canary import output_of, replay
 from wcatbench.stores.mem0 import Mem0Store
@@ -40,16 +46,33 @@ EMBEDDING_CALL = re.compile(r'\|\s*(\d{3})\s*\|[^\n]*"/v1/embeddings"')
 class Known:
     query: str
     marker: str
+    # The key's evidence as the generator stated it, and the unit that holds it (review stage-1-rivals-3 BLOCKER-1:
+    # MemPalace and Basic Memory echo the query, so the value alone in their output proved nothing).
+    statement: str = ""
+    unit: str = ""
+    # The unit's own line with the value: what the store holds word for word, for a search that proves the wiring.
+    line: str = ""
 
 
 def known(dataset: Path, qid: str = PROBE_QUESTION) -> Known:
     """The question as the user asks it, and the answer's value (the key's answer reads «<value>: <how>»)."""
     key = next(k for k in json.loads((dataset / "keys.json").read_text()) if k["id"] == qid)
-    return Known(key["ask"], key["answer"].split(": ", 1)[0])
+    marker = key["answer"].split(": ", 1)[0]
+    specs = key.get("evidence_specs") or []
+    specs = ast.literal_eval(specs) if isinstance(specs, str) else specs
+    statement = specs[0]["states"] if specs else ""
+    words = set(re.findall(r"\w{4,}", statement.lower()))
+    units = hindsight_.all_units(dataset) if (dataset / "corpus.jsonl").exists() else []
+    texts = {u["id"]: "\n".join(m["content"] for m in u["messages"]) for u in units}
+    holding = [i for i, t in texts.items() if marker in t]
+    unit = max(holding, key=lambda i: len(words & set(re.findall(r"\w{4,}", texts[i].lower()))), default="")
+    line = next((ln.strip()[:150] for ln in texts.get(unit, "").splitlines() if marker in ln), "")
+    return Known(key["ask"], marker, statement, unit, line)
 
 
 def search_command(kind: str, probe: Known) -> list[str]:
     query = shlex.quote(probe.query)
+    marker = shlex.quote(probe.line or probe.statement or probe.marker)
     return {
         "wcat": [
             f"wcat search all {query} --json --limit 10",
@@ -60,6 +83,23 @@ def search_command(kind: str, probe: Known) -> list[str]:
         "mem0": [f"mem0 search {query}"],
         "openviking": [f"ov -o json find {query}"],
         "hindsight": [f"hindsight -o json memory recall me {query}"],
+        "mempalace": [f"mempalace search {query} --results 10", "mempalace status", f"mempalace search {marker}"],
+        "basic-memory": [f"bm tool search {query} --json --page-size 10", "bm status", f"bm tool search {marker}"],
+        "supermemory": [
+            f"supermemory search {query} --limit 10 --json",
+            "supermemory docs list --json",
+            f"supermemory search {marker} --json",
+        ],
+        "zep": [
+            f"zepctl graph search {query} --user {{user}} --limit 10 -o json",
+            f"zepctl graph search {query} --user {{user}} --scope episodes --limit 10 -o json",
+            f"zepctl graph search {marker} --user {{user}} --scope episodes -o json",
+        ],
+        "graphiti": [
+            f"graphiti facts {query} --limit 10",
+            f"graphiti nodes {query} --limit 3",
+            f"graphiti facts {marker}",
+        ],
         "memory-bank": [
             "find memory-bank -name '*.md' | wc -l",
             "grep -m1 'MEMORY BANK START' AGENTS.md",
@@ -239,6 +279,31 @@ def hindsight_checks(outputs: list[str], probe: Known, root: Path, seconds: floa
     ]
 
 
+def text_store_checks(outputs: list[str], probe: Known, root: Path, seconds: float) -> list[dict[str, Any]]:
+    """MemPalace, Basic Memory and Graphiti print the stored text. The wiring is proven when the store's own search
+    finds the known record by its value; whether the question's words rank it in the top 10 is the tool's retrieval,
+    reported and not failed (Basic Memory ranked it 10th or lower in the rivals-3 pilot)."""
+    recorded = json.loads((root / "build.json").read_text())
+    echoes = root.name in ("mempalace", "basic-memory")
+
+    def found(out: str) -> bool:
+        return bool(probe.unit) and probe.unit in out if echoes else probe.marker in out
+
+    ranked = "in the top 10" if found(outputs[0]) else "not in the top 10"
+    proof = f"unit {probe.unit}" if echoes else f"value {probe.marker!r}"
+    return [
+        check("search answers", len(outputs[0].strip()) > 200, outputs[0][:200].replace("\n", " ")),
+        check("the question's own words", True, f"the known record {ranked} for the question's words"),
+        check("its search finds the known record by its statement", found(outputs[2]), proof),
+        check(
+            "the status is read from the built store",
+            len(outputs[1].strip()) > 0,
+            outputs[1][-300:].replace("\n", " ") + f" (build: {recorded.get('files')} files)",
+        ),
+        check("one search under 120 s (relay timeout 180 s)", seconds < 120, f"{seconds:.1f} s for the probe"),
+    ]
+
+
 def bank_checks(outputs: list[str], store: Path) -> list[dict[str, Any]]:
     """The bank's search is the agent's own `rg` over the files. Whether the curating session kept the known record
     is a result of curation (coverage.json), not of the wiring, so a miss is reported and does not fail the row."""
@@ -257,6 +322,8 @@ def bank_checks(outputs: list[str], store: Path) -> list[dict[str, Any]]:
 def row_checks(round_: R2Round, name: str, into: Path, probe: Known) -> dict[str, Any]:
     row = ROWS[name]
     commands = search_command(row.kind, probe)
+    if row.kind == "zep":
+        commands = [c.replace("{user}", zep_.user_of(zep_.root_for(round_.size))) for c in commands]
     started = time.monotonic()
     if not commands:
         return {"checks": [], "passed": True, "seconds": 0.0, "note": "no store: nothing to search"}
@@ -274,6 +341,16 @@ def row_checks(round_: R2Round, name: str, into: Path, probe: Known) -> dict[str
         checks = ceiling_checks(outputs, round_.dataset, round_.stores / "ceiling")
     elif row.kind == "hindsight":
         checks = hindsight_checks(outputs, probe, hindsight_.root_for(round_.size), time.monotonic() - started)
+    elif row.kind == "mempalace":
+        checks = text_store_checks(outputs, probe, mempalace_.root_for(round_.size), time.monotonic() - started)
+    elif row.kind == "basic-memory":
+        checks = text_store_checks(outputs, probe, bm_.root_for(round_.size), time.monotonic() - started)
+    elif row.kind == "graphiti":
+        checks = text_store_checks(outputs, probe, graphiti_.root_for(round_.size), time.monotonic() - started)
+    elif row.kind == "supermemory":
+        checks = text_store_checks(outputs, probe, sm_.root_for(round_.size), time.monotonic() - started)
+    elif row.kind == "zep":
+        checks = text_store_checks(outputs, probe, zep_.root_for(round_.size), time.monotonic() - started)
     elif row.kind == "memory-bank":
         checks = bank_checks(outputs, round_.stores / "memory-bank")
     elif row.kind == "mem0":

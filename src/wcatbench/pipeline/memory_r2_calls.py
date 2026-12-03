@@ -27,7 +27,7 @@ STOP_MESSAGE = "Лимит обращений к памяти исчерпан (
 
 MEMORY_CLIS = frozenset(
     {"wcat", "wcat-wirecat", "wcat-tg", "wcat-mail", "wcat-files", "wcat-wa", "wcat-max", "tg", "mail", "files", "wa"}
-    | {"max", "cli-dev", "mem0", "ov", "hindsight", "mempalace", "bm", "graphiti", "zepctl"}
+    | {"max", "cli-dev", "mem0", "ov", "hindsight", "mempalace", "bm", "graphiti", "zepctl", "supermemory"}
 )
 READERS = frozenset(
     {"rg", "grep", "egrep", "fgrep", "jq", "python3", "python", "node", "awk", "gawk", "mawk", "perl", "sqlite3"}
@@ -137,6 +137,8 @@ def classify():
     if NAME in MEMORY_CLIS:
         words = [a for a in args if not a.startswith("-")]
         if not args or {{"-h", "--help", "-V", "--version"}} & set(args) or (words and words[0] in HELP_WORDS):
+            return "orientation"
+        if args[:3] == ["tool", "project", "list"]:
             return "orientation"
         return "memory"
     paths = [a for a in args if not a.startswith("-")]
@@ -469,6 +471,9 @@ def classify_piece(piece: str, view: MemoryView, depth: int = 0, cwd: str = WORK
     if head in MEMORY_CLIS or head.startswith("wcat-"):
         plain = [w for w in rest if not w.startswith("-")]
         if not rest or HELP_FLAGS & set(rest) or (plain and plain[0] in HELP_WORDS):
+            return "orientation"
+        # `bm tool project list` names the projects and holds no memory (review stage-1-rivals-3 BLOCKER-2).
+        if rest[:3] == ["tool", "project", "list"]:
             return "orientation"
         return "memory"
     if head == "ls":

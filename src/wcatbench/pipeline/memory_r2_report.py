@@ -26,6 +26,8 @@ TOOL_ERRORS = {
     "connection refused": re.compile(r"Connection refused|Connect call failed|Errno 111"),
     "sign-in missing": re.compile(r"authentication_error|no session for profile"),
     "search mode not supported": re.compile(r"is not supported by the configured"),
+    # A hosted rival's plan limit (Mem0's monthly reads) would otherwise read as a wrong «не нашёл» (AM-14 review).
+    "plan limit": re.compile(r"(?i)quota exceeded|out of quota|rate limit exceeded|too many requests|usage limit"),
 }
 TOOL_ERROR_SHARE = 0.10
 
