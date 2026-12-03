@@ -84,7 +84,9 @@ LIMIT_TEXT = re.compile(
 # Masks (DESIGN 6, review M13): tool names, every record reference format the free rows print, and paths.
 TOOL_WORDS = re.compile(
     r"(?i)(?<![\w-])(wcat(?:-\w+)?|wirecat|ripgrep|rg|grep|jq|python3?|sqlite3?|tg|ov|mem0|openviking|viking"
-    r"|memory[- ]bank|hermes|ceiling|gate-\w+)(?![\w-])"
+    r"|memory[- ]bank|hermes|ceiling|gate-\w+"
+    # The rivals added since (review of the hindsight-b pilot, 2026-12-03: their answers named them on the sheets).
+    r"|hindsight|mem ?palace|basic[- ]memory|bm|zep(?:ctl)?|supermemory|graphiti)(?![\w-])"
 )
 REFS = re.compile(
     r"(?:file|viking)://\S+|\b(?:msg|document|event|call|payment|task|memory|person|chat|thread|record)"

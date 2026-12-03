@@ -1035,3 +1035,13 @@ def describe_round_config():
         ids = [a["id"] for a in found["amendments"]]
         assert len(ids) == len(set(ids))
         assert all(config.amendment_text(config.ROUND_CONFIG.read_text(), i) for i in ids)
+
+
+def describe_judge_mask():
+    def it_hides_every_rival_tool_name():
+        from wcatbench.pipeline.memory_r2_judge import MASK, masked
+
+        text = "Hindsight, MemPalace, Basic Memory, bm, Zep, zepctl, Supermemory и Graphiti нашли запись Зепова"
+        out = masked(text)
+        assert out.count(MASK) == 8
+        assert "Зепова" in out
