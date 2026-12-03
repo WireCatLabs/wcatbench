@@ -406,4 +406,7 @@ amendments:
       the other rows' Moscow sessions of 2026-12-02 are reused and judged again on joint sheets. Drift from main since
       those sessions: prompt.sha256 21b62c1f… -> 1674c54f… (AM-11 added the hindsight-b and memory-bank-b tool
       sentences; the wcat rows' prompt text is byte for byte the same) and counting_sha256 (AM-11's Memory Bank guide
-      reads, no other row's count).
+      reads, no other row's count). AM-12 (branch feat/memory-r2-rivals-3, commit 1f5f4d2) counts `--version`, `-V`
+      and `instructions` as orientation; this branch takes the same counting code so every row is counted alike, and
+      the reports count every session (new and reused) with it. Whichever of AM-12 and AM-13 merges second carries
+      the other's counting_sha256 unchanged.

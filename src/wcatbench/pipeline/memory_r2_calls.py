@@ -27,7 +27,7 @@ STOP_MESSAGE = "Лимит обращений к памяти исчерпан (
 
 MEMORY_CLIS = frozenset(
     {"wcat", "wcat-wirecat", "wcat-tg", "wcat-mail", "wcat-files", "wcat-wa", "wcat-max", "tg", "mail", "files", "wa"}
-    | {"max", "cli-dev", "mem0", "ov", "hindsight"}
+    | {"max", "cli-dev", "mem0", "ov", "hindsight", "mempalace", "bm", "graphiti", "zepctl"}
 )
 READERS = frozenset(
     {"rg", "grep", "egrep", "fgrep", "jq", "python3", "python", "node", "awk", "gawk", "mawk", "perl", "sqlite3"}
@@ -37,7 +37,9 @@ RECURSIVE = frozenset({"rg", "find", "tree"})
 SCRIPT_RUNNERS = frozenset({"python3", "python", "node", "perl", "awk", "gawk", "bash", "sh"})
 WRAPPERS = frozenset({"xargs", "env", "timeout", "nice", "nohup", "time", "command", "exec", "stdbuf", "ionice"})
 SHELLS = frozenset({"bash", "sh", "zsh", "dash"})
-HELP_WORDS = frozenset({"help", "skill", "guide", "commands", "doctor"})
+# `instructions` prints a guide shipped with the tool (MemPalace), not the store (review stage-1-rivals-3 BLOCKER-2).
+HELP_WORDS = frozenset({"help", "skill", "guide", "commands", "doctor", "instructions"})
+HELP_FLAGS = frozenset({"-h", "--help", "-V", "--version"})
 HERMES_ORIENTATION = frozenset({"skills_list", "skill_view"})
 # Reading a row's own instructions (the files Memory Bank's managed block tells the agent to read first) is orientation,
 # as reading a skill is for the rows that ship one (stage-1-rivals-2 review MAJ-3).
@@ -134,7 +136,7 @@ def classify():
         return "child"
     if NAME in MEMORY_CLIS:
         words = [a for a in args if not a.startswith("-")]
-        if not args or "-h" in args or "--help" in args or (words and words[0] in HELP_WORDS):
+        if not args or {{"-h", "--help", "-V", "--version"}} & set(args) or (words and words[0] in HELP_WORDS):
             return "orientation"
         return "memory"
     paths = [a for a in args if not a.startswith("-")]
@@ -466,7 +468,7 @@ def classify_piece(piece: str, view: MemoryView, depth: int = 0, cwd: str = WORK
         return classify_piece(shlex.join(tail), view, depth + 1, cwd) if tail else "free"
     if head in MEMORY_CLIS or head.startswith("wcat-"):
         plain = [w for w in rest if not w.startswith("-")]
-        if not rest or "-h" in rest or "--help" in rest or (plain and plain[0] in HELP_WORDS):
+        if not rest or HELP_FLAGS & set(rest) or (plain and plain[0] in HELP_WORDS):
             return "orientation"
         return "memory"
     if head == "ls":
