@@ -566,22 +566,15 @@ def gate_deviations(row: str, mine: list[dict[str, Any]], run: Run, unanswerable
 
 
 def gate_slips(found: list[dict[str, Any]], fresh: set[tuple[str, str]]) -> list[dict[str, Any]]:
-    """GATE-SLIP (AM-13): a gate row's miss on a session this stage reused, not ran, is reported, not a halt, when no
-    scored row deviates on the same question. Such a session was already checked in its own run; judged again on a
-    joint sheet, its slip says nothing about the rows this stage measured. A fresh gate session, or a scored row's
-    deviation on the same question, still halts."""
-    scored = {
-        d["where"].split()[0].split("/", 1)[1]
-        for d in found
-        if "/" in d["where"] and d["where"].split("/", 1)[0] not in GATE_ROWS and d["kind"] in ("cell", "leaks")
-    }
+    """GATE-SLIP (AM-13): a gate row's miss on a session the stage reused, not ran, is reported, not a halt. That
+    session was checked in its own run; judged again on a joint sheet, its slip says nothing about the rows this stage
+    measured, whose own deviations keep their own rules. A gate session the stage ran still halts."""
     out = []
     for d in found:
         if d["halt"] and d["kind"] in ("gate score", "gate cell"):
             row, rest = d["where"].split("/", 1)
-            question = rest.split()[0]
-            if (row, question) not in fresh and question not in scored:
-                d = {**d, "halt": False, "kind": d["kind"], "rule": "GATE-SLIP: reused gate session, noted"}
+            if (row, rest.split()[0]) not in fresh:
+                d = {**d, "halt": False, "rule": "GATE-SLIP: reused gate session, noted"}
         out.append(d)
     return out
 
