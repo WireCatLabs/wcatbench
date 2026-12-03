@@ -386,6 +386,8 @@ amendments:
       Hindsight's own HINDSIGHT_API_RERANKER_LOCAL_BUCKET_BATCHING: on 3 queries the results were the same facts in the
       same order, in 51 to 61 s. Sessions run one at a time (other rows: 5), so recalls do not wait for each other
       past the relay's 180 s. The row runs in runs/1x/rivals-hindsight with its own canary, pilot and review.
+      The canary's stop test reads with `hindsight memory list`: twelve recalls in one command pass Hermes' 300 s limit
+      for a command, which also holds in the sessions.
   - id: AM-13
     date: 2026-12-03
     ruling: none yet; coordinator task 2026-12-03, re-measure wcat-a and wcat-b on wcat 3.10.11
