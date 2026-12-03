@@ -253,6 +253,11 @@ def hindsight_checks(outputs: list[str], probe: Known, root: Path, seconds: floa
     results = found.get("results") or []
     texts = " ".join(str(r.get("text", "")) + " " + str(r.get("chunk_text", "")) for r in results)
     chunks = " ".join(str(c.get("text", "")) for c in (found.get("chunks") or {}).values()) if found else ""
+    if not found and '"results"' in outputs[0]:
+        # Hermes cuts a terminal output over 50,000 characters in the middle, so the JSON no longer parses; the
+        # recall still printed its memories (review of the 2026-12-03 pilot).
+        results = [None] * outputs[0].count('"type": ')
+        texts = outputs[0]
     client = hindsight_.api()
     try:
         held = hindsight_.stats(client).get("total_documents")
