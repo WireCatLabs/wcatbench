@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import math
 import random
+import re
 import subprocess  # nosec B404  # runs r3-checks' Q1 in its own worktree until the branches merge
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
@@ -121,11 +122,34 @@ def bucket_of(spec: dict[str, Any]) -> list[str]:
     return [kind]
 
 
-def round_money(value: float, low: float, high: float, pence: bool) -> float:
-    if pence or high <= 60:
+# A fee invoiced at £908.89 still reads as planted: fees and invoices are quoted round, only till-style amounts are not.
+EXACT_MONEY = ("receipt", "bill", "statement", "refund", "order", "balance", "shop", "groceries", "fuel", "takeaway")
+LIMIT_WORDS = ("cap", "limit", "max", "target", "word", "budget", "quota", "goal")
+
+
+def round_money(value: float, low: float, high: float, pence: bool, words: str = "") -> float:
+    """RISK-9: a planted £452.63 fee stands out; people quote fees and prices in whole pounds or fives, and only
+    receipts, bills and shop totals keep their pence."""
+    if pence or any(w in words for w in EXACT_MONEY):
         return round(value, 2)
-    step = 1 if high <= 400 else 5 if high <= 3000 else 50 if high <= 30000 else 250
+    if high <= 60:
+        return float(max(low, round(value * 2) / 2))
+    step = 1 if high <= 150 else 5 if high <= 3000 else 50 if high <= 30000 else 250
     return float(max(low, round(value / step) * step))
+
+
+def round_count(value: int, low: int, high: int, words: str, draw: random.Random) -> int:
+    """RISK-9: word caps of 303 and 1,031 read as planted. Limits and targets are round numbers; other counts of 20
+    and more are mostly multiples of five, as people report them."""
+    step = 0
+    if any(w in words for w in LIMIT_WORDS) and value >= 20:
+        step = 100 if value >= 500 else 50 if value >= 100 else 10
+    elif value >= 20 and draw.random() < 0.8:
+        step = 5
+    if not step:
+        return value
+    rounded = int(round(value / step) * step)
+    return rounded if low <= rounded <= high else value
 
 
 class Ledger:
@@ -167,7 +191,7 @@ class Ledger:
                 low, high = plan["range"]
                 out: dict[str, Any] = {
                     "type": "money",
-                    "v": round_money(draw.uniform(low, high), low, high, pence),
+                    "v": round_money(draw.uniform(low, high), low, high, pence, plan_words(plan)),
                     "currency": "GBP",
                     "range": [low, high],
                 }
@@ -175,7 +199,8 @@ class Ledger:
                 low, high = plan["range"]
                 # r3-checks A4 bounds every count at 100,000; a G1 range may reach past it.
                 top = min(int(high), COUNT_MAX)
-                out = {"type": "count", "v": draw.randint(min(int(low), top), top), "range": [low, high]}
+                n = round_count(draw.randint(min(int(low), top), top), int(low), top, plan_words(plan), draw)
+                out = {"type": "count", "v": n, "range": [low, high]}
             elif kind == "date":
                 first, last = self.date_range(plan, arc)
                 span = max(0, (last - first).days)
@@ -305,10 +330,14 @@ class Ledger:
             self.link(old, new)
             bucket = self.pick_bucket(plan)
             req(old, "states", bucket)
+            second = self.pick_bucket(plan) if self.draw.random() < 0.4 else bucket
+            if second == "calendar":
+                # Two confirmed events for one meeting (review 2, f0588): the move is said elsewhere.
+                second = self.pick_bucket(plan, CONVERSATION)
             req(
                 new,
                 "corrects",
-                self.pick_bucket(plan) if self.draw.random() < 0.4 else bucket,
+                second,
                 later=True,
                 same_unit=bucket in CONVERSATION and self.draw.random() < 0.5,
             )
@@ -342,13 +371,19 @@ class Ledger:
             req(old, "states", "document", version="early")
             req(new, "corrects", "document", version="late", same_unit=True)
         elif shape == "chain":
-            fact = self.new_fact(plan, self.value(plan, pence=plan["type"] == "money"), "current", True)
+            # A chain's fee is quoted, invoiced and paid at a round figure (RISK-9); till-style words still keep pence.
+            fact = self.new_fact(plan, self.value(plan), "current", True)
             kinds = [
                 k
                 for k in plan.get("kinds") or []
                 if k in SUPPLY_NEED and (k != "auto_mail" or self.arc_sender.get(plan["arc"]))
             ][:3]
+            # A work fee is paid by the company, not on the owner's card at 22:21 on a Saturday (review 2, RISK-5).
+            if self.arcs[plan["arc"]]["domain"] == "work":
+                kinds = [k for k in kinds if k != "payment"]
             for k in ("document", "payment"):
+                if k == "payment" and self.arcs[plan["arc"]]["domain"] == "work":
+                    continue
                 if plan["type"] == "money" and k not in kinds and len(kinds) < 3:
                     kinds.append(k)
             if len(kinds) < 2:
@@ -385,7 +420,9 @@ class Ledger:
                 req(fact, "states", self.pick_bucket(plan), later=n > 0)
                 prev = fact
         elif shape == "recurring":
-            day = self.draw.choice(WEEKDAYS[:6])
+            drawn = self.draw.choice(WEEKDAYS[:6])
+            named = named_weekday(plan_words(plan))
+            day = WEEKDAYS[named] if named is not None and named < 6 else drawn
             old = self.new_fact(plan, self.value(plan) | {"weekday": day}, "current", True)
             req(old, "states", "calendar", series=True)
             req(old, "confirms", self.pick_bucket(plan, CONVERSATION), later=True)
@@ -393,6 +430,10 @@ class Ledger:
                 old["status"], old["key_eligible"] = "superseded", False
                 new_day = self.draw.choice([d for d in WEEKDAYS[:6] if d != day])
                 new = self.new_fact(plan, self.value(plan) | {"weekday": new_day}, "current", True)
+                # DEBT-7: "Saturday morning challenge run" stayed in `about` after the run moved to Thursday.
+                new["about"] = re.sub(
+                    r"\b(" + "|".join(WEEKDAYS) + r")s?\b\s*", "", str(new["about"]), flags=re.IGNORECASE
+                ).strip()
                 self.link(old, new)
                 req(new, "corrects", self.pick_bucket(plan, CONVERSATION), later=True)
         elif shape == "implied":
@@ -496,10 +537,12 @@ class Ledger:
                 ]
                 if not said or max(said) < date.fromisoformat(str(fact["value"]["v"])[:10]):
                     continue
-                day = max(said) + timedelta(days=self.draw.randint(3, 21))
-                day = snap_date(day, words, day + timedelta(days=6))
-                while day.isoformat() in taken:
-                    day += timedelta(days=7)
+                start = max(said) + timedelta(days=self.draw.randint(3, 21))
+                day = snap_date(start, words, start + timedelta(days=6))
+                while day <= max(said) or day.isoformat() in taken:
+                    # A snapped bank holiday can fall back before the talk; look further ahead.
+                    start += timedelta(days=14)
+                    day = snap_date(start, words, start + timedelta(days=6))
                 taken.add(day.isoformat())
                 fact["value"]["v"] = day.isoformat()
 
@@ -842,8 +885,16 @@ class Ledger:
         if "1x" not in unit["sizes"]:
             unit["sizes"] = ["1x", "10x"]
             unit["promoted"] = True
-        if unit["kind"] == "mail" and unit.get("mail_type") == "auto" and self.arc_sender.get(arc["id"]):
-            unit["sender"] = self.arc_sender[arc["id"]]
+        org_sender = self.arc_sender.get(arc["id"])
+        if unit["kind"] == "mail" and unit.get("mail_type") == "auto" and org_sender:
+            # BUG-6: the record's author and its Message-ID domain follow the new sender, or the mbox shows the old.
+            sender = self.senders[org_sender]
+            unit["sender"] = sender["id"]
+            for s in unit["slots"]:
+                s["author"] = sender["id"]
+                old = str(s.get("native", {}).get("message_id") or "")
+                if "@mail." in old:
+                    s["native"]["message_id"] = f"{old.split('@mail.')[0]}@mail.{sender['domain']}.example>"
         entry = {"fact": fact["fact"], "role": item["role"], "plan": fact["plan"]}
         if "item" in item:
             entry["item"] = item["item"]
@@ -1078,16 +1129,19 @@ class Ledger:
         if kind == "money":
             low, high = money
             amount = math.exp(draw.uniform(math.log(low), math.log(high)))
-            v = round(amount, 2) if draw.random() < 0.4 else float(round(amount))
+            v = round_money(amount, low, high, False, about.lower())
             return {"type": "money", "v": v, "currency": "GBP", "range": [low, high]}
         if kind == "date":
-            day = date.fromisoformat(slot["time"][:10]) + timedelta(days=draw.randint(-10, 25))
-            return {"type": "date", "v": min(day, AS_OF.date()).isoformat()}
+            # Ahead of the slot: talk of a date already past ("may want them around mid-June", posted 26 Jun) read
+            # as a statement after its event (review 2, 9 background statements).
+            day = date.fromisoformat(slot["time"][:10]) + timedelta(days=draw.randint(2, 25))
+            return {"type": "date", "v": day.isoformat()}
         if kind == "time":
             minute = draw.randrange(7 * 60, 21 * 60 + 1, 15)
             return {"type": "time", "v": f"{minute // 60:02d}:{minute % 60:02d}", "range": ["07:00", "21:00"]}
         if kind == "count":
-            return {"type": "count", "v": draw.randint(*count), "range": list(count)}
+            n = round_count(draw.randint(*count), count[0], count[1], about.lower(), draw)
+            return {"type": "count", "v": n, "range": list(count)}
         return {"type": "text", "v": about}
 
     def forbid(self) -> None:
@@ -1466,7 +1520,8 @@ def background_kind(about: str, domain: str) -> tuple[tuple[str, ...], tuple[flo
     for words, types, money, count in BACKGROUND_KINDS:
         if any(w in text for w in words):
             return types, money, count
-    return (("date", "time", "money", "count"), ((15, 2500) if domain == "work" else (4, 120)), (2, 40))
+    # Money only where the line is about spending: a "£" in other records but not in Slack evidence was a GV-1 cue.
+    return (("date", "time", "count"), ((15, 2500) if domain == "work" else (4, 120)), (2, 40))
 
 
 FIRST_ROLES = ("states", "asks")
@@ -1502,6 +1557,13 @@ def date_problems(facts: list[dict[str, Any]], units: list[dict[str, Any]], plan
             want = named_weekday(plan_words(plan))
             if want is not None and day.weekday() != want:
                 out.append(f"{fact['fact']} {day} is not a {WEEKDAYS[want]}")
+            words = plan_words(plan)
+            plain_holiday = ("bank holiday" in words or "bank-holiday" in words) and not re.search(
+                r"before|after|weekend", words
+            )
+            weekday = named_weekday(words.replace("bank holiday", ""))
+            if plain_holiday and weekday in (None, 0) and day not in UK_BANK_HOLIDAYS:
+                out.append(f"{fact['fact']} {day} is not a bank holiday")
             if event_date(plan, [{"fact": fact}]) is not None:
                 for st in fact["statements"]:
                     if by_unit[st["unit"]]["kind"] != "calendar" and when(st).date() >= day:
@@ -1534,12 +1596,47 @@ def named_weekday(words: str) -> int | None:
 
 def snap_date(day: date, words: str, last: date) -> date:
     """A drawn date moved onto the weekday its plan names (BUG-3: "the Wednesday trip" fell on a Tuesday), forward
-    when that stays inside the range, else back."""
+    when that stays inside the range, else back. A bank holiday is a real one (BUG-7), and "the Friday before" or
+    "the Tuesday after" it is counted from it."""
+    if "bank holiday" in words or "bank-holiday" in words:
+        return bank_holiday_date(day, words)
     want = named_weekday(words)
     if want is None:
         return day
     ahead = day + timedelta(days=(want - day.weekday()) % 7)
     return ahead if ahead <= last else ahead - timedelta(days=7)
+
+
+# England and Wales bank holidays over the span (gov.uk/bank-holidays; 2026 Boxing Day falls on a Saturday, so the
+# substitute day is Monday 28 December).
+UK_BANK_HOLIDAYS = tuple(
+    date.fromisoformat(d)
+    for d in (
+        "2024-01-01", "2024-03-29", "2024-04-01", "2024-05-06", "2024-05-27", "2024-08-26", "2024-12-25", "2024-12-26",
+        "2025-01-01", "2025-04-18", "2025-04-21", "2025-05-05", "2025-05-26", "2025-08-25", "2025-12-25", "2025-12-26",
+        "2026-01-01", "2026-04-03", "2026-04-06", "2026-05-04", "2026-05-25", "2026-08-31", "2026-12-25", "2026-12-28",
+        "2027-01-01",
+    )
+)  # fmt: skip
+MONTH_WORDS = {"easter": (3, 4), "may": (5,), "spring": (5,), "august": (8,), "summer": (8,), "christmas": (12,)}
+
+
+def bank_holiday_date(day: date, words: str) -> date:
+    months = next((m for w, m in MONTH_WORDS.items() if re.search(rf"\b{w}\b", words)), None)
+    options = [h for h in UK_BANK_HOLIDAYS if months is None or h.month in months] or list(UK_BANK_HOLIDAYS)
+    if not re.search(r"christmas|boxing|new year|good friday", words):
+        # Plain "the bank holiday" is a Monday one in speech, and the rest of G3 reads it as a Monday.
+        options = [h for h in options if h.weekday() == 0] or options
+    holiday = min(options, key=lambda h: abs((h - day).days))
+    want = named_weekday(words.replace("bank holiday", "").replace("bank-holiday", ""))
+    if want is None or want == holiday.weekday():
+        return holiday
+    if "before" in words:
+        return holiday - timedelta(days=(holiday.weekday() - want) % 7 or 7)
+    if "after" in words:
+        return holiday + timedelta(days=(want - holiday.weekday()) % 7 or 7)
+    # "the Saturday of the bank holiday weekend": the named day nearest the holiday, before it.
+    return holiday - timedelta(days=(holiday.weekday() - want) % 7)
 
 
 def to_minutes(text: str) -> int:

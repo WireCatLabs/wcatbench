@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -15,6 +16,9 @@ from wcatbench.datasets.memory_r3 import DATA, SEED, disk_ok, usage
 
 
 def main(argv: list[str] | None = None) -> int:
+    # DEBT-5: world/ and the G4 hints name the keys as plainly as sealed/ does, so nothing the generator writes is
+    # readable by other users.
+    os.umask(0o077)
     parser = argparse.ArgumentParser(prog="memory_r3")
     parser.add_argument(
         "step",

@@ -42,9 +42,20 @@ LOL = re.compile(r"\b(?:lol|lmao|haha+)\b", re.IGNORECASE)
 GREETED = r"(?:^\W*(?:hi|hey|hello|and)?\W*(?:good\s+)?{0}\b|\b{0}\s+(?:all|everyone|folks|team|guys)\b)"
 MORNING = re.compile(GREETED.format("morning"), re.IGNORECASE)
 AFTERNOON = re.compile(GREETED.format("(?:afternoon|evening)"), re.IGNORECASE)
+# RISK-2 (review 2): 6 of 8 Zoom calls opened with every attendee greeting in turn.
+HELLO = re.compile(r"\W*(?:hi|hey|hiya|hello|(?:good\s+)?(?:morning|afternoon|evening))\b", re.IGNORECASE)
 
 
 QUOTE_HEADER = re.compile(r"^On .{5,80} wrote:\s*$", re.MULTILINE)
+
+# The cues of the second pilot review (BUG-5): GV-1's style family read the role off these.
+DIGIT = re.compile(r"\d")
+CORRECTION = re.compile(
+    r"\b(?:ignore|sorry|not the earlier|i meant|scratch that|my mistake|my bad|wrong (?:day|chat|one|date|time))\b",
+    re.IGNORECASE,
+)
+HEDGE = re.compile(r"\b(?:about|around|roughly|approximately)\b|\bmid-\w", re.IGNORECASE)
+CUES = ("full_date", "digit", "correction", "hedge")
 
 
 def full_dates(text: str) -> list[str]:
@@ -81,6 +92,8 @@ def transcript_slips(turns: list[str], hour: int) -> list[str]:
         problems.append(f"'afternoon/evening' greeting at {hour}:00")
     if re.search(r"can (?:you|everyone) hear me", "\n".join(opening), re.IGNORECASE):
         problems.append("'can you hear me' opener")
+    if sum(bool(HELLO.match(t)) for t in turns[:6]) >= 3:
+        problems.append("three or more greetings in the opening; one or two, then straight in")
     return problems
 
 
@@ -91,30 +104,55 @@ def record_role(tags: list[dict[str, str]]) -> str:
     return "background" if all(t["role"] == "background" for t in tags) else "evidence"
 
 
-def full_date_rates(records_path: Path, tags_path: Path) -> dict[str, dict[str, dict[str, int]]]:
-    """Per kind and role: records, and records with a full-form date. Script-written records (automated mail,
-    payments, calls) use full-form dates by template, so they are left out."""
+def style_cues(text: str) -> dict[str, bool]:
+    return {
+        "full_date": bool(full_dates(text)),
+        "digit": bool(DIGIT.search(text)),
+        "correction": bool(CORRECTION.search(text)),
+        "hedge": bool(HEDGE.search(text)),
+    }
+
+
+def cue_rates(records_path: Path, tags_path: Path) -> dict[str, dict[str, dict[str, int]]]:
+    """Per kind and role: records, and records with each cue of `style_cues`. Script-written records (automated mail,
+    payments, calls) are filled from templates, so they are left out."""
     by_record: dict[str, list[dict[str, str]]] = defaultdict(list)
     for line in tags_path.read_text().splitlines():
         tag = json.loads(line)
         by_record[tag["record"]].append(tag)
-    total: dict[str, Counter[str]] = defaultdict(Counter)
-    dated: dict[str, Counter[str]] = defaultdict(Counter)
+    counts: dict[str, dict[str, Counter[str]]] = defaultdict(lambda: defaultdict(Counter))
     for line in records_path.read_text().splitlines():
         rec: dict[str, Any] = json.loads(line)
         if rec.get("writer") == "script":
             continue
         role = record_role(by_record.get(rec["id"], []))
+        cues = style_cues(own_text(rec["text"]))
         for kind in (rec["kind"], "all"):
-            total[kind][role] += 1
-            dated[kind][role] += bool(full_dates(own_text(rec["text"])))
+            counts[kind][role]["records"] += 1
+            counts[kind][role].update(cue for cue, hit in cues.items() if hit)
     return {
-        kind: {role: {"records": total[kind][role], "full_date": dated[kind][role]} for role in sorted(total[kind])}
-        for kind in sorted(total)
+        kind: {role: {k: counts[kind][role][k] for k in ("records", *CUES)} for role in sorted(counts[kind])}
+        for kind in sorted(counts)
     }
+
+
+def full_date_rates(records_path: Path, tags_path: Path) -> dict[str, dict[str, dict[str, int]]]:
+    return {
+        kind: {role: {"records": c["records"], "full_date": c["full_date"]} for role, c in roles.items()}
+        for kind, roles in cue_rates(records_path, tags_path).items()
+    }
+
+
+def bare_noise(noise: list[str], evidence: list[str]) -> bool:
+    """A batch whose fact slots carry digits while its many chatty fact-free slots carry none (BUG-5). Short slots
+    ("ok", "ha") are left out: they have no room for a number in real chat either."""
+    chatty = [t for t in noise if len(t) >= 25]
+    if len(chatty) < 12 or any(DIGIT.search(t) for t in chatty):
+        return False
+    return sum(bool(DIGIT.search(t)) for t in evidence) >= 2
 
 
 if __name__ == "__main__":
     import sys
 
-    print(json.dumps(full_date_rates(Path(sys.argv[1]), Path(sys.argv[2])), indent=2))  # noqa: T201
+    print(json.dumps(cue_rates(Path(sys.argv[1]), Path(sys.argv[2])), indent=2))  # noqa: T201
