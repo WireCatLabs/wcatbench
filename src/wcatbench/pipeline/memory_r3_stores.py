@@ -50,6 +50,7 @@ NODE_INSIDE = "/opt/node"
 BUILD_ENV = inside_env() | {"TZ": "UTC"}
 EMBED_RUNS = 500
 PROGRESS = '"event":"progress"'
+MODEL_DATA = "text/embeddinggemma/onnx/model_q4.onnx_data"
 
 
 @dataclass
@@ -116,7 +117,9 @@ class R3WcatBuild:
         # The embedding model from a shared folder by hard link (237 MB per store otherwise); the download below then
         # only checks it. A 2026-12-04 build lost its network mid-download (8.6 of 219 MB).
         models = self.home / ".local/share/WireCat/models"
-        if self.models and self.models.exists() and not models.exists():
+        if self.models and self.models.exists() and not (models / MODEL_DATA).exists():
+            # A folder left by an interrupted download holds only `.part` files; the shared copy replaces it.
+            shutil.rmtree(models, ignore_errors=True)
             shutil.copytree(self.models, models, symlinks=True, copy_function=os.link)
         status = self.root / "status.csv"
         logger.info("wcat-b build status file: {}", status)
@@ -220,7 +223,7 @@ class R3WcatBuild:
 def download_models(into: Path, prefix: Path, bin_: Path, node: Path, tries: int = 3) -> dict[str, Any]:
     """`wcat models download embeddinggemma` once, in a throwaway HOME with network, kept at `into` for every
     store build. Tried again on a failure: one run lost its network mid-download."""
-    if (into / "text" / "embeddinggemma").exists():
+    if (into / MODEL_DATA).exists():
         return {"models": str(into), "downloaded": False}
     scratch = into.parent / f".{into.name}.download"
     empty = into.parent / f".{into.name}.empty"
