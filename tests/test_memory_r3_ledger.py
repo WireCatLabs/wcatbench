@@ -13,6 +13,7 @@ from wcatbench.datasets.memory_r3 import AS_OF
 from wcatbench.datasets.memory_r3.ledger import (
     UK_BANK_HOLIDAYS,
     Ledger,
+    background_voice,
     bank_holiday_date,
     by_bank,
     expand_rrule,
@@ -175,3 +176,10 @@ def test_an_implied_date_hint_is_posted_within_six_days() -> None:
         }
 
     assert implied_gaps([fact("m1"), fact("m2")], units) == ["m1 implied 83 days before 2026-08-27"]
+
+
+def test_background_takes_key_voices_at_key_rates() -> None:
+    voices = [background_voice(f"f{n}", "money") for n in range(2000)]
+    assert 0.12 < voices.count("corrects") / 2000 < 0.18
+    assert 0.09 < voices.count("confirms") / 2000 < 0.15
+    assert "corrects" not in {background_voice(f"f{n}", "text") for n in range(400)}

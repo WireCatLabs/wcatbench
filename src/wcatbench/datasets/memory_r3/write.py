@@ -45,8 +45,8 @@ people write it, each person in their own voice (given as a voice card). Rules:
 - A slot may carry facts. Roles: states = say the value, often in passing; asks = ask about it without giving the
   value; answers = give the value in reply; corrects = correct an earlier value to this one; confirms = refer back to
   it or confirm it ("done", "the one Priya sent"), the value may or may not be repeated; implies = make it follow
-  without saying it outright; contradicts = state this other value as if sure; background = an everyday thing
-  mentioned in passing, with its value. With states, answers, corrects and contradicts, the value appears at least
+  without saying it outright; contradicts = state this other value as if sure. With states, answers, corrects and
+  contradicts, the value appears at least
   once in that slot, in one of the forms offered for it. Never put a fact's value in a slot that does not carry it.
 - Weave each fact into the conversation in the voice of that chat or thread: give it a reason, a reaction or a
   follow-up, and let the turns around it lead up to it or answer it (a question before, an "ah good" or a next step
@@ -55,11 +55,10 @@ people write it, each person in their own voice (given as a voice card). Rules:
 - Dates as people write them: pick from the forms offered for the slot ("Tue 21st", "21 Oct", "21/10"), the one this
   person in this chat would use. Never write a date as weekday + day + month + year or as day + month + year in
   messages, mail or transcripts. Times the same way ("half 8", "8.30", "7pm").
-- Background facts are everyday detail inside an ordinary sentence that fits the chat: a reply, a plan, a moan, a
-  remark ("it's 12 of us now, which is plenty", "parking is £8 there, daylight robbery"), in whatever tense the
-  chat is in. The value in one of the
-  forms offered, stated, not hedged (no "about", "around", "roughly", "mid-"). Never a bare fragment or label line
-  ("Colours: 17.", "Photo the stain: 16 pics"). The text after "background:" describes the fact; it is not wording.
+- Every fact sits inside an ordinary sentence that fits the chat: a reply, a plan, a moan, a remark ("it's 12 of us
+  now, which is plenty", "parking is £8 there, daylight robbery"), in whatever tense the chat is in. The value in one
+  of the forms offered, not hedged (no "about", "around", "roughly", "mid-"). Never a bare fragment or label line
+  ("Colours: 17.", "Photo the stain: 16 pics"). The text before "=" describes the fact; it is not wording.
 - A list fact is said as a list or as an addition to one ("jacket, vest and the trail shoes", "Byron's on the panel
   too"), never as "X is the top one" or "X is now the top": that reads as one value replacing another.
 - A fact slot sounds like the slots around it: no extra emphasis, no "yes", "paid" or "confirmed" unless that chat
@@ -67,9 +66,9 @@ people write it, each person in their own voice (given as a voice card). Rules:
   just the next step. A "say it like" hint gives the gist only: use your own words and never its opening.
 - Every slot reads like real chat or mail, facts or not. People drop in times, small counts, prices and short dates
   all the time ("the 8:12", "2 flat whites", "page 40", "the 47", "Thu 14th", "back at 6:30pm", "half 6", "on
-  12/3"). A slot marked "aside: number"
-  carries one such throwaway detail about something unrelated to any fact; "aside: price" carries a throwaway price
-  with "£", usually a round one ("£20 for parking", "it was £45", "£150 all in"); a slot marked "aside: slip" makes
+  12/3", "1,200 steps", "order 4417"). A slot marked "aside: number" carries one such throwaway detail about
+  something unrelated to any fact; "aside: price" carries a throwaway price with "£", small or large ("£20 for
+  parking", "£45", "£1,450 for the boiler", "nearly 2k on flights", "£12.99"); a slot marked "aside: slip" makes
   and fixes a small slip about such a thing ("Thursday, I meant", "wrong chat, ignore", "actually it's the other
   one"). These invented details are never a value from "Do not mention" and never restate a fact of the unit.
 - A fact slot marked "aside: as a check" puts its value as a quick check or in passing, still saying the value
@@ -223,15 +222,18 @@ class Context:
         """`at` is the slot's own time, so dates can be offered as "tomorrow" or "Tuesday"; `fixed` text (documents,
         tasks, calendar, notes) is read long after it is written and gets dated forms only; `exact` gives one form."""
         fact = self.facts[entry["fact"]]
+        role = said_role(entry)
         if entry["role"] == "background":
+            # The writer cannot tell a background fact from a key (lead, after round 14): the same role words,
+            # line shape and forms; only `what` comes from the line's own words, as background has no attribute.
             if fact["value"]["type"] == "text":
-                return f"background: {fact['about']}"
-            forms = spoken_forms(fact["value"], self, at, fixed, background=True)
-            return f"background: {fact['about']} (say it as one of: {' / '.join(forms)})"
+                return f"{role}: {fact['about']}"
+            shown = brief_value(fact["value"], self) if role == "confirms" else _one_of(fact["value"], self, at, fixed)
+            return f"{role}: {fact['about']} = {shown}"
         hint = ""
-        # G4 hints for these roles open with "Sorry"/"Ignore" (18 of 38) or say "paid"/"yes" (38 of 69), and the
-        # writer copies them: GV-1's style family read evidence off those words (review 2, BUG-5, DEBT-1).
-        hinted = [] if entry["role"] in ("corrects", "confirms") else fact["statements"]
+        # Only roles background never takes get a G4 hint: hints carried a deciding voice ("I'd rather", "agreed")
+        # that GV-3 found mostly in evidence (round 14), and "Sorry"/"paid" before that (review 2, BUG-5).
+        hinted = fact["statements"] if role in ("asks", "implies") else []
         for st in hinted:
             # Hints written before the loose forms existed may carry a full-form date; the writer would copy it.
             if st.get("wording_hint") and st["role"] == entry["role"] and not textcheck.full_dates(st["wording_hint"]):
@@ -244,7 +246,7 @@ class Context:
             # Later versions of a chain document are script edits that swap this exact text (assemble.revise).
             shown, hint = f'"{doc_form(value, self)}" (written exactly so)', ""
         elif entry["role"] in FACT_ROLES:
-            shown = "one of: " + " / ".join(f'"{f}"' for f in spoken_forms(value, self, at, fixed))
+            shown = _one_of(value, self, at, fixed)
         else:
             shown = brief_value(value, self)
         what = f"{self.subject_name(fact['subject'])} - {fact['attribute'].replace('_', ' ')}"
@@ -266,6 +268,15 @@ class Context:
             said = f" (avoid the words {', '.join(repr(w) for w in words[:3])})" if words else ""
             items.append(f"{self.subject_name(subject)}'s {attribute.replace('_', ' ')}{said}")
         return f"Do not mention: {'; '.join(items[:12])}" if items else ""
+
+
+def said_role(entry: dict[str, Any]) -> str:
+    """The role the writer is told: a background fact takes the voice G3 drew for it (`say`), never "background"."""
+    return str(entry.get("say") or "states") if entry["role"] == "background" else str(entry["role"])
+
+
+def _one_of(value: dict[str, Any], ctx: Context, at: str | None, fixed: bool) -> str:
+    return "one of: " + " / ".join(f'"{f}"' for f in spoken_forms(value, ctx, at, fixed))
 
 
 def show_value(value: dict[str, Any], ctx: Context | None = None) -> str:
@@ -362,12 +373,10 @@ def doc_form(value: dict[str, Any], ctx: Context) -> str:
     return show_value(value, ctx)
 
 
-def spoken_forms(
-    value: dict[str, Any], ctx: Context, at: str | None = None, fixed: bool = False, background: bool = False
-) -> list[str]:
-    """Forms a person uses for a value (BUG-1): never the full-form date. One list for every role (review 3, BUG-8:
-    "Thu 27th" was offered to keys only and grep found evidence by it at lift 2.6); `background` changes nothing but
-    counts, which have no other form. Every date form names a weekday or a month, so A1 and the keys can pin it."""
+def spoken_forms(value: dict[str, Any], ctx: Context, at: str | None = None, fixed: bool = False) -> list[str]:
+    """Forms a person uses for a value (BUG-1): never the full-form date. One list for every role, key or background
+    (review 3, BUG-8: "Thu 27th" was offered to keys only and grep found evidence by it at lift 2.6). Every date form
+    names a weekday or a month, so A1 and the keys can pin it."""
     v, kind = value["v"], value["type"]
     if kind == "date":
         day = datetime.fromisoformat(str(v))
@@ -392,10 +401,6 @@ def spoken_forms(
         exact = show_value(value, ctx)
         return [exact, exact.lstrip("£")]
     if kind == "count":
-        n = int(v)
-        if background:
-            # No "about n": the word marked background records in GV-1's style family (slack, round 10).
-            return [str(n)]
         return value_forms(value, ctx)
     return [show_value(value, ctx)]
 
@@ -514,7 +519,7 @@ def slot_line(spec: dict[str, Any], slot: dict[str, Any], ctx: Context) -> str:
     bits = []
     if kind == "message":
         size = slot.get("len", 40)
-        keyed = any(f["role"] in FACT_ROLES for f in slot["facts"])
+        keyed = any(said_role(f) in FACT_ROLES for f in slot["facts"])
         bits.append(f"{size}-{max(2 * size, 80)} chars" if keyed and size < 80 else f"{size} chars")
         if slot.get("reply_to_slot") is not None:
             bits.append(("thread reply to" if slot.get("thread") else "reply to") + f" s{slot['reply_to_slot']}")
@@ -572,7 +577,7 @@ def aside(spec: dict[str, Any], slot: dict[str, Any]) -> str:
     if slot.get("media") and not slot.get("caption"):
         return ""
     draw = random.Random(f"{spec['unit']}:{slot['slot']}").random()  # noqa: S311  # nosec B311
-    if any(f["role"] in ("states", "confirms", "answers") for f in slot["facts"]):
+    if any(said_role(f) in ("states", "confirms", "answers") for f in slot["facts"]):
         # Round 10: evidence stated ("the kit list is …") and noise asked ("? " was WhatsApp's top non-evidence
         # cue), so a quarter of key statements come as a check that still carries the value.
         return "aside: as a check" if draw < KEY_AS_CHECK else ""

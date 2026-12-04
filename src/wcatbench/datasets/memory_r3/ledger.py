@@ -1255,7 +1255,11 @@ class Ledger:
                     False,
                 )
                 fact["partition"] = "background"
-                slot["facts"].append({"fact": fact["fact"], "role": "background", "plan": plan_id})
+                entry = {"fact": fact["fact"], "role": "background", "plan": plan_id}
+                say = background_voice(fact["fact"], fact["value"]["type"])
+                if say != "states":
+                    entry["say"] = say
+                slot["facts"].append(entry)
                 fact["statements"].append(
                     {
                         "unit": spec["unit"],
@@ -1743,7 +1747,25 @@ def background_kind(about: str, domain: str) -> tuple[tuple[str, ...], tuple[flo
         if any(w in text for w in words):
             return types, money, count
     # Money only where the line is about spending: a "£" in other records but not in Slack evidence was a GV-1 cue.
-    return (("date", "time", "count"), ((15, 2500) if domain == "work" else (4, 120)), (2, 40))
+    # Work lines may carry a budget-sized sum: key money had a median of £1,340 and background £39, so "£" with
+    # 3+ digits and "2k" lifted evidence in GV-3 (round 14).
+    if domain == "work":
+        return (("date", "time", "count", "money"), (150, 9000), (2, 40))
+    return (("date", "time", "count"), (4, 120), (2, 40))
+
+
+# Key statements by role on the round-14 ledger: corrects + contradicts 17 %, confirms 16 %. A background fact
+# takes the same voices at about those rates, so a correction or a "done" says nothing about being evidence.
+BACKGROUND_VOICES = (("corrects", 0.15), ("confirms", 0.12))
+
+
+def background_voice(fact_id: str, kind: str) -> str:
+    draw = random.Random(f"{fact_id}:say").random()  # noqa: S311  # nosec B311
+    for voice, share in BACKGROUND_VOICES:
+        if draw < share and (voice != "corrects" or kind != "text"):
+            return voice
+        draw -= share
+    return "states"
 
 
 FIRST_ROLES = ("states", "asks")

@@ -69,11 +69,10 @@ def test_spoken_forms_follow_the_slot_time() -> None:
     assert not {"Tuesday", "next Tuesday", "Tuesday week"} & set(week_on)
     assert write_mod.doc_form(date, CTX) == "21 Oct"
     assert not any(textcheck.full_dates(f) for f in live + fixed)
-    assert write_mod.spoken_forms(date, CTX, background=True) == write_mod.spoken_forms(date, CTX)
     recurring = {"type": "time", "v": "18:30", "weekday": "Wednesday"}
     assert not any(f.startswith("Wed ") for f in write_mod.spoken_forms(recurring, CTX))
     assert "half 8" in write_mod.spoken_forms({"type": "time", "v": "20:30"}, CTX)
-    assert write_mod.spoken_forms({"type": "money", "v": 812.4}, CTX, background=True)[0] == "£812.40"
+    assert write_mod.spoken_forms({"type": "money", "v": 812.4}, CTX)[0] == "£812.40"
     assert not write_mod.has_value("see you tomorrow then", date, CTX, "2025-10-20T09:00:00+01:00")
     assert write_mod.has_value("see you tomorrow then, the 21st", date, CTX, "2025-10-20T09:00:00+01:00")
     assert write_mod.has_value("half 8 at the pool", {"type": "time", "v": "20:30", "weekday": "Tuesday"}, CTX)
