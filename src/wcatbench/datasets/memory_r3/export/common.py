@@ -16,6 +16,17 @@ from typing import Any, ClassVar
 from zoneinfo import ZoneInfo
 
 LONDON = ZoneInfo("Europe/London")
+# The persona's "now" (memory_r3.AS_OF on feat/memory-r3-gen). A person exports their data a little before it, so a
+# file's export stamp (zip entries, DTSTAMP) is EXPORTED_AT, never the machine's clock.
+AS_OF = datetime(2026, 11, 30, 9, 30, tzinfo=LONDON)
+EXPORTED_AT = AS_OF - timedelta(minutes=12)
+
+
+def exported_at(newest: str) -> datetime:
+    """When a person exported a file whose newest item is `newest`: EXPORTED_AT, or just after a later item."""
+    return max(EXPORTED_AT, datetime.fromisoformat(newest).astimezone(LONDON) + timedelta(minutes=2))
+
+
 SIZES = ("1x", "10x")
 
 

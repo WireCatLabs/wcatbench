@@ -21,6 +21,15 @@ NOTICE = (
     "Learn more."
 )
 EDITED = "<This message was edited>"
+IPHONE_KINDS = {
+    "photo": ("PHOTO", "jpg"),
+    "video_file": ("VIDEO", "mp4"),
+    "video": ("VIDEO", "mp4"),
+    "voice_message": ("AUDIO", "opus"),
+    "audio": ("AUDIO", "opus"),
+    "sticker": ("STICKER", "webp"),
+    "gif": ("GIF", "mp4"),
+}
 
 
 def is_iphone(chat: str, records: list[dict[str, Any]]) -> bool:
@@ -41,12 +50,25 @@ def android(record: dict[str, Any]) -> str:
     return f"{when:%d/%m/%Y, %H:%M} - {record.get('author')}: {text}"
 
 
-def iphone(record: dict[str, Any]) -> str:
+def iphone_media_name(media: dict[str, Any], when: Any, number: int) -> str:
+    """iPhone numbers an export's attachments in order and names them by kind and time,
+    `00000012-PHOTO-2023-05-14-21-07-02.jpg` (Android: `IMG-20230514-WA0007.jpg`); a shared file keeps its own name
+    after the number. Source: https://flaviocopes.com/apps/tutorials/open-whatsapp-chat-export-mac/ (checked
+    2026-12-04); the file rule is not documented there."""
+    original = str(media.get("file_name") or "")
+    kind = IPHONE_KINDS.get(str(media.get("type") or "photo"))
+    if kind is None:
+        return f"{number:08d}-{original or 'file'}"
+    extension = original.rsplit(".", 1)[-1] if "." in original else kind[1]
+    return f"{number:08d}-{kind[0]}-{when:%Y-%m-%d-%H-%M-%S}.{extension}"
+
+
+def iphone(record: dict[str, Any], number: int = 1) -> str:
     when = local(record["timestamp"])
     text = (record.get("text") or "").replace("<Media omitted>", "").strip()
     media = pick(record, "media") or {}
     if media:
-        name = media.get("file_name") or f"{when:%Y-%m-%d-%H-%M-%S}-PHOTO.jpg"
+        name = iphone_media_name(media, when, number)
         text = f"{LRM}<attached: {name}>" + (f"\n{text}" if text else "")
     if pick(record, "edited"):
         text += f" {LRM}{EDITED}"
@@ -68,7 +90,11 @@ def build(inputs: Inputs) -> list[Entry]:
         rows.sort(key=lambda r: (r["timestamp"], r.get("slot") or 0))
         first, newest = local(rows[0]["timestamp"]), rows[-1]["timestamp"]
         if is_iphone(chat, rows):
-            lines = [f"[{first:%d/%m/%Y, %H:%M:%S}] {chat}: {LRM}{NOTICE}", *map(iphone, rows)]
+            numbers, count = [], 0
+            for row in rows:
+                count += bool(pick(row, "media"))
+                numbers.append(count)
+            lines = [f"[{first:%d/%m/%Y, %H:%M:%S}] {chat}: {LRM}{NOTICE}", *map(iphone, rows, numbers)]
             path = out / f"WhatsApp Chat - {file_safe(chat)}.zip"
             path.parent.mkdir(parents=True, exist_ok=True)
             buffer = io.BytesIO()
