@@ -299,13 +299,16 @@ def visible_text(record: dict[str, Any]) -> str:
 
 def native_fields(record: dict[str, Any]) -> str:
     """Structured values the exporter writes into the contestant's native file, beside the text: a payment's
-    counterparty and amount (bank CSV), a call's duration (call log CSV) and a calendar event's start (ICS)."""
+    counterparty and amount (bank CSV), a call's duration (call log CSV), a task's comments (tracker file) and a
+    calendar event's start (ICS)."""
     meta = record.get("metadata") or {}
     kind = record.get("kind")
     if kind == "payment":
         return " ".join(str(x) for x in (meta.get("counterparty"), meta.get("amount")) if x)
     if kind == "call" and meta.get("duration_s") is not None:
         return str(meta["duration_s"])
+    if kind == "task" and meta.get("comments"):
+        return "\n".join(str(c.get("text") or "") for c in meta["comments"] if isinstance(c, dict))
     if kind == "calendar" and record.get("timestamp"):
         start = datetime.fromisoformat(record["timestamp"]).astimezone(LONDON)
         return f"{start:%Y-%m-%d} {start:%H:%M}"

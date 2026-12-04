@@ -11,14 +11,15 @@ import shutil
 import subprocess  # nosec B404  # fixed argv
 import sys
 import tempfile
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from wcatbench.datasets.memory_r3.questions import text
-from wcatbench.datasets.memory_r3.questions.data import AS_OF, Round, visible_text, when
+from wcatbench.datasets.memory_r3.questions.data import AS_OF, LONDON, Round, visible_text, when
 
-from .answers import Index, chain_records
+from .answers import SENTENCE_LEVEL, Index, chain_records
 from .common import REPO, config, heldout_ids, load, result, write
 
 CHANGE_WORDS = re.compile(
@@ -85,6 +86,7 @@ def n1(size_dir: Path, sealed_dir: Path, embed: bool = True) -> dict[str, Any]:
     keys = data.key_facts()
     key_pairs = {(f.get("subject"), f.get("attribute")) for f in keys}
     problems, candidates = [], []
+    weak: Counter[str] = Counter()
     for rid in new_ids:
         for fid, _role in data.tags_by_record.get(rid, []):
             fact = data.facts.get(fid, {})
@@ -96,10 +98,15 @@ def n1(size_dir: Path, sealed_dir: Path, embed: bool = True) -> dict[str, Any]:
         allowed = chain_records(data, fact)
         attribute = set(text.stems(str(fact.get("attribute") or "").replace("_", " ")))
         for fid in data.related_facts(fact):
+            loose = (data.facts[fid].get("value") or {}).get("type") in SENTENCE_LEVEL
             for forms in data.value_forms(data.facts[fid]):
                 strong = [f for f in forms if not text.weak(f)]
                 for rid in near - allowed:
                     if strong and index.holds(rid, strong):
+                        # Amendment 2026-12-04: a short text value or date names nothing on its own (A1's rule).
+                        if loose and not index.same_sentence(rid, subject, strong):
+                            weak[fact["fact"]] += 1
+                            continue
                         problems.append(
                             f"{rid}: added record holds {forms[0]!r} with subject {subject} ({fact['fact']})"
                         )
@@ -150,6 +157,10 @@ def n1(size_dir: Path, sealed_dir: Path, embed: bool = True) -> dict[str, Any]:
         "candidates_for_audit": len(candidates),
         "audited": sum(1 for c in candidates if c["audit"]),
         "embedding": embedded,
+        "weak_text_hits (reported)": sum(weak.values()),
+        # Per key for open facts; held-out keys show as one total (their fact ids stay sealed).
+        "weak_text_hits_by_key (reported)": {f: n for f, n in sorted(weak.items()) if f not in hidden},
+        "weak_text_hits_heldout (reported)": sum(n for f, n in weak.items() if f in hidden),
     }
     return write(
         data,
@@ -209,6 +220,20 @@ def n3(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
     )
 
 
+def thread_of(record: dict[str, Any]) -> str | None:
+    """A real thread: a Slack thread (thread_ts) or a mail thread. Chats without threads have none."""
+    native = (record.get("metadata") or {}).get("native") or {}
+    if native.get("thread_ts"):
+        return str(native["thread_ts"])
+    if record.get("kind") == "mail" and record.get("thread"):
+        return str(record["thread"])
+    return None
+
+
+def day_of(record: dict[str, Any]) -> str:
+    return when(record).astimezone(LONDON).date().isoformat()
+
+
 def n4(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
     data = load(size_dir, sealed_dir)
     skip = _need_10x(data, "N4")
@@ -228,15 +253,26 @@ def n4(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
     new = added(data)
     for fact in data.key_facts():
         rids = data.records_by_fact.get(fact["fact"], [])
-        sources: dict[str, list[datetime]] = {}
+        sources: dict[str, list[dict[str, Any]]] = {}
         for rid in rids:
             record = data.records[rid]
-            sources.setdefault(f"{record.get('sub')}/{record.get('source')}", []).append(when(record))
-        for source, times in sources.items():
-            if len(times) < 2:
+            sources.setdefault(f"{record.get('sub')}/{record.get('source')}", []).append(record)
+        for source, said in sources.items():
+            if len(said) < 2:
                 continue
-            lo, hi = min(times), max(times)
-            between = [r["id"] for r in new if f"{r.get('sub')}/{r.get('source')}" == source and lo < when(r) < hi]
+            lo, hi = min(when(r) for r in said), max(when(r) for r in said)
+            threads = {thread_of(r) for r in said}
+            shared = next(iter(threads)) if len(threads) == 1 else None
+            days = {day_of(r) for r in said}
+            # Amendment 2026-12-04: only the key's own conversation counts: its thread when the statements share one,
+            # else the same chat on a day a statement was made. Channel traffic on other days is ordinary 10x growth.
+            between = [
+                r["id"]
+                for r in new
+                if f"{r.get('sub')}/{r.get('source')}" == source
+                and lo < when(r) < hi
+                and (thread_of(r) == shared if shared else day_of(r) in days)
+            ]
             if between:
                 problems.append(f"{fact['fact']}: {len(between)} added records between its statements in {source}")
     return write(data, result("N4", not problems, 0, {"units_1x": len(by_unit_small)}, len(by_unit_small), problems))

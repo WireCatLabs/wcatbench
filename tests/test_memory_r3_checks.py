@@ -120,6 +120,46 @@ def describe_answers() -> None:
         append_record(small["size_dir"], record("aeaeaeaeae", "the boiler visit is on 14 March after all"))
         assert any("aeaeaeaeae" in p for p in problems("A1", small))
 
+    def it_a1_fails_an_untagged_quoted_copy_of_evidence(small: dict[str, Path]) -> None:
+        quote = "Re: kitchen\nHi Kate,\n\nfine by me.\n\n> sorry, kitchen is £4,200 after the discount"
+        append_record(small["size_dir"], record("acbcbcbcbc", quote))
+        assert any("acbcbcbcbc" in p for p in problems("A1", small))
+
+    def it_a1_ignores_a_value_in_a_frame_line(small: dict[str, Path]) -> None:
+        framed = {
+            "acdcdcdcdc": "Priya Shah: right, the club dinner list is still open",
+            "acecececec": "Re: dinner\nHi Priya Shah and Sam,\n\nthe club dinner list is open.\n\nPriya Shah",
+        }
+        for rid, body in framed.items():
+            append_record(small["size_dir"], record(rid, body))
+        assert not [p for p in problems("A1", small) if any(rid in p for rid in framed)]
+
+    def it_a1_counts_a_value_only_beside_a_subject_named_by_scattered_words(small: dict[str, Path]) -> None:
+        loose = "piano lessons are off this week. Separately, the open swim at the pool is at 5:15pm"
+        weak = "weak_value_hits_outside_evidence (reported)"
+        before = run("A1", small)["value"][weak]
+        append_record(small["size_dir"], record("afafafafaf", loose))
+        out = run("A1", small)
+        assert not [p for p in out["problems"] if "afafafafaf" in p]
+        assert out["value"][weak] > before
+
+    def it_a1_reads_a_spoken_date_and_a_task_comment_as_held_by_evidence(small: dict[str, Path]) -> None:
+        rows = read_corpus(small["size_dir"])
+        held = [r for r in rows if "14 March" in r["text"]]
+        for row in held:
+            row["text"] = row["text"].replace("14 March", "Sat 14th")
+        write_corpus(small["size_dir"], rows)
+        assert not [p for p in problems("A1", small) if p.startswith("f_04: no evidence")]
+        for row in held:
+            row.update(kind="task", text=f"Boiler visit {RECORD_SENTINEL}")
+            row["metadata"]["comments"] = [{"author": "Kate Morgan", "text": "engineer comes on 14 March"}]
+        write_corpus(small["size_dir"], rows)
+        assert not [p for p in problems("A1", small) if p.startswith("f_04: no evidence")]
+        for row in held:
+            row["metadata"]["comments"] = []
+        write_corpus(small["size_dir"], rows)
+        assert [p for p in problems("A1", small) if p.startswith("f_04: no evidence")]
+
     def it_a4_finds_a_value_outside_its_subject_range(small: dict[str, Path]) -> None:
         path = small["sealed"] / "ledger.jsonl"
         rows = [json.loads(line) for line in path.read_text().splitlines()]
@@ -181,6 +221,12 @@ def describe_pii() -> None:
         assert not [p for p in out["problems"] if "abababab12" in p]
         assert out["value"]["common_word_brands (reported only)"]
 
+    def it_pii_reads_a_table_cell_word_and_a_name_before_i_as_no_hit(small: dict[str, Path]) -> None:
+        text = "| Path | Source export |\nCarter Benedict: right, Benedict I think agreed"
+        append_record(small["size_dir"], record("abababab13", text))
+        assert not [p for p in problems("PII-3", small) if "abababab13" in p]
+        assert not [p for p in problems("PII-1", small) if "abababab13" in p and "famous" in p]
+
 
 def describe_ids_and_duplicates() -> None:
     def it_t2_finds_an_internal_id_in_a_file_name(small: dict[str, Path]) -> None:
@@ -221,6 +267,34 @@ def describe_nesting() -> None:
         added = record("ffffffffff", "the kitchen is £4,200 now, signed off", size="10x", unit="u-message-999")
         append_record(nested["size_dir"], added)
         assert any("ffffffffff" in p for p in problems("N1", nested))
+
+    def it_n1_reports_a_bare_date_away_from_its_subject_and_fails_it_beside_it(nested: dict[str, Path]) -> None:
+        apart = record("fafafafa01", "the boiler is fine now. Separately, lunch on 14 March?", size="10x")
+        append_record(nested["size_dir"], apart | {"unit": "u-message-998"})
+        out = run("N1", nested)
+        assert not [p for p in out["problems"] if "fafafafa01" in p]
+        assert out["value"]["weak_text_hits (reported)"] >= 1
+        beside = record("fafafafa02", "the boiler visit is on 14 March after all", size="10x")
+        append_record(nested["size_dir"], beside | {"unit": "u-message-997"})
+        assert any("fafafafa02" in p for p in problems("N1", nested))
+
+    def it_n4_counts_only_added_records_on_a_statement_day_in_an_unthreaded_chat(nested: dict[str, Path]) -> None:
+        first = next(r for r in read_corpus(nested["size_dir"]) if r["id"] == evidence(nested, "f_04"))
+        second = first | {
+            "id": "fbfbfbfb01",
+            "slot": 9,
+            "timestamp": "2025-03-29T18:00:00+00:00",
+            "text": "still 14 March",
+        }
+        for folder in (nested["root"] / "corpus" / "1x", nested["size_dir"]):
+            append_record(folder, second)
+        with (nested["sealed"] / "tags.jsonl").open("a") as tags:
+            tags.write(json.dumps({"record": "fbfbfbfb01", "fact": "f_04", "role": "confirms"}) + "\n")
+        chatter = first | {"unit": "u-message-996", "size": "10x", "text": "anyone for coffee"}
+        append_record(nested["size_dir"], chatter | {"id": "fbfbfbfb02", "timestamp": "2025-03-28T12:00:00+00:00"})
+        assert not problems("N4", nested)
+        append_record(nested["size_dir"], chatter | {"id": "fbfbfbfb03", "timestamp": "2025-03-29T17:00:00+00:00"})
+        assert any("f_04: 1 added" in p for p in problems("N4", nested))
 
     def it_n3_finds_a_record_after_the_as_of_date(nested: dict[str, Path]) -> None:
         append_record(
@@ -340,6 +414,36 @@ def describe_scripted_bands() -> None:
         assert not out.get("report_only")
         script_payments(small, card_of=20)
         assert any("card_share" in p for p in problems("R8", small))
+
+    def it_r4_counts_auto_mail_by_the_visible_sender(small: dict[str, Path]) -> None:
+        before = run("R4", small)["value"]["senders"]
+        for n, sender in enumerate(["ms-org-a", "ms-org-b", "ms-org-c"]):
+            meta = {"mail_type": "auto", "sender": sender, "subject": "Your statement"}
+            mail = record(f"a4a4a4a4a{n}", "Your statement is ready.", kind="mail", metadata=meta)
+            append_record(small["size_dir"], mail | {"author_id": "ms-template"})
+        assert run("R4", small)["value"]["senders"] == before + 3
+
+    def it_r6_fails_a_calendar_without_attendees_at_any_size(small: dict[str, Path]) -> None:
+        out = run("R6", small)
+        assert out["value"]["one_to_one_share"] is None
+        assert not out["pass"]
+        assert not out.get("report_only")
+
+    def it_gv1_reports_cues_by_role_and_gates_each_family(small: dict[str, Path]) -> None:
+        append_record(small["size_dir"], record("a5a5a5a5a5", "ignore that, the bus is at 7:40 now"))
+        value = run("GV-1", small)["value"]
+        assert set(value["by_family"]) >= {"style", "length"}
+        noise = value["cues_by_role (reported)"]["all"]["noise"]
+        assert noise["digit"] > 0
+        assert noise["correction"] > 0
+
+    def it_gv_leaves_records_tagged_only_as_copies_out_of_both_classes(small: dict[str, Path]) -> None:
+        quote = "fine by me.\n\n> sorry, kitchen is £4,200 after the discount"
+        append_record(small["size_dir"], record("a6a6a6a6a6", quote))
+        with (small["sealed"] / "tags.jsonl").open("a") as tags:
+            tags.write(json.dumps({"record": "a6a6a6a6a6", "fact": "f_02", "role": "copy_of"}) + "\n")
+        assert run("GV-1", small)["value"]["copies left out"] == 1
+        assert not [p for p in problems("A1", small) if "a6a6a6a6a6" in p]
 
 
 def set_unit_arcs(paths: dict[str, Path], arc_of: Callable[[int], str]) -> None:
