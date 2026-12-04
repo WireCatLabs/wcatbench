@@ -79,7 +79,8 @@ def main(argv: list[str] | None = None) -> int:
 
         mix = fixups.script_mix(args.data, args.seed)
         caps = fixups.cap_counts(args.data, args.data / "written" / "batches", args.seed)
-        print(json.dumps({"script_mix": mix, "a4": caps}, indent=2))  # noqa: T201
+        a1 = {"tags": fixups.a1_tags(args.data), "not_key": fixups.not_key(args.data)}
+        print(json.dumps({"script_mix": mix, "a4": caps, "a1": a1}, indent=2))  # noqa: T201
         return 0
     if args.step == "pregate":
         from wcatbench.datasets.memory_r3 import pregate

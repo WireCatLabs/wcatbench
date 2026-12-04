@@ -468,6 +468,21 @@ class Assembler:
             )
         return out
 
+    def key_times(self, sender_id: str) -> set[str]:
+        """Key time values of the matters whose organisation is this sender."""
+        if not hasattr(self, "_key_times"):
+            from wcatbench.datasets.memory_r3 import senders as senders_mod
+
+            by_org: dict[str, set[str]] = defaultdict(set)
+            arcs = getattr(self.ctx, "arcs", {})
+            org_of = {a: senders_mod.arc_org(self.ctx.world, arc) for a, arc in arcs.items()}
+            for fact in self.ctx.facts.values():
+                org = org_of.get(fact.get("arc") or "")
+                if org and fact["value"]["type"] == "time" and fact["shape"] not in ("background", "closed_world"):
+                    by_org["ms-org-" + org.removeprefix("org-")].add(str(fact["value"]["v"])[:5])
+            self._key_times = by_org
+        return self._key_times.get(sender_id, set())
+
     def auto_values(
         self, slot: dict[str, Any], sender: dict[str, Any], vocabulary: dict[str, Any], template: dict[str, Any]
     ) -> dict[str, str]:
@@ -486,6 +501,12 @@ class Assembler:
         # names marked evidence (0.55 of evidence, 0.25 of other mail on the scratch 1x, round 17).
         style = KEY_DATE_STYLE
         clock = f"{rnd.randint(8, 18):02d}:{rnd.choice(('00', '15', '30', '45'))}"
+        if clock in self.key_times(sender["id"]):
+            # A drawn time equal to a key time of the sender's own matters read as a leak of it (A1: f0852 17:45 in
+            # two Acorn mails, full 1x); the next free quarter hour keeps the stream.
+            quarters = [f"{h:02d}:{m}" for h in range(8, 19) for m in ("00", "15", "30", "45")]
+            free = [c for c in quarters if c not in self.key_times(sender["id"])]
+            clock = ([c for c in free if c > clock] or free or [clock])[0]
         if "date" not in template["slots"] and rnd.random() < TIME_WEEKDAY:
             clock = f"{WEEKDAYS[(sent + timedelta(days=rnd.randint(1, 7))).weekday()]} {clock}"
 
@@ -1006,6 +1027,10 @@ def run(ctx: Context, out_root: Path, pilot: bool, seed: int) -> dict[str, Any]:
     text_of = {r["id"]: str(r.get("text") or "") for r in records}
     tags += unplanned_statements(ctx, tags, text_of)
     tags += quote_tags(asm.quotes, tags, ids)
+    extra = sealed_dir(out_root) / "extra-tags.jsonl"
+    if extra.exists():
+        # Reviewed tags a text matcher missed (fixups.a1_tags), kept only for records this assemble made.
+        tags += [t for t in map(json.loads, extra.read_text().splitlines()) if t["record"] in ids]
     tagged = {(t["record"], t["fact"]) for t in tags}
     by_record: dict[str, set[str]] = defaultdict(set)
     for t in tags:

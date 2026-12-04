@@ -54,6 +54,46 @@ def script_mix(data: Path, seed: int = SEED) -> dict[str, Any]:
     return {"mix": mix, "closed_world": sum(1 for f in led.facts if f["shape"] == "closed_world")}
 
 
+# A1 on d4cfe590, sorted by the lead 2026-12-05: records that state a key's value but were never tagged with it.
+A1_TAGS = (
+    ("3ac3c44c2a", "f0439"),
+    ("a0d70a1022", "f0439"),
+    ("cfbff18146", "f0613"),
+    ("2d937426bd", "f0885"),
+    ("422d784f57", "f0892"),
+    ("f1a56ee13b", "f0892"),
+    ("79f55d47be", "f0892"),
+    ("be97093bbb", "f0892"),
+    ("3e1cdbe737", "f1053"),
+    ("5d93b9c2fc", "f0985"),
+    ("b2e808a483", "f1012"),
+    ("32151de301", "f0811"),
+)
+# A1 on d4cfe590: the evidence record lacks the value and no record of the unit holds it; no question may ask them.
+NOT_KEY = (
+    "f0266", "f0450", "f0500", "f0608", "f0666", "f0703", "f0842", "f0934",
+    "f0995", "f0996", "f0997", "f1040", "f1044", "f1045", "f1109",
+)  # fmt: skip
+
+
+def a1_tags(data: Path) -> int:
+    lines = [json.dumps({"record": r, "fact": f, "role": "states", "found": "a1"}) + "\n" for r, f in A1_TAGS]
+    write_sealed(data / "sealed" / "extra-tags.jsonl", "".join(lines))
+    return len(lines)
+
+
+def not_key(data: Path, facts_out: tuple[str, ...] = NOT_KEY) -> list[str]:
+    sealed = data / "sealed"
+    specs, facts = load(sealed)
+    changed = []
+    for fact in facts:
+        if fact["fact"] in facts_out and fact.get("key_eligible"):
+            fact["key_eligible"] = False
+            changed.append(fact["fact"])
+    save(sealed, specs, facts)
+    return changed
+
+
 def script_kind(unit: dict[str, Any]) -> bool:
     return unit["kind"] in ("payment", "call") or (unit["kind"] == "mail" and unit.get("mail_type") == "auto")
 
