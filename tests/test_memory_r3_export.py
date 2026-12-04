@@ -1,0 +1,170 @@
+"""memory-r3 native exports (design §3) on a hand-made fixture: the files parse as their real apps write them, ids
+come from the spec and hold at 10x, mtimes are spec times, and (with the pinned CLIs installed) every file imports
+offline with its records, text and times intact."""
+
+from __future__ import annotations
+
+import io
+import json
+import mailbox
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from tests import memory_r3_fixture as fixture
+from wcatbench.datasets.memory_r3 import ingest
+from wcatbench.datasets.memory_r3.export import build
+from wcatbench.datasets.memory_r3.export.common import Inputs, at
+from wcatbench.datasets.memory_r3.runner import CLIS, TOOLS
+
+
+@pytest.fixture(scope="module")
+def data(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    root = fixture.write(tmp_path_factory.mktemp("r3"))
+    build(root, "1x")
+    build(root, "10x")
+    return root
+
+
+def imports(data: Path, size: str = "1x") -> list[dict[str, object]]:
+    return json.loads((data / "native" / size / "imports.json").read_text())  # type: ignore[no-any-return]
+
+
+def mails(path: Path) -> list[mailbox.mboxMessage]:
+    box = mailbox.mbox(path, create=False)
+    try:
+        return list(box)
+    finally:
+        box.close()
+
+
+def describe_export() -> None:
+    def it_covers_every_record_with_a_runnable_command(data: Path) -> None:
+        entries = imports(data)
+        covered = {rid for e in entries if e["command"] for rid in e["records"]}  # type: ignore[attr-defined]
+        assert covered == {r["id"] for r in fixture.records() + fixture.generator_shaped()[0]}
+        assert all(e["command"][0] in CLIS for e in entries if e["command"])  # type: ignore[index]
+
+    def it_writes_telegram_ids_and_replies_from_the_spec(data: Path) -> None:
+        export = json.loads((data / "native/1x/telegram/DataExport/result.json").read_text())
+        assert export["personal_information"]["user_id"] == 7041
+        messages = {m["id"]: m for m in export["chats"]["list"][0]["messages"]}
+        assert messages[312]["reply_to_message_id"] == 311
+        assert messages[312]["edited_unixtime"]
+        assert messages[313]["file_name"] == "route-map.pdf"
+        assert messages[311]["text_entities"][1]["type"] == "link"
+
+    def it_writes_takeout_mbox_with_gmail_headers_and_attachments(data: Path) -> None:
+        path = data / "native/1x/mail/personal/Takeout/Mail/All mail Including Spam and Trash.mbox"
+        message, forward = mails(path)
+        assert message["X-GM-THRID"] == str(int("18f3c5e7a9b1d2f4", 16))
+        assert "Category Updates" in message["X-Gmail-Labels"]
+        parts = [p.get_content_type() for p in message.walk()]
+        assert {"text/plain", "text/html", "application/pdf"} <= set(parts)
+        work = mails(data / "native/1x/mail/work/Takeout/Mail/All mail Including Spam and Trash.mbox")
+        assert work[1]["In-Reply-To"] == "<k3J9x2@mail.corvane.example>"
+        assert work[1]["Cc"] == "ops-leads@corvane.example"
+        assert forward["From"] == "Priya Nair <priya.n@mailbox.example>"
+        assert forward["To"] == "hannah.doyle@mailbox.example"
+        assert forward["Cc"] == "sam.reed@corvane.example"
+        assert forward["X-Gmail-Labels"] == "Inbox,Important,Opened"
+        assert [p.get_filename() for p in forward.walk() if p.get_filename()] == ["Summer timetable.pdf"]
+
+    def it_never_writes_a_cue_time_zoom_refuses() -> None:
+        from wcatbench.datasets.memory_r3.export.transcripts import clock
+
+        assert clock(299.9996) == "00:05:00.000"
+
+    def it_reads_the_details_the_spec_slot_holds(data: Path) -> None:
+        family = (data / "native/1x/calendar/Family.ics").read_text()
+        series = family.split("UID:k2m4p6r8t0v2x4z6b8d0f2h4j6@gcal.example")
+        assert "DTEND;TZID=Europe/London:20260108T180000" in series[0]
+        assert "RRULE:FREQ=WEEKLY;BYDAY=TH" in series[0]
+        assert "EXDATE;TZID=Europe/London:20260212T171500" in series[0]
+        assert "RRULE" not in series[1].split("END:VEVENT")[0]
+        assert "mailto:priya.n@mailbox.example" in family
+        house = sorted(p.name for p in (data / "native/1x/documents/local/Documents/House").iterdir())
+        assert house == ["Kitchen quotes draft.docx", "Kitchen quotes v2.docx"]
+        task = (data / "native/1x/tasks/OPS-1207.md").read_text()
+        assert 'status: In Review\nassignee: "Sam Reed"' in task
+        assert "Sam Reed, 01 Jun 2026 09:00:\nFix is in review." in task
+
+    def it_writes_google_calendar_series_overrides_and_cancellations(data: Path) -> None:
+        text = (data / "native/1x/calendar/Hannah Doyle.ics").read_text()
+        assert "RRULE:FREQ=WEEKLY;BYDAY=TH" in text
+        assert "EXDATE;TZID=Europe/London:20260402T093000" in text
+        assert "RECURRENCE-ID;TZID=Europe/London:20260409T093000" in text
+        assert "STATUS:CANCELLED" in text
+        assert "DTSTART;VALUE=DATE:20260329" in (data / "native/1x/calendar/Family.ics").read_text()
+
+    def it_writes_whatsapp_as_android_text_and_iphone_zip(data: Path) -> None:
+        android = (data / "native/1x/whatsapp/WhatsApp Chat with Priya.txt").read_text().splitlines()
+        assert android[1] == "29/03/2026, 08:15 - Priya: Kids are with their dad this weekend"
+        archive = zipfile.ZipFile(data / "native/1x/whatsapp/WhatsApp Chat - School parents.zip")
+        assert "[26/10/2025, 01:30:00] Priya: Swim lessons" in archive.read("_chat.txt").decode()
+
+    def it_renders_documents_with_their_text_and_mtime(data: Path) -> None:
+        from docx import Document
+
+        path = data / "native/1x/documents/drive/Projects/Vendor migration plan.docx"
+        text = "\n".join(p.text for p in Document(io.BytesIO(path.read_bytes())).paragraphs)
+        assert "Wave one: billing queue" in text
+        assert path.stat().st_mtime == at("2026-06-01T14:00:00+01:00").timestamp()
+        chain = sorted(p.name for p in (data / "native/1x/documents/drive/Finance/Budgets").iterdir())
+        assert chain[0] == "Budget FY26 FINAL (1).xlsx"
+
+    def it_names_zoom_files_by_start_and_keeps_vault_and_tasks(data: Path) -> None:
+        assert (data / "native/1x/meetings/zoom/2026-03-26_1400_Migration check-in.vtt").exists()
+        assert (data / "native/1x/notes/Vault/.obsidian/daily-notes.json").exists()
+        daily = (data / "native/1x/notes/Vault/Daily/2026-03-29.md").read_text()
+        assert daily.startswith("---\ndate: 2026-03-29T21:00:00+01:00")
+        assert "status: In Progress" in (data / "native/1x/tasks/OPS-142.md").read_text()
+
+    def it_converts_calls_and_payments_to_wcat_templates(data: Path) -> None:
+        calls = (data / "native/1x/calls/events/calls_2026-03-29.csv").read_text().splitlines()
+        assert calls[0] == "external_id,kind,direction,phone,name,started_at,duration"
+        assert ",missed," in calls[2]
+        statement = (data / "native/1x/bank/bank-current/statements/bank-current_2026-03-30.csv").read_text()
+        assert "30/03/2026,DD,BRIGHTWAVE ENERGY DD,32.40,,2417.60" in statement
+
+
+def describe_checks() -> None:
+    def it_finds_no_generator_ids_in_native_files(data: Path) -> None:
+        assert ingest.t2(Inputs.load(data, "1x"))["pass"]
+
+    def it_keeps_1x_ids_and_file_names_at_10x(data: Path) -> None:
+        assert ingest.n6(data)["pass"]
+        house = sorted(p.name for p in (data / "native/10x/documents/local/Documents/House").iterdir())
+        assert house == ["Kitchen quotes draft (1).docx", "Kitchen quotes draft.docx", "Kitchen quotes v2.docx"]
+
+    def it_flags_a_record_id_in_a_file_name(data: Path, tmp_path: Path) -> None:
+        inputs = Inputs.load(data, "1x")
+        leaked = inputs.out / "documents" / "local" / "a1b2c3d4e5 notes.md"
+        leaked.write_text("x")
+        try:
+            assert not ingest.t2(inputs)["pass"]
+        finally:
+            leaked.unlink()
+
+    def it_flags_a_person_id_standing_in_for_a_slack_user(data: Path) -> None:
+        inputs = Inputs.load(data, "1x")
+        seed = inputs.out / "slack" / "work" / "seed.json"
+        original = seed.read_text()
+        seed.write_text(original.replace('"U07SR0002"', '"p-priya"', 1))
+        try:
+            problems = ingest.t2(inputs)["problems"]
+        finally:
+            seed.write_text(original)
+        assert {"path": "slack/work/seed.json", "id": "p-priya", "where": "content"} in problems
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(not (TOOLS / "node_modules/.bin/wcat-wirecat").exists(), reason="pinned WireCat CLIs not installed")
+def test_every_native_file_imports_offline_with_its_records_text_and_times(data: Path) -> None:
+    results = ingest.run_all(data, "1x")
+    by_kind = results["I1"]["value"]["by_kind"]
+    assert results["I1"]["pass"], results["I1"]["problems"]
+    assert results["T1"]["pass"], results["T1"]["problems"]
+    assert by_kind["calendar/work"]["expected_missing"] == 1
+    assert by_kind["document/drive"]["found"] == 7
