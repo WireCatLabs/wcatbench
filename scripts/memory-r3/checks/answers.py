@@ -3,17 +3,17 @@ distractors per key, values inside their subject's range, and no markup on fact 
 
 from __future__ import annotations
 
-import json
 import re
 from collections import Counter
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from wcatbench.datasets.memory_r3.questions import sets as qsets
 from wcatbench.datasets.memory_r3.questions import text
 from wcatbench.datasets.memory_r3.questions.data import SHAPES_WITH_TRAP, VALUE_ROLES, Round, group_of, visible_text
 
-from .common import config, load, result, write
+from .common import config, load, result, set_keys, write
 
 BURST_GAP = timedelta(minutes=10)
 MARKUP = re.compile(
@@ -106,11 +106,7 @@ def a1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
 
 def question_keys(data: Round) -> list[dict[str, Any]]:
     """Question keys written so far: dev and, when this process may read it, held-out."""
-    out = []
-    for path in (data.root / "questions" / "dev" / "keys.json", data.sealed / "heldout" / "keys.json"):
-        if path.exists():
-            out += json.loads(path.read_text())
-    return out
+    return [k for part in qsets.names() for k in set_keys(data, part)]
 
 
 def a2(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:

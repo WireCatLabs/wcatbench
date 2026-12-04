@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
 from wcatbench.datasets.memory_r3.questions import gate, supply
+from wcatbench.datasets.memory_r3.questions import sets as qsets
 
 from .answers import question_keys
-from .common import config, load, result, write
+from .common import config, load, result, set_keys, write
 
 
 def b1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
@@ -19,8 +19,8 @@ def b1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
     if not keys:
         return write(data, result("B1", False, rules, None, 0, [], skipped="no question set yet (G9)"))
     value, problems = {}, []
-    for part in ("dev", "heldout"):
-        mine = [k for k in keys if (k["id"] in _ids(data, part)) and not k.get("variant_of")]
+    for part in qsets.names():
+        mine = [k for k in set_keys(data, part) if not k.get("variant_of")]
         if not mine:
             continue
         verdict = gate.evaluate(data, mine, rules)["set"]
@@ -29,11 +29,6 @@ def b1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
     # §6.4: the set must pass at 1x and is reported at 10x.
     report = "10x: reported, the gate decides at 1x" if data.size == "10x" else None
     return write(data, result("B1", not problems, rules, value, len(keys), problems, report))
-
-
-def _ids(data: Any, part: str) -> set[str]:
-    path = data.root / "questions" / "dev" / "keys.json" if part == "dev" else data.sealed / "heldout" / "keys.json"
-    return {k["id"] for k in json.loads(path.read_text())} if path.exists() else set()
 
 
 def q1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:

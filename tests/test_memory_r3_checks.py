@@ -297,16 +297,28 @@ def set_unit_arcs(paths: dict[str, Path], arc_of: Callable[[int], str]) -> None:
     path.write_text("".join(json.dumps(u) + "\n" for u in units))
 
 
+def write_plan(folder: Path, work: int, private: int) -> None:
+    items = [{"id": f"q{n:08x}", "arc": "a_03", "v3_type": "single fact"} for n in range(work)]
+    items += [{"id": f"q{n + 99:08x}", "arc": "a_01", "v3_type": "single fact"} for n in range(private)]
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "plan.json").write_text(json.dumps({"items": items}))
+
+
 def describe_domain() -> None:
-    def it_d1_passes_a_half_work_corpus_and_fails_an_all_private_one(small: dict[str, Path]) -> None:
-        set_unit_arcs(small, lambda n: "a_03" if n % 2 else "a_01")
+    def it_d1_passes_a_half_work_set_and_fails_a_lopsided_one_in_any_set(small: dict[str, Path]) -> None:
+        set_unit_arcs(small, lambda n: "a_01")
+        write_plan(small["root"] / "questions" / "dev", work=5, private=5)
         out = run("D1", small)
         assert out["pass"], out["problems"]
-        assert 0.45 <= out["value"]["records"]["work_share"] <= 0.55
-        set_unit_arcs(small, lambda n: "a_01")
-        assert any("records: work share" in p for p in problems("D1", small))
+        assert out["value"]["records (reported)"]["work_share"] < 0.45
+        write_plan(small["root"] / "sealed" / "heldout-2", work=8, private=2)
+        assert any(p.startswith("heldout-2 questions") for p in problems("D1", small))
+
+    def it_d1_skips_before_any_question_set(small: dict[str, Path]) -> None:
+        assert run("D1", small)["skipped"]
 
     def it_d1_falls_back_to_the_account_for_units_without_an_arc(small: dict[str, Path]) -> None:
+        write_plan(small["root"] / "questions" / "dev", work=5, private=5)
         out = run("D1", small)
         by_kind = out["value"]["records_by_kind (reported)"]
         assert by_kind["transcript"]["work_share"] == 1.0

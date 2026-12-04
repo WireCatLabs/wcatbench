@@ -17,6 +17,7 @@ V2 = REPO / "scripts" / "memory-r2"
 if str(V2) not in sys.path:
     sys.path.insert(0, str(V2))
 
+from wcatbench.datasets.memory_r3.questions import sets as qsets  # noqa: E402
 from wcatbench.datasets.memory_r3.questions.data import Round  # noqa: E402
 
 CONFIG = REPO / "configs" / "rounds" / "memory-r3-checks.json"
@@ -63,11 +64,22 @@ def result(
 def heldout_ids(data: Round) -> set[str]:
     arcs = {arc for arc, part in data.partition.items() if part == "heldout"}
     facts = {f["fact"] for f in data.ledger if str(f.get("arc")) in arcs}
-    plan = data.sealed / "heldout" / "plan.json"
-    questions = {str(i["id"]) for i in json.loads(plan.read_text())["items"]} if plan.exists() else set()
-    keys = data.sealed / "heldout" / "keys.json"
-    traps = {str(r) for k in json.loads(keys.read_text()) for r in k.get("traps") or []} if keys.exists() else set()
+    questions: set[str] = set()
+    traps: set[str] = set()
+    for part in qsets.heldout_names():
+        plan = data.sealed / part / "plan.json"
+        if plan.exists():
+            questions |= {str(i["id"]) for i in json.loads(plan.read_text())["items"]}
+        keys = data.sealed / part / "keys.json"
+        if keys.exists():
+            traps |= {str(r) for k in json.loads(keys.read_text()) for r in k.get("traps") or []}
     return facts | questions | traps | {rid for t in data.tags if t["fact"] in facts for rid in [t["record"]]}
+
+
+def set_keys(data: Round, part: str) -> list[dict[str, Any]]:
+    """A set's finished keys; a held-out set's are read only when this process may read sealed/."""
+    path = (data.sealed / part if qsets.is_heldout(part) else data.root / "questions" / part) / "keys.json"
+    return list(json.loads(path.read_text())) if path.exists() else []
 
 
 def write(data: Round, out: dict[str, Any]) -> dict[str, Any]:

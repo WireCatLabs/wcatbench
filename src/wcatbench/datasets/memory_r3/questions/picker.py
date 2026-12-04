@@ -11,14 +11,16 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from wcatbench.datasets.memory_r3.questions import keys as qkeys
+from wcatbench.datasets.memory_r3.questions import sets as qsets
 from wcatbench.datasets.memory_r3.questions import text
 from wcatbench.datasets.memory_r3.questions.data import Round
 
 ARC_CAP = 3
 MIN_ARCS = {"heldout": 52, "dev": 25}
 SPARE_SHARE = 0.10
-DOMAIN_TOLERANCE = 0.05
 DOMAIN_NAMES = ("work", "private")
+# §6.1 name-typo minimums were written for the design's sets (154 held-out, 70 dev questions); they scale to a set.
+DESIGN_QUESTIONS = {"heldout": 154, "dev": 70}
 FORMS = {"keywords": 0.20, "dictation": 0.20, "vague": 0.10, "sentence": 0.50}
 # Minimum shares per set (§6.1); the picker assigns a little above each so the error pass can drop one.
 FLAG_SHARES = {
@@ -57,52 +59,47 @@ class Need:
     unanswerable: int
     arcs: int
     total: int = 0
+    quota: dict[str, int] = field(default_factory=dict)
     domains: Counter[str] = field(default_factory=Counter)
     taken: list[dict[str, Any]] = field(default_factory=list)
 
     @classmethod
-    def of(cls, part: str, answerable: int | None = None) -> Need:
-        """The §6.2/§6.3 needs of a set, scaled to `answerable` questions (default: the design's 132 held-out,
-        60 dev); the held-out count is still open with the owner."""
-        half = part == "dev"
+    def of(cls, group: str, answerable: int, unanswerable: int, quota: dict[str, int]) -> Need:
+        """The §6.2/§6.3 needs of a group of sets (dev, or every held-out set together), scaled from the design's
+        sizes (132 held-out, 60 dev) to `answerable` with each axis's proportions kept. `quota` is the exact
+        work/private count (owner ruling 2026-12-04)."""
+        half = group == "dev"
         design = Counter({t: (dev if half else held) for t, (held, dev, _) in qkeys.TYPES.items()})
-        base = sum(design.values())
-        total = answerable or base
-        factor = total / base
-        types = scaled(design, total)
-        kinds = Counter({k: math.ceil((v / 2 if half else v) * factor) for k, v in qkeys.KIND_MIN.items()})
+        factor = answerable / sum(design.values())
         scale = (0.5 if half else 1.0) * factor
         return cls(
-            types=types,
-            kinds=kinds,
+            types=scaled(design, answerable),
+            kinds=Counter({k: math.ceil((v / 2 if half else v) * factor) for k, v in qkeys.KIND_MIN.items()}),
             second=math.ceil(qkeys.ACCOUNT_MIN["second"] * scale),
             both=math.ceil(qkeys.ACCOUNT_MIN["both"] * scale),
-            old=math.ceil(qkeys.AGE_MIN["older_than_12_months"] * total),
-            recent=math.ceil(qkeys.AGE_MIN["within_30_days"] * total),
-            unanswerable=round(qkeys.UNANSWERABLE[part] * factor),
-            arcs=math.ceil(MIN_ARCS[part] * factor),
-            total=total,
+            old=math.ceil(qkeys.AGE_MIN["older_than_12_months"] * answerable),
+            recent=math.ceil(qkeys.AGE_MIN["within_30_days"] * answerable),
+            unanswerable=unanswerable,
+            arcs=math.ceil(MIN_ARCS[group] * factor),
+            total=answerable,
+            quota=dict(quota),
         )
 
     def copy(self) -> Need:
         return Need(
             Counter(self.types), Counter(self.kinds), self.second, self.both, self.old, self.recent,
-            self.unanswerable, self.arcs, self.total, Counter(self.domains),
+            self.unanswerable, self.arcs, self.total, dict(self.quota), Counter(self.domains),
         )  # fmt: skip
-
-    def domain_cap(self) -> int:
-        return math.floor(self.total * (0.5 + DOMAIN_TOLERANCE))
 
     def gain(self, cand: dict[str, Any]) -> tuple[float, str | None]:
         """How much one candidate fact helps, and the type it would take (the eligible type with the most left).
-        A domain already at 55 % of the set takes no more (owner ruling 2026-12-04: work and private 50/50)."""
+        A domain whose quota is full takes no more; a fact with no known domain is never taken."""
         options = [t for t in cand["types"] if self.types[t] > 0]
         domain = cand.get("domain")
-        if not options or (domain and self.domains[domain] >= self.domain_cap()):
+        if not options or domain not in self.quota or self.domains[domain] >= self.quota[domain]:
             return 0.0, None
         kind = max(options, key=lambda t: self.types[t])
         score = 3.0 + sum(1.0 for k in cand["kinds"] if self.kinds[k] > 0)
-        score += 1.0 if domain and self.domains[domain] < self.total / 2 else 0.0
         score += 1.0 if cand["second"] and self.second > 0 else 0.0
         score += 1.0 if cand["both"] and self.both > 0 else 0.0
         age = cand["age_days"]
@@ -124,7 +121,8 @@ class Need:
         self.taken.append(cand | {"v3_type": kind})
 
     def open(self) -> bool:
-        return any(v > 0 for v in self.types.values())
+        domains_open = any(self.domains[d] < n for d, n in self.quota.items())
+        return domains_open and any(v > 0 for v in self.types.values())
 
 
 def candidates(data: Round) -> list[dict[str, Any]]:
@@ -187,11 +185,26 @@ def arc_caps(total: int) -> dict[str, int]:
     return {"heldout": max(0, total - spare - dev), "dev": dev, "spare": spare}
 
 
+def group_needs(sizes: dict[str, dict[str, int]]) -> dict[str, Need]:
+    """One Need for dev and one for all held-out sets together: their arcs are one held-out partition, and the arc
+    cap counts across every held-out set."""
+    out = {}
+    for group in ("heldout", "dev"):
+        members = {s: v for s, v in sizes.items() if qsets.group(s) == group}
+        quota: Counter[str] = Counter()
+        for size in members.values():
+            quota.update(qsets.domain_quota(size["answerable"]))
+        answerable = sum(v["answerable"] for v in members.values())
+        out[group] = Need.of(group, answerable, sum(v["unanswerable"] for v in members.values()), dict(quota))
+    return out
+
+
 def partition(
-    data: Round, seed: int, answerable: dict[str, int] | None = None
+    data: Round, seed: int, sizes: dict[str, dict[str, int]] | None = None
 ) -> tuple[dict[str, str], dict[str, Need]]:
-    """Arcs to dev, held-out and spare, held-out first, each set greedy on what it still lacks; ties in seeded order.
-    `answerable` sets each set's answerable count (default: the design's)."""
+    """Arcs to dev, held-out and spare, held-out first, each group greedy on what it still lacks; ties in seeded
+    order. `sizes` are the sets' answerable and unanswerable counts (default: the checks config)."""
+    planned = group_needs(sizes or qsets.config())
     pool = candidates(data)
     by_arc: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for option in pool:
@@ -202,7 +215,7 @@ def partition(
     needs = {}
     caps = arc_caps(len(order))
     for part in ("heldout", "dev"):
-        need = Need.of(part, (answerable or {}).get(part))
+        need = planned[part]
         chosen: list[str] = []
         cap = caps[part] if part == "heldout" else len(order) - caps["spare"] - len(parts)
         need.arcs = min(need.arcs, cap)
@@ -355,10 +368,12 @@ def _distance(a: str, b: str) -> int:
     return row[-1]
 
 
-def assign_style(items: list[dict[str, Any]], part: str, data: Round, seed: int) -> None:
+def assign_style(items: list[dict[str, Any]], group: str, data: Round, seed: int) -> None:
     """Forms and flags drawn before any question is written (§6.1 step 2)."""
     rng = random.Random(seed + 2)  # noqa: S311  # nosec B311
     n = len(items)
+    near_typos = math.ceil(NEAR_NAME_TYPOS[group] * n / DESIGN_QUESTIONS[group])
+    mangled = math.ceil(MANGLED[group] * n / DESIGN_QUESTIONS[group])
     forms = [f for f, share in FORMS.items() for _ in range(round(share * n))]
     forms += ["sentence"] * (n - len(forms))
     rng.shuffle(forms)
@@ -395,15 +410,15 @@ def assign_style(items: list[dict[str, Any]], part: str, data: Round, seed: int)
         if flag == "typo":
             first = [i for i in items if people_of(i)]
             rng.shuffle(first)
-            for item in first[: NEAR_NAME_TYPOS[part]]:
+            for item in first[:near_typos]:
                 item["flags"]["typo"] = "near-name"
-            want -= min(len(first), NEAR_NAME_TYPOS[part])
+            want -= min(len(first), near_typos)
             pool = [i for i in items if "typo" not in i["flags"]]
             rng.shuffle(pool)
-            for item in pool[: MANGLED[part]]:
+            for item in pool[:mangled]:
                 item["flags"]["typo"] = "mangled-name"
-            want -= MANGLED[part]
-            pool = pool[MANGLED[part] :]
+            want -= mangled
+            pool = pool[mangled:]
         rng.shuffle(pool)
         for item in pool[: max(0, want)]:
             item["flags"][flag] = item["flags"].get(flag) or True
@@ -415,29 +430,83 @@ def assign_style(items: list[dict[str, Any]], part: str, data: Round, seed: int)
                     )
 
 
-def domain_report(items: list[dict[str, Any]]) -> dict[str, Any]:
-    """Work share of a set's questions, all and answerable, against 50 % ± 5 points."""
-    out: dict[str, Any] = {}
-    for name, group in (("all", items), ("answerable", [i for i in items if i["v3_type"] != "unanswerable"])):
-        counts = Counter(str(i.get("domain")) for i in group)
-        known = counts["work"] + counts["private"]
-        work = round(counts["work"] / known, 3) if known else None
-        out[name] = {"counts": dict(counts), "work_share": work}
-    work = out["all"]["work_share"]
-    out["pass"] = work is not None and abs(work - 0.5) <= DOMAIN_TOLERANCE
+def domain_report(items: list[dict[str, Any]], quota: dict[str, int]) -> dict[str, Any]:
+    """A set's answerable questions by domain against its exact quota; unanswerable reported apart."""
+    answerable = Counter(str(i.get("domain")) for i in items if i["v3_type"] != "unanswerable")
+    other = Counter(str(i.get("domain")) for i in items if i["v3_type"] == "unanswerable")
+    return {"answerable": dict(answerable), "quota": quota, "unanswerable": dict(other), "pass": answerable == quota}
+
+
+def cells(items: list[dict[str, Any]]) -> dict[str, Any]:
+    """§6.3 cells of one set, descriptive: types, evidence kinds, accounts and ages."""
+    answerable = [i for i in items if i["v3_type"] != "unanswerable"]
+    ages = [(i.get("profile") or {}).get("age_days") for i in answerable]
+    return {
+        "types": dict(Counter(i["v3_type"] for i in answerable)),
+        "kinds": dict(Counter(k for i in answerable for k in (i.get("profile") or {}).get("kinds") or [])),
+        "second_account": sum(1 for i in answerable if (i.get("profile") or {}).get("second")),
+        "both_accounts": sum(1 for i in answerable if (i.get("profile") or {}).get("both")),
+        "older_than_12_months": sum(1 for a in ages if a is not None and a > 365),
+        "within_30_days": sum(1 for a in ages if a is not None and a <= 30),
+    }
+
+
+def deal(items: list[dict[str, Any]], quotas: dict[str, int], key: Any) -> dict[str, list[dict[str, Any]]]:
+    """Items to sets by quota, keeping each set's mix: items sorted by `key` go one by one to the set furthest
+    below its share, so every type and age spreads over the sets in proportion."""
+    out: dict[str, list[dict[str, Any]]] = {s: [] for s in quotas}
+    ordered = sorted(items, key=key)
+    want = sum(quotas.values())
+    if len(ordered) > want > 0:
+        ordered = [ordered[k * len(ordered) // want] for k in range(want)]
+    for item in ordered:
+        open_sets = [s for s in quotas if len(out[s]) < quotas[s]]
+        if not open_sets:
+            break
+        target = min(open_sets, key=lambda s: (len(out[s]) + 0.5) / quotas[s])
+        out[target].append(item)
     return out
 
 
-def build(data: Round, seed: int, answerable: dict[str, int] | None = None) -> dict[str, Any]:
-    """The whole plan: partition, then each set's items with keys' structured inputs. Writes nothing."""
-    parts, needs = partition(data, seed, answerable)
+def split(
+    items: list[dict[str, Any]], sizes: dict[str, dict[str, int]]
+) -> tuple[dict[str, list[dict[str, Any]]], list[dict[str, Any]]]:
+    """A group's items to its sets: answerable by exact domain quota per set, unanswerable by count, domains
+    alternating. Returns the sets and what is left over."""
+    out: dict[str, list[dict[str, Any]]] = {s: [] for s in sizes}
+    left: list[dict[str, Any]] = []
+    answerable = [i for i in items if i["v3_type"] != "unanswerable"]
+    for domain in DOMAIN_NAMES:
+        quotas = {s: qsets.domain_quota(v["answerable"])[domain] for s, v in sizes.items()}
+        quotas = {s: n for s, n in quotas.items() if n > 0}
+        mine = [i for i in answerable if i["domain"] == domain]
+        dealt = deal(mine, quotas, lambda i: (i["v3_type"], (i.get("profile") or {}).get("age_days") or 0))
+        for s, got in dealt.items():
+            out[s] += got
+        placed = {id(i) for got in dealt.values() for i in got}
+        left += [i for i in mine if id(i) not in placed]
+    quotas = {s: v["unanswerable"] for s, v in sizes.items() if v["unanswerable"] > 0}
+    other = [i for i in items if i["v3_type"] == "unanswerable"]
+    dealt = deal(other, quotas, lambda i: (i["unanswerable"]["flavour"], i["domain"] or ""))
+    for s, got in dealt.items():
+        out[s] += got
+    placed = {id(i) for got in dealt.values() for i in got}
+    left += [i for i in other if id(i) not in placed]
+    return out, left
+
+
+def build(data: Round, seed: int, sizes: dict[str, dict[str, int]] | None = None) -> dict[str, Any]:
+    """The whole plan: partition, then each set's items with keys' structured inputs. Writes nothing. The held-out
+    group is drawn once (one arc cap across all held-out sets) and dealt to its sets by domain quota."""
+    sizes = sizes or qsets.config()
+    parts, needs = partition(data, seed, sizes)
     rng = random.Random(seed + 3)  # noqa: S311  # nosec B311
     sets: dict[str, list[dict[str, Any]]] = {}
     shortfall: dict[str, Any] = {}
-    for part in ("heldout", "dev"):
-        need = needs[part]
+    for group in ("heldout", "dev"):
+        need = needs[group]
         per_arc = Counter(c["arc"] for c in need.taken)
-        arcs = sorted(a for a, p in parts.items() if p == part)
+        arcs = sorted(a for a, p in parts.items() if p == group)
         items = [
             {
                 "id": "",
@@ -448,8 +517,8 @@ def build(data: Round, seed: int, answerable: dict[str, int] | None = None) -> d
             }
             for c in need.taken
         ]
-        other_set = frozenset(a for a, p in parts.items() if p not in (part, "spare"))
-        for spec in unanswerable(data, arcs, need.unanswerable, per_arc, seed, other_set, need.domains):
+        other_group = frozenset(a for a, p in parts.items() if p not in (group, "spare"))
+        for spec in unanswerable(data, arcs, need.unanswerable, per_arc, seed, other_group, need.domains):
             items.append(
                 {
                     "id": "",
@@ -460,23 +529,35 @@ def build(data: Round, seed: int, answerable: dict[str, int] | None = None) -> d
                     "unanswerable": spec,
                 }
             )
-        rng.shuffle(items)
-        for item in items:
-            item["id"] = f"q{rng.getrandbits(32):08x}"
-        assign_style(items, part, data, seed + (0 if part == "heldout" else 100))
         for item in items:
             item["domain"] = data.arc_domain(item["arc"])
-        sets[part] = items
-        shortfall[part] = {
-            "domain": domain_report(items),
+        members = {s: v for s, v in sizes.items() if qsets.group(s) == group}
+        dealt, left = split(items, members)
+        for offset, (part, chosen) in enumerate(dealt.items()):
+            rng.shuffle(chosen)
+            for item in chosen:
+                item["id"] = f"q{rng.getrandbits(32):08x}"
+            assign_style(chosen, group, data, seed + (100 if group == "dev" else offset))
+            sets[part] = chosen
+            quota = qsets.domain_quota(members[part]["answerable"])
+            shortfall[part] = {
+                "domain": domain_report(chosen, quota),
+                "answerable": f"{sum(1 for i in chosen if i['v3_type'] != 'unanswerable')} of "
+                f"{members[part]['answerable']}",
+                "unanswerable": f"{sum(1 for i in chosen if i['v3_type'] == 'unanswerable')} of "
+                f"{members[part]['unanswerable']}",
+                "cells (reported)": cells(chosen),
+            }
+        shortfall[f"{group} group"] = {
             "types": {t: v for t, v in need.types.items() if v > 0},
             "kinds": {k: v for k, v in need.kinds.items() if v > 0},
             "second": max(0, need.second),
             "both": max(0, need.both),
             "old": max(0, need.old),
             "recent": max(0, need.recent),
-            "unanswerable": need.unanswerable - sum(1 for i in items if i["v3_type"] == "unanswerable"),
-            "arcs": sum(1 for p in parts.values() if p == part),
+            "domains_short": {d: n - need.domains[d] for d, n in need.quota.items() if need.domains[d] < n},
+            "arcs": sum(1 for p in parts.values() if p == group),
+            "not dealt": len(left),
         }
     dev_answerable = [i for i in sets["dev"] if i["v3_type"] != "unanswerable"]
     variants = []

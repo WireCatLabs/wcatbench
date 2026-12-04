@@ -71,12 +71,13 @@ def describe_questions_cli() -> None:
         base = ["--root", str(pilot), "--pilot"]
         cards(pilot / "pilot")
         questions_cli.main(["pick", *base])
-        for part in ("dev", "heldout"):
+        for part in ("dev", "heldout-1"):
             for step in ("write", "errors", "gate", "audit", "finalize"):
                 questions_cli.main([step, "--set", part, *base])
         questions_cli.main(["seal", *base])
         assert '"sha256"' in capsys.readouterr().out
         assert (pilot / "pilot" / "questions" / "heldout-seal.json").exists()
+        assert (pilot / "pilot" / "sealed" / "heldout-2" / "plan.json").exists()
         assert (pilot / "pilot" / "questions" / "dev" / "keys.json").exists()
         assert {c["family"] for c in stub.calls} == {"codex", "claude"}
 

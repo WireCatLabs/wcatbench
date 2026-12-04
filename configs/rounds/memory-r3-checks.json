@@ -49,6 +49,15 @@
     "sort_code_allowed": "^00-",
     "sort_code_why": "no public list of unassigned UK sort codes was found; the generator writes 00-xx-xx and this check enforces it (hypothesis)"
   },
-  "D1": {"work_share": [0.45, 0.55], "min_questions": 20, "why": "owner ruling 2026-12-04: data and questions about 50/50 work and private; the picker holds each set to 50 % +- 5 points"},
+  "question_sets": {
+    "sets": {
+      "dev": {"answerable": 60, "unanswerable": 10},
+      "heldout-1": {"answerable": 40, "unanswerable": 7},
+      "heldout-2": {"answerable": 20, "unanswerable": 3},
+      "heldout-spare": {"answerable": 15, "unanswerable": 0}
+    },
+    "why": "owner rulings 2026-12-04: held-out batch 1 = 40 answerable (20 work, 20 private) + unanswerable scaled from 22/132 (7); batch 2 = 20 (10/10) + 3, sealed apart; a sealed spare pool of 15 for top-ups and the 10x drop rule; dev 60 + 10. Domains 50/50 by count per set; §6.3 marginals scale to each set; at most 3 held-out questions per arc across all held-out sets."
+  },
+  "D1": {"work_share": [0.45, 0.55], "min_questions": 10, "why": "owner ruling 2026-12-04: questions 50/50 work and private within 5 points per set (the picker makes them exact); records are not rebalanced, so their split is reported only"},
   "U1": {"short": 20, "near_min_chars": 80, "near_jaccard": 0.9, "max_exact_share": 0.02, "max_near_share": 0.05, "num_perm": 64, "bands": 16}
 }

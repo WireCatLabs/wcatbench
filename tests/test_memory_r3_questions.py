@@ -7,6 +7,7 @@ import json
 import re
 import stat
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -16,9 +17,18 @@ from tests.r3_fixture import HINT_SENTINEL, RECORD_SENTINEL, append_record, make
 from tests.r3_fixture import world as fixture_world
 from wcatbench.datasets.archive_round import llm
 from wcatbench.datasets.memory_r3.questions import audit, gate, picker, pipeline, supply, writer
+from wcatbench.datasets.memory_r3.questions import sets as qsets
 from wcatbench.datasets.memory_r3.questions.data import Round
 
 ID = re.compile(r'"id": "(q[0-9a-f]{8}(?:-[a-z]+)?)"')
+# The fixture world has 7 arcs, so the sets are small; the real sizes live in the checks config.
+SIZES = {
+    "dev": {"answerable": 4, "unanswerable": 2},
+    "heldout-1": {"answerable": 2, "unanswerable": 1},
+    "heldout-2": {"answerable": 2, "unanswerable": 1},
+    "heldout-spare": {"answerable": 2, "unanswerable": 0},
+}
+WRITTEN = ("dev", "heldout-1", "heldout-2")
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts" / "memory-r3"
 ADDED = {
     "unit": "u-message-998", "slot": 0, "kind": "message", "sub": "whatsapp", "account": "whatsapp",
@@ -69,8 +79,8 @@ def cards(root: Path) -> Path:
 def done(tmp_path: Path) -> dict[str, Any]:
     root = make_round(tmp_path / "r", size="10x")["root"]
     stub = Stub()
-    out: dict[str, Any] = {"root": root, "stub": stub, "pick": pipeline.pick(root, 7)}
-    for part in ("dev", "heldout"):
+    out: dict[str, Any] = {"root": root, "stub": stub, "pick": pipeline.pick(root, 7, SIZES)}
+    for part in WRITTEN:
         pipeline.write(root, part, cards(root), stub)
         pipeline.errors(root, part, stub)
         out[f"gate-{part}"] = pipeline.gate(root, part, "1x", stub)
@@ -84,12 +94,12 @@ def describe_question_pipeline() -> None:
     def it_partitions_arcs_apart_with_spares(done: dict[str, Any]) -> None:
         parts = json.loads((done["root"] / "sealed" / "partition.json").read_text())
         assert set(parts.values()) == {"dev", "heldout", "spare"}
-        plans = {
-            p: json.loads((pipeline.set_dir(done["root"], p) / "plan.json").read_text())["items"]
-            for p in ("dev", "heldout")
-        }
+        plans = {p: json.loads((pipeline.set_dir(done["root"], p) / "plan.json").read_text())["items"] for p in SIZES}
         for part, items in plans.items():
-            assert {parts[i["arc"]] for i in items} == {part}
+            assert {parts[i["arc"]] for i in items} <= {"heldout" if part != "dev" else "dev"}
+        held = [i for p in ("heldout-1", "heldout-2", "heldout-spare") for i in plans[p]]
+        assert max(Counter(i["arc"] for i in held).values()) <= picker.ARC_CAP
+        assert len({i["id"] for i in held}) == len(held)
 
     def it_never_shows_a_writer_record_text_or_a_wording_hint(done: dict[str, Any]) -> None:
         writes = [c for c in done["stub"].calls if "audit" not in c["step"]]
@@ -114,15 +124,15 @@ def describe_question_pipeline() -> None:
         assert not set(dev) & set(held)
 
     def it_rewrites_at_most_a_fifth_of_a_failing_set_and_reports_them_apart(done: dict[str, Any]) -> None:
-        held = done["gate-heldout"]
-        result = json.loads((done["root"] / "sealed" / "heldout" / "gate-1x.json").read_text())
+        held = done["gate-heldout-1"]
+        result = json.loads((done["root"] / "sealed" / "heldout-1" / "gate-1x.json").read_text())
         assert held["rewritten"] <= int(0.2 * result["set"]["n"])
         assert set(result["rewritten"]) >= {"ids", "rest_of_set", "rewritten_subset"}
         for row in result["questions"].values():
             assert {"pre", "post"} <= set(row)
 
     def it_keeps_the_heldout_gate_problems_out_of_the_open_summary(done: dict[str, Any]) -> None:
-        summary = json.loads((done["root"] / "questions" / "heldout-gate-1x.json").read_text())
+        summary = json.loads((done["root"] / "questions" / "heldout-1-gate-1x.json").read_text())
         assert isinstance(summary["verdict"]["problems"], int)
 
     def it_writes_keys_in_the_v2_shape_with_traps_and_judge_rules(done: dict[str, Any]) -> None:
@@ -134,13 +144,17 @@ def describe_question_pipeline() -> None:
         assert json.loads((folder / "variants.json").read_text())
 
     def it_seals_heldout_files_600_in_a_700_folder_with_their_hashes(done: dict[str, Any]) -> None:
-        folder = done["root"] / "sealed" / "heldout"
-        assert stat.S_IMODE(folder.stat().st_mode) == 0o700
-        for path in folder.rglob("*"):
-            if path.is_file():
-                assert stat.S_IMODE(path.stat().st_mode) == 0o600, path
-        assert "sealed/heldout/keys.json" in done["seal"]["sha256"]
-        assert (done["root"] / "questions" / "heldout-seal.json").exists()
+        for part in WRITTEN[1:]:
+            folder = done["root"] / "sealed" / part
+            assert stat.S_IMODE(folder.stat().st_mode) == 0o700
+            for path in folder.rglob("*"):
+                if path.is_file():
+                    assert stat.S_IMODE(path.stat().st_mode) == 0o600, path
+        seal = json.loads((done["root"] / "questions" / "heldout-seal.json").read_text())
+        assert seal == done["seal"]
+        assert "sealed/heldout-1/keys.json" in seal["sets"]["heldout-1"]["files"]
+        assert "sealed/heldout-1/keys.json" not in seal["sets"]["heldout-2"]["files"]
+        assert len({seal["sets"][p]["sha256"] for p in WRITTEN[1:]}) == 2
 
     def it_leaves_no_heldout_id_in_any_open_check_or_question_file(done: dict[str, Any], monkeypatch: Any) -> None:
         root = done["root"]
@@ -152,8 +166,8 @@ def describe_question_pipeline() -> None:
         for size in ("1x", "10x"):
             monkeypatch.setattr(sys, "argv", ["check_all", "--root", str(root), "--size", size, "--no-embed"])
             check_all.main()
-        plan = json.loads((root / "sealed" / "heldout" / "plan.json").read_text())["items"]
-        keys = json.loads((root / "sealed" / "heldout" / "keys.json").read_text())
+        plan = [i for p in WRITTEN[1:] for i in json.loads((root / "sealed" / p / "plan.json").read_text())["items"]]
+        keys = [k for p in WRITTEN[1:] for k in json.loads((root / "sealed" / p / "keys.json").read_text())]
         data = Round.load(root / "corpus" / "1x", root / "sealed")
         facts = {i["fact"] for i in plan if i.get("fact")}
         secret = {i["id"] for i in plan} | facts
@@ -209,22 +223,63 @@ def describe_picker() -> None:
 
 
 def describe_domain_quota() -> None:
-    def it_scales_the_types_to_any_answerable_count() -> None:
-        need = picker.Need.of("heldout", 60)
-        assert sum(need.types.values()) == 60
-        assert need.total == 60
-        assert sum(picker.Need.of("dev").types.values()) == 60
-        assert sum(picker.Need.of("heldout").types.values()) == 132
+    def it_reads_the_owner_sizes_from_the_checks_config() -> None:
+        sizes = qsets.config()
+        assert sizes["heldout-1"] == {"answerable": 40, "unanswerable": 7}
+        assert sizes["heldout-2"] == {"answerable": 20, "unanswerable": 3}
+        assert sizes["dev"] == {"answerable": 60, "unanswerable": 10}
+        needs = picker.group_needs(sizes)
+        assert needs["heldout"].total == 75
+        assert needs["heldout"].quota == {"work": 38, "private": 37}
+        assert sum(needs["heldout"].types.values()) == 75
+        assert needs["dev"].quota == {"work": 30, "private": 30}
 
-    def it_stops_taking_a_domain_at_55_percent() -> None:
-        need = picker.Need.of("heldout", 20)
-        cand = {"types": ["single fact"], "kinds": [], "second": False, "both": False, "age_days": 100}
-        need.domains["work"] = 11
+    def it_takes_no_more_of_a_domain_once_its_quota_is_full() -> None:
+        need = picker.Need.of("heldout", 4, 1, {"work": 2, "private": 2})
+        cand = {"types": [next(iter(need.types))], "kinds": [], "second": False, "both": False, "age_days": 100}
+        need.domains["work"] = 2
         assert need.gain(cand | {"domain": "work"}) == (0.0, None)
+        assert need.gain(cand | {"domain": None}) == (0.0, None)
         assert need.gain(cand | {"domain": "private"})[0] > 0
 
-    def it_tags_each_question_with_its_domain_and_reports_the_share(done: dict[str, Any]) -> None:
-        report = done["pick"]["shortfall"]["heldout"]["domain"]
-        assert set(report) == {"all", "answerable", "pass"}
+    def it_deals_a_group_to_its_sets_by_exact_domain_quota() -> None:
+        items = [
+            {"v3_type": t, "domain": d, "profile": {"age_days": n}}
+            for n, (t, d) in enumerate([("a", "work"), ("b", "work"), ("a", "private"), ("b", "private")] * 3)
+        ]
+        sizes = {"heldout-1": {"answerable": 4, "unanswerable": 0}, "heldout-2": {"answerable": 2, "unanswerable": 0}}
+        dealt, left = picker.split(items, sizes)
+        assert Counter(i["domain"] for i in dealt["heldout-1"]) == {"work": 2, "private": 2}
+        assert Counter(i["domain"] for i in dealt["heldout-2"]) == {"work": 1, "private": 1}
+        assert {i["v3_type"] for i in dealt["heldout-1"]} == {"a", "b"}
+        assert len(left) == 6
+
+    def it_tags_each_question_with_its_domain_and_reports_each_set(done: dict[str, Any]) -> None:
+        shortfall = done["pick"]["shortfall"]
+        for part in WRITTEN[1:]:
+            assert shortfall[part]["domain"]["pass"], (part, shortfall[part])
+        # The 7-arc fixture cannot fill dev after held-out, so dev reports its shortfall honestly.
         items = json.loads((done["root"] / "questions" / "dev" / "plan.json").read_text())["items"]
+        answerable = Counter(i["domain"] for i in items if i["v3_type"] != "unanswerable" and not i.get("variant_of"))
+        assert shortfall["dev"]["domain"]["answerable"] == dict(answerable)
         assert {i["domain"] for i in items} <= {"work", "private"}
+
+
+def describe_gate_easy_stratum() -> None:
+    def it_reports_the_gate_as_a_property_of_each_set(done: dict[str, Any]) -> None:
+        prop = done["gate-heldout-1"]["gate_property"]
+        assert set(prop["thresholds"]) == {"max_rank1", "max_top5", "max_rare_overlap", "rewrite_cap"}
+        assert 0.0 <= prop["rewritten_share"] <= 0.2
+
+    def it_keeps_each_rewritten_question_sealed_in_its_original_form(done: dict[str, Any]) -> None:
+        root = done["root"]
+        keys = json.loads((root / "sealed" / "heldout-1" / "keys.json").read_text())[:2]
+        pipeline.keep_dropped(root, "heldout-1", keys)
+        pipeline.keep_dropped(root, "heldout-1", keys)
+        path = root / "sealed" / "gate-dropped" / "heldout.json"
+        stratum = json.loads(path.read_text())
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        assert [q["text"] for q in stratum["questions"]] == [k["text"] for k in keys]
+        assert {r["question_id"] for r in stratum["key"]} == {k["id"] for k in keys}
+        assert {k["set"] for k in stratum["keys"]} == {"heldout-1"}
+        assert "gate-dropped" in pipeline.seal(root)["sets"]

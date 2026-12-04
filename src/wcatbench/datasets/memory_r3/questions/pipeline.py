@@ -7,7 +7,10 @@
     audit     key audit by the other family at a size
     replace   draw spare items for questions the audit rejected (then write, errors, gate, audit again)
     finalize  questions.json, key.json, keys.json (and variants.json for dev) in the v2 shape
-    seal      held-out files mode 600, their sha256 in questions/heldout-seal.json
+    seal      each held-out set's files mode 600, their sha256 in questions/<set>-seal.json
+
+Sets and sizes come from the checks config `question_sets`: dev in questions/dev/, every held-out set (batch 1,
+batch 2, the spare pool) in sealed/<set>/.
 
 Every step resumes: an LLM reply already on disk is reused, so a step can be run again after a stop.
 """
@@ -26,6 +29,7 @@ from wcatbench.datasets.memory_r3.questions import audit as key_audit
 from wcatbench.datasets.memory_r3.questions import gate as bm25_gate
 from wcatbench.datasets.memory_r3.questions import keys as qkeys
 from wcatbench.datasets.memory_r3.questions import picker, writer
+from wcatbench.datasets.memory_r3.questions import sets as qsets
 from wcatbench.datasets.memory_r3.questions.data import Round, size_dir
 
 BATCH = 20
@@ -33,11 +37,11 @@ AUDIT_WORKERS = 5
 
 
 def set_dir(root: Path, part: str) -> Path:
-    return root / "questions" / "dev" if part == "dev" else root / "sealed" / "heldout"
+    return qsets.folder(root, part)
 
 
 def private(part: str) -> bool:
-    return part == "heldout"
+    return qsets.is_heldout(part)
 
 
 def save(path: Path, value: Any, sealed: bool) -> None:
@@ -63,18 +67,19 @@ def ledger(root: Path) -> llm.Ledger:
     return llm.Ledger(root / "usage.csv")
 
 
-def pick(root: Path, seed: int, answerable: dict[str, int] | None = None) -> dict[str, Any]:
-    """`answerable` sets each set's answerable count; the held-out count is still open with the owner."""
+def pick(root: Path, seed: int, sizes: dict[str, dict[str, int]] | None = None) -> dict[str, Any]:
+    """`sizes` are the sets' answerable and unanswerable counts (default: the checks config `question_sets`)."""
     data = round_data(root)
-    plan = picker.build(data, seed, answerable)
+    sizes = sizes or qsets.config()
+    plan = picker.build(data, seed, sizes)
     save(root / "sealed" / "partition.json", plan["partition"], sealed=True)
-    for part in ("dev", "heldout"):
+    for part in plan["sets"]:
         items = plan["sets"][part] + (plan["variants"] if part == "dev" else [])
         save(set_dir(root, part) / "plan.json", {"seed": seed, "items": items}, sealed=private(part))
     counts = {p: sum(1 for v in plan["partition"].values() if v == p) for p in ("dev", "heldout", "spare")}
     report = {
         "seed": seed,
-        "answerable_asked": answerable or "design default",
+        "sizes": sizes,
         "arcs": counts,
         "shortfall": plan["shortfall"],
         "items": {p: len(plan["sets"][p]) for p in plan["sets"]},
@@ -94,8 +99,8 @@ def write(root: Path, part: str, style_cards: Path, caller: writer.Caller = writ
     items = items_of(root, part)
     drafts: dict[str, str] = load_json(folder / "draft.json", {})
     todo = [i for i in items if i["id"] not in drafts]
-    style = writer.cards(style_cards, part)
-    family = writer.FAMILY[part]["write"]
+    style = writer.cards(style_cards, qsets.group(part))
+    family = writer.FAMILY[qsets.group(part)]["write"]
     for n in range(0, len(todo), BATCH):
         batch = todo[n : n + BATCH]
         prompt = writer.question_prompt(data, part, batch, style)
@@ -118,7 +123,7 @@ def errors(root: Path, part: str, caller: writer.Caller = writer.call) -> dict[s
     items = items_of(root, part)
     drafts: dict[str, str] = load_json(folder / "draft.json", {})
     final: dict[str, str] = load_json(folder / "errors.json", {})
-    family = writer.FAMILY[part]["write"]
+    family = writer.FAMILY[qsets.group(part)]["write"]
     needs = [i for i in items if i["id"] in drafts and i["id"] not in final and _has_errors(i)]
     for item in items:
         if item["id"] in drafts and item["id"] not in final and not _has_errors(item):
@@ -166,6 +171,30 @@ def build_keys(data: Round, root: Path, part: str) -> list[dict[str, Any]]:
     return out
 
 
+def keep_dropped(root: Path, part: str, keys: list[dict[str, Any]]) -> None:
+    """Lead decision A1: each question the gate rewrites keeps its original form and key in the sealed easy stratum
+    sealed/gate-dropped/<dev|heldout>.json (`questions`, `keys`, `key` in the v2 shape, each row with its set), so a
+    sample can be run apart and the gate's lexical bias measured."""
+    path = root / "sealed" / "gate-dropped" / f"{qsets.group(part)}.json"
+    stratum = load_json(path, {"questions": [], "keys": [], "key": []})
+    have = {k["id"] for k in stratum["keys"]}
+    for key in keys:
+        if key["id"] in have:
+            continue
+        stratum["questions"].append({"id": key["id"], "text": key["text"], "category": key["type"], "set": part})
+        stratum["keys"].append(key | {"set": part})
+        stratum["key"].append(
+            {
+                "question_id": key["id"],
+                "answers": [key["answer"]],
+                "sources": key["evidence"],
+                "stale_answers": key["stale_forms"],
+                "set": part,
+            }
+        )
+    save(path, stratum, sealed=True)
+
+
 def gate(root: Path, part: str, size: str, caller: writer.Caller = writer.call) -> dict[str, Any]:
     """Measure; at 1x, if the set fails, rewrite the worst questions (at most 20 % of the set, once) and measure
     again. The rewritten ids are kept and reported apart."""
@@ -178,12 +207,13 @@ def gate(root: Path, part: str, size: str, caller: writer.Caller = writer.call) 
         cap = int(bm25_gate.RULES["rewrite_cap"] * len(result["questions"]))
         chosen = bm25_gate.worst(result["questions"], cap)
         if chosen:
+            keep_dropped(root, part, [k for k in keys if k["id"] in chosen])
             items = {i["id"]: i for i in items_of(root, part)}
             texts = load_json(folder / "draft.json", {})
             avoid = {q: result["questions"][q]["post"]["rare"] + result["questions"][q]["pre"]["rare"] for q in chosen}
             prompt = writer.rewrite_prompt(texts, avoid, [items[q] for q in chosen])
             got = writer.ask(
-                writer.FAMILY[part]["write"],
+                writer.FAMILY[qsets.group(part)]["write"],
                 prompt,
                 ledger(root),
                 f"r3-q-{part}-rewrite",
@@ -212,7 +242,19 @@ def gate(root: Path, part: str, size: str, caller: writer.Caller = writer.call) 
         ),
     }
     save(folder / f"gate-{size}.json", result, private(part))
-    totals = {"set": part, "size": size, "verdict": result["set"], "rewritten": len(rewritten)}
+    # Lead decision A1: the gate filters adversarially with BM25, so its thresholds and the share it rewrote are a
+    # property of the set, reported with it.
+    totals = {
+        "set": part,
+        "size": size,
+        "verdict": result["set"],
+        "rewritten": len(rewritten),
+        "gate_property": {
+            "thresholds": {k: bm25_gate.RULES[k] for k in ("max_rank1", "max_top5", "max_rare_overlap", "rewrite_cap")},
+            "rewritten_share": round(len(rewritten) / len(result["questions"]), 3) if result["questions"] else 0.0,
+            "easy_stratum": f"sealed/gate-dropped/{qsets.group(part)}.json",
+        },
+    }
     if private(part):
         totals["verdict"] = {k: v for k, v in result["set"].items() if k != "problems"} | {
             "problems": len(result["set"]["problems"])
@@ -226,7 +268,7 @@ def audit(root: Path, part: str, size: str, caller: writer.Caller = writer.call)
     folder = set_dir(root, part)
     keys = build_keys(data, root, part)
     bm25 = bm25_gate.index(data)
-    family = writer.FAMILY[part]["audit"]
+    family = writer.FAMILY[qsets.group(part)]["audit"]
     done: dict[str, Any] = load_json(folder / f"audit-{size}.json", {})
 
     def one(key: dict[str, Any]) -> tuple[str, dict[str, Any]]:
@@ -276,7 +318,7 @@ def replace(root: Path, part: str, seed: int) -> dict[str, Any]:
     added = []
     for qid in bad:
         old = by_id[qid]
-        match = [c for c in pool if old["v3_type"] in c["types"]]
+        match = [c for c in pool if old["v3_type"] in c["types"] and c["domain"] == old.get("domain")]
         rejected.add(qid)
         if not match or old["v3_type"] == "unanswerable":
             continue
@@ -290,10 +332,11 @@ def replace(root: Path, part: str, seed: int) -> dict[str, Any]:
             "form": old.get("form"),
             "flags": old.get("flags"),
             "replaces": qid,
+            "domain": cand["domain"],
             "profile": {k: cand[k] for k in ("evidence", "kinds", "accounts", "second", "both", "age_days")},
         }
         items.append(new)
-        parts[cand["arc"]] = part
+        parts[cand["arc"]] = qsets.group(part)
         added.append(new["id"])
     save(folder / "rejected.json", sorted(rejected), private(part))
     save(folder / "plan.json", {"seed": seed, "items": items}, private(part))
@@ -341,18 +384,31 @@ def finalize(root: Path, part: str) -> dict[str, Any]:
 
 
 def seal(root: Path) -> dict[str, Any]:
-    """Held-out files mode 600 in a mode-700 folder; sha256 of each held-out file and of the sealed ledger files go
-    to questions/heldout-seal.json, which the lead copies into the round config."""
-    folder = set_dir(root, "heldout")
-    sums: dict[str, str] = {}
-    folder.chmod(0o700)
+    """Each held-out set apart: its files mode 600 in a mode-700 folder. questions/heldout-seal.json lists one sha256
+    per set (over its files' own hashes) and the sealed ledger files' hashes; the lead copies it into the round
+    config."""
     (root / "sealed").chmod(0o700)
-    for path in sorted([*folder.glob("*.json"), *(root / "sealed").glob("*.json*")]):
+    ledger_files = sorted((root / "sealed").glob("*.json*"))
+    for path in ledger_files:
         path.chmod(0o600)
-        sums[str(path.relative_to(root))] = hashlib.sha256(path.read_bytes()).hexdigest()
-    bad = [p for p in folder.rglob("*") if p.is_file() and p.stat().st_mode & 0o077]
-    for path in bad:
-        path.chmod(0o600)
-    out = {"version": "v3.0-heldout", "sha256": sums, "fixed_permissions": len(bad)}
+    out: dict[str, Any] = {
+        "version": "v3.0-heldout",
+        "ledger": {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest() for p in ledger_files},
+        "sets": {},
+    }
+    for part in [*qsets.heldout_names(), "gate-dropped"]:
+        folder = root / "sealed" / part
+        if not folder.exists():
+            continue
+        folder.chmod(0o700)
+        bad = [p for p in folder.rglob("*") if p.is_file() and p.stat().st_mode & 0o077]
+        for path in folder.rglob("*"):
+            if path.is_file():
+                path.chmod(0o600)
+        files = {
+            str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(folder.glob("*.json"))
+        }
+        digest = hashlib.sha256("".join(f"{k} {v}\n" for k, v in files.items()).encode()).hexdigest()
+        out["sets"][part] = {"sha256": digest, "files": files, "fixed_permissions": len(bad)}
     save(root / "questions" / "heldout-seal.json", out, sealed=False)
     return out
