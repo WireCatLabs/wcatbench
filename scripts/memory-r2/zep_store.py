@@ -120,7 +120,9 @@ def parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(prog="zep", description="Zep memory: the Zep Context read tools (read-only)")
     sub = root.add_subparsers(dest="command", required=True)
     s = sub.add_parser("search_graph", help="search the user's memory")
-    s.add_argument("query")
+    s.add_argument("query", nargs="?")
+    # The MCP tool names its parameter `query`, so an agent following the skill writes `--query` (pilot rivals-zep-b3).
+    s.add_argument("--query", dest="query_option", metavar="QUERY")
     s.add_argument("--scope", choices=SCOPES, default="auto")
     # 10 is the default of Zep's own agent search tools (getzep/zep integrations adk, ag2, autogen); the API's own page
     # size for episodes returned 384,000 characters for two searches in the first pilot.
@@ -139,7 +141,12 @@ def parser() -> argparse.ArgumentParser:
 
 
 def main() -> int:
-    args = parser().parse_args()
+    cli = parser()
+    args = cli.parse_args()
+    if args.command == "search_graph":
+        if (args.query is None) == (args.query_option is None):
+            cli.error("search_graph takes one query, as text or --query")
+        args.query = args.query if args.query is not None else args.query_option
     user = json.loads((Path(os.environ["ZEP_STORE"]) / "user.json").read_text())["uuid"]
     zep = Zep(api_key=os.environ["ZEP_API_KEY"])
     # A user graph is addressed by its user's uuid (zep-cloud v4: "For a user graph, you can also use the UUID of the

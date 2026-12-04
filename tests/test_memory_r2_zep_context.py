@@ -108,6 +108,14 @@ def describe_zep_store():
         assert store.calls == [("search_episodes", USER, {"query": "смета", "page_size": 10})]
         assert "episode ep-1 (2026-02-18T13:18:00Z):\nРоза: смета" in capsys.readouterr().out
 
+    def it_takes_the_query_as_the_mcp_parameter_too(store):
+        store.run("search_graph", "--query", "смета", "--scope", "edges")
+        assert store.calls == [("search_edges", USER, {"query": "смета", "page_size": 10})]
+        with pytest.raises(SystemExit):
+            store.run("search_graph", "смета", "--query", "смета")
+        with pytest.raises(SystemExit):
+            store.run("search_graph")
+
     def it_takes_no_user_or_graph_argument(store):
         with pytest.raises(SystemExit):
             store.run("search_graph", "смета", "--user", "someone-else")
