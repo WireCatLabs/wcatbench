@@ -1,0 +1,63 @@
+{
+  "about": "Thresholds of the memory-r3 data checks (DESIGN §4.4, §5, §6.4, §8). Bands marked hypothesis are this file's reading of a §5 target, not a cited number; the owner may change them before the pilot. A check whose n is below min_n is report-only and says so.",
+  "as_of": "2026-11-30T09:30:00+00:00",
+  "V1": {"tolerance": 0.03, "design_counts": {
+    "1x": {"mail": 1350, "message": 1420, "calendar": 90, "call": 300, "payment": 450, "document": 80, "transcript": 30, "note": 50, "task": 100},
+    "10x": {"mail": 8800, "message": 14200, "calendar": 260, "call": 1500, "payment": 1150, "document": 800, "transcript": 300, "note": 500, "task": 1000}
+  }, "design_counts_why": "§1.3 table: mail = work + personal, message = Slack x2 + WhatsApp + Telegram. Reported against the plan; the gate is corpus vs specs."},
+  "V2": {"min_tokens": {"1x": 1000000, "10x": 8500000}, "encoding": "o200k_base"},
+  "R": {
+    "min_n": 30,
+    "R1_messages": {
+      "length_p50": [30, 68], "length_p75": [80, 180], "length_p90": [200, 450],
+      "short_share": [0.13, 0.30], "short_chars": 20,
+      "burst_share": [0.20, 0.40],
+      "reply_share": {"dm": [0.04, 0.12], "group": [0.12, 0.30], "large_group": [0.20, 0.45], "channel": [0.0, 0.45]},
+      "edit_share": [0.01, 0.06],
+      "media_share": [0.10, 0.40],
+      "why": "§5 targets: median 45, p75 120, p90 300 chars; 20 % short; bursts 30 %; quoted replies 8/20/30 % (S13); edits 3 %; media 10-40 %. Bands are about x1.5 either way (hypothesis)."
+    },
+    "R2_slack": {"thread_reply_share": [0.15, 0.35], "bot_share": [0.04, 0.14], "why": "§5: thread replies 25 % of channel messages, bots 8 % (hypothesis bands)"},
+    "R3_activity": {"weekend_share_work": [0.0, 0.08], "night_share": [0.0, 0.05], "why": "§2.1 UK rhythm: work kinds rarely at weekends, little at night (01-06 local); hypothesis"},
+    "R4_auto_mail": {"min_senders": 60, "min_one_off": 25, "zipf_s": [0.8, 1.4], "median_jaccard": 0.5, "why": "§5"},
+    "R5_human_mail": {"thread_median": [1, 3], "thread_max": 12, "cc_share": [0.20, 0.40], "quoted_share_of_replies": [0.35, 0.65], "forward_attach_share": [0.05, 0.15], "signature_share": [0.4, 1.0], "why": "§5: threads 1-12 (median 2), CC 30 %, quoted 50 % of replies, forwards with attachments 10 %; bands hypothesis"},
+    "R6_calendar": {"quarter_hour_share": 0.90, "recurring_share": [0.35, 0.65], "one_to_one_share": [0.20, 0.40], "need": ["ad_hoc_15", "all_day", "override", "exdate"], "why": "§5, S4"},
+    "R7_documents": {"p10_kb": [0.5, 2.0], "p50_kb": [3.0, 8.0], "p90_kb": [15.0, 40.0], "big_files": 3, "big_kb": [80, 150], "formats": {"docx": 0.35, "xlsx": 0.25, "pdf": 0.25, "pptx": 0.05, "md": 0.10}, "format_tolerance": 0.08, "chains": 10, "chain_len": [3, 5], "copies": 5, "why": "§5 (formats are a hypothesis)"},
+    "R8_payments": {"card_share": [0.55, 0.75], "top_merchant_max": 0.15, "min_merchants": 40, "need": ["salary", "standing_order", "refund"], "why": "§5, S8"},
+    "R9_calls_transcripts": {"call_median_s": [35, 70], "missed_share": [0.12, 0.28], "fillers_per_100_words": 1.0, "filler_ratio_between_subs": [0.5, 2.0], "why": "§5: calls median 50 s, 20 % missed; transcripts speech-recognition style for both phone and video"}
+  },
+  "GV1": {"max_auc": 0.70, "folds": 5, "min_class": 10, "min_n": 30, "seed": 7, "min_n_why": "below 30 evidence records the check reports only (the R-checks' floor)"},
+  "GV2": {"alpha": 0.05, "bonferroni": true, "min_n": 15},
+  "A3": {"min_distractors": 10},
+  "A4": {"hard": {"money": [0.01, 5000000], "count": [0, 100000], "duration_s": [1, 86400]}},
+  "N1": {"embedding_threshold": 0.88, "embedding_top_k": 5, "model": "/home/leemour/.cache/wirecat-bench/tracker-meaning/models-e5-small/models/text/e5-small", "why": "multilingual-e5-small scores unrelated English sentences at about 0.73-0.80 (probe 2026-12-04), so the screen sends only the closest added records per key fact to the auditor"},
+  "B1": {"max_rank1": 0.25, "max_top5": 0.50, "max_rare_overlap": 0.40, "rare_share": 0.01, "rewrite_cap": 0.20},
+  "Q1": {
+    "rows": {
+      "work human mail": 72, "automated mail": 60, "personal mail": 15, "Slack": 84,
+      "WhatsApp groups": 48, "WhatsApp 1:1": 36, "Telegram large group or channel": 36, "Telegram dialog": 9,
+      "calendar": 27, "documents": 72, "notes": 27, "tasks": 27, "meeting transcripts": 36, "call log": 9, "payments": 36
+    },
+    "shapes": {"contradiction": 48, "version": 52},
+    "min_version_chains": 10,
+    "max_keys_per_chain": 6,
+    "why": "§4.4 supply table; contradiction 4 x 12, version 52 over 10 chains"
+  },
+  "PII": {
+    "lists": "/home/leemour/.cache/wcat-bench2/data/v3-lists",
+    "dictionary": "/usr/share/dict/words",
+    "sort_code_allowed": "^00-",
+    "sort_code_why": "no public list of unassigned UK sort codes was found; the generator writes 00-xx-xx and this check enforces it (hypothesis)"
+  },
+  "question_sets": {
+    "sets": {
+      "dev": {"answerable": 60, "unanswerable": 10},
+      "heldout-1": {"answerable": 40, "unanswerable": 7},
+      "heldout-2": {"answerable": 20, "unanswerable": 3},
+      "heldout-spare": {"answerable": 15, "unanswerable": 0}
+    },
+    "why": "owner rulings 2026-12-04: held-out batch 1 = 40 answerable (20 work, 20 private) + unanswerable scaled from 22/132 (7); batch 2 = 20 (10/10) + 3, sealed apart; a sealed spare pool of 15 for top-ups and the 10x drop rule; dev 60 + 10. Domains 50/50 by count per set; §6.3 marginals scale to each set; at most 3 held-out questions per arc across all held-out sets."
+  },
+  "D1": {"work_share": [0.45, 0.55], "min_questions": 10, "why": "owner ruling 2026-12-04: questions 50/50 work and private within 5 points per set (the picker makes them exact); records are not rebalanced, so their split is reported only"},
+  "U1": {"short": 20, "near_min_chars": 80, "near_jaccard": 0.9, "max_exact_share": 0.02, "max_near_share": 0.05, "num_perm": 64, "bands": 16}
+}

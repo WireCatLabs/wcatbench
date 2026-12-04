@@ -1,0 +1,43 @@
+{
+  "about": "Hand list for PII-3 (DESIGN §8): UK and US retail, banks, SaaS and public bodies a writer might borrow. Merged with the Wikidata list by scripts/memory-r3/build_lists.py. common_word: names that are also ordinary English words; PII-3 matches them only case-sensitively and not at the start of a sentence.",
+  "brands": [
+    "Tesco", "Sainsbury's", "Sainsburys", "Asda", "Morrisons", "Waitrose", "Aldi", "Lidl", "Iceland", "Co-op",
+    "Marks & Spencer", "M&S", "John Lewis", "Argos", "Boots", "Superdrug", "Primark", "Next", "Currys", "Ocado",
+    "Deliveroo", "Just Eat", "Uber Eats", "Uber", "Bolt", "Greggs", "Pret", "Pret A Manger", "Costa", "Costa Coffee",
+    "Starbucks", "Nando's", "Wagamama", "Pizza Express", "Domino's", "McDonald's", "KFC", "Subway", "Wetherspoons",
+    "Halfords", "B&Q", "Wickes", "Screwfix", "Toolstation", "Dunelm", "IKEA", "Habitat", "Selfridges", "Harrods",
+    "Debenhams", "JD Sports", "Sports Direct", "Decathlon", "Matalan", "TK Maxx", "Poundland", "Wilko", "The Range",
+    "B&M", "Holland & Barrett", "WHSmith", "Waterstones", "Clarks", "Schuh", "ASOS", "Boohoo", "Zara", "H&M",
+    "Uniqlo", "Gap", "Walmart", "Target", "Costco", "Kroger", "Whole Foods", "Trader Joe's", "CVS", "Walgreens",
+    "Home Depot", "Best Buy", "Amazon", "eBay", "Etsy", "Shopify", "Stripe", "PayPal", "Klarna", "Monzo", "Revolut",
+    "Starling", "Barclays", "Barclaycard", "HSBC", "Lloyds", "Lloyds Bank", "NatWest", "Santander", "Halifax",
+    "Nationwide", "TSB", "Metro Bank", "First Direct", "Virgin Money", "American Express", "Amex", "Visa",
+    "Mastercard", "Wise", "Chase", "Bank of America", "Wells Fargo", "Citibank", "Vodafone", "EE", "O2", "Three",
+    "BT", "Sky", "Virgin Media", "TalkTalk", "Plusnet", "giffgaff", "British Gas", "Octopus Energy", "EDF", "E.ON",
+    "OVO", "Thames Water", "Royal Mail", "Parcelforce", "DPD", "Evri", "Hermes", "Yodel", "DHL", "FedEx", "UPS",
+    "Trainline", "Avanti", "LNER", "GWR", "Southern", "Thameslink", "Eurostar", "easyJet", "Ryanair",
+    "British Airways", "Jet2", "Airbnb", "Booking.com", "Expedia", "Premier Inn", "Travelodge", "Hilton", "Marriott",
+    "Netflix", "Spotify", "Disney+", "Apple", "iPhone", "Google", "Gmail", "YouTube", "Microsoft", "Outlook",
+    "Teams", "Zoom", "Slack", "Notion", "Asana", "Trello", "Jira", "Confluence", "Atlassian", "Salesforce",
+    "HubSpot", "Zendesk", "Intercom", "Freshdesk", "Monday.com", "Airtable", "Figma", "Canva", "Dropbox", "Box",
+    "GitHub", "GitLab", "Linear", "Miro", "Calendly", "DocuSign", "Xero", "QuickBooks", "Sage", "FreeAgent",
+    "Gusto", "Workday", "BambooHR", "Deel", "Rippling", "Okta", "Datadog", "PagerDuty", "Sentry", "AWS",
+    "Amazon Web Services", "Azure", "Google Cloud", "Cloudflare", "Twilio", "Mailchimp", "Typeform",
+    "SurveyMonkey", "Loom", "Grammarly", "LinkedIn", "Facebook", "Instagram", "WhatsApp", "Telegram", "Twitter",
+    "TikTok", "Snapchat", "OpenAI", "ChatGPT", "Anthropic", "Claude",
+    "HMRC", "NHS", "DVLA", "DWP", "Ofsted", "Ofcom", "Ofgem", "TfL", "Transport for London", "Network Rail",
+    "Companies House", "Land Registry", "Met Office", "BBC", "ITV", "Channel 4", "Post Office", "Citizens Advice",
+    "Student Loans Company", "IRS", "DMV", "USPS"
+  ],
+  "common_word": [
+    "Next", "Boots", "Iceland", "Gap", "Target", "Apple", "Three", "Sky", "Southern", "Wise", "Chase", "Linear",
+    "Box", "Teams", "Zoom", "Slack", "Notion", "Sage", "Visa", "Pret", "Costa", "Bolt", "Subway", "Habitat",
+    "Shell", "Orange", "Amazon", "Claude", "Hermes", "Telegram", "Outlook", "Miro", "Loom", "Deel", "Starling",
+    "Halifax", "Nationwide"
+  ],
+  "allowed": [
+    "Slack", "Zoom", "WhatsApp", "Telegram", "Gmail", "Google", "Google Drive", "Google Calendar", "Google Docs",
+    "Google Sheets", "Google Meet", "Obsidian"
+  ],
+  "allowed_why": "The persona's archive comes from these tools (DESIGN §3), so a real user's messages name them. Removed from the brand list."
+}
