@@ -30,7 +30,8 @@ CHAINS = (40, 10)
 TRANSCRIPTS = (300, 30)
 NOTES = (500, 50)
 TASKS = (1000, 100)
-CALENDAR_ONEOFF = (1200, 300)
+# Series are the same at both sizes, so the 10x count alone sets the 10x recurring share (about 0.45 here).
+CALENDAR_ONEOFF = (400, 300)
 SERIES_OPEN_SHARE = 0.2
 SERIES_COUNT = (4, 16)
 
