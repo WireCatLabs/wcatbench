@@ -5,7 +5,11 @@
   uv run python -I scripts/memory-r3/round.py build    --size 1x [--pilot]
   uv run python -I scripts/memory-r3/round.py sg-store --size 1x --set dev --rows wcat-b,ceiling
   uv run python -I scripts/memory-r3/round.py mem0-plan --size 1x
-  uv run python -I scripts/memory-r3/round.py mem0-build --size 1x --rows mem0-default
+  uv run python -I scripts/memory-r3/round.py mem0-cost-smoke --size 1x --slug luna --model openai/gpt-6-luna (2 adds)
+  uv run python -I scripts/memory-r3/round.py mem0-cost --size 1x --slug luna --model openai/gpt-6-luna  (20, once)
+  uv run python -I scripts/memory-r3/round.py mem0-cost-estimate --size 1x --slug luna --usd 0.31
+  uv run python -I scripts/memory-r3/round.py mem0-cost-choose --size 1x
+  uv run python -I scripts/memory-r3/round.py mem0-build --size 1x --rows mem0-default   (needs the choice's go)
   uv run python -I scripts/memory-r3/round.py openviking-pilot --size 1x
   uv run python -I scripts/memory-r3/round.py openviking-build --size 1x
   uv run python -I scripts/memory-r3/round.py bank-build --size 1x
@@ -29,6 +33,7 @@ from typing import Any
 from wcatbench.agents.hermes import HermesAgent
 from wcatbench.core.relay import Relay
 from wcatbench.pipeline import memory_r2 as r2
+from wcatbench.pipeline import memory_r2_archive as archive_
 from wcatbench.pipeline import memory_r2_calls as r2_calls
 from wcatbench.pipeline import memory_r2_openviking as viking
 from wcatbench.pipeline import memory_r3 as r3
@@ -48,6 +53,10 @@ DEFAULT_ROWS = ["wcat-b", "ceiling", "gate-key", "gate-none"]
 
 def corpus_of(size: str) -> Path:
     return r3.DATA / "corpus" / size / "corpus.jsonl"
+
+
+# One paid pilot for the round, on the 1x corpus; its estimate gates every extraction build.
+COST_PILOT = r3.STORES / "mem0-cost-pilot"
 
 
 SEALED_SETS = ("heldout", "gate-dropped")
@@ -312,6 +321,10 @@ def main(argv: list[str] | None = None) -> int:
             "build",
             "sg-store",
             "mem0-plan",
+            "mem0-cost-smoke",
+            "mem0-cost",
+            "mem0-cost-estimate",
+            "mem0-cost-choose",
             "mem0-build",
             "openviking-pilot",
             "openviking-build",
@@ -328,6 +341,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--questions", default="")
     parser.add_argument("--name", default="pilot", help="stage: the run's folder name")
     parser.add_argument("--stages", default="", help="owner-sample: the batch-1 run folders, comma-separated")
+    parser.add_argument("--slug", default="", help="mem0-cost, mem0-cost-estimate: the model's pilot (luna, dsflash)")
+    parser.add_argument("--model", default="", help="mem0-cost: the model the org's BYOK key uses")
+    parser.add_argument(
+        "--usd", type=float, default=0.0, help="mem0-cost-estimate: the 20 adds' cost, from the provider"
+    )
+    parser.add_argument("--approved-10x", default="", help="mem0-cost-choose: who approved 10x, and when")
     args = parser.parse_args(argv)
     if args.step == "tools":
         print(json.dumps(r3.build_pyx(), indent=1))
@@ -343,9 +362,24 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if result["passed"] else 1
     elif args.step == "mem0-plan":
         print(json.dumps(rivals.mem0_plan(round_of(args).dataset), indent=1))
+    elif args.step == "mem0-cost-smoke":
+        print(json.dumps(rivals.cost_smoke(corpus_of("1x").parent, COST_PILOT, args.slug, args.model), indent=1))
+    elif args.step == "mem0-cost":
+        view = r3.DATA / "views" / "1x-dev"
+        plan = archive_.load_plan(view) if (view / "keys.json").exists() else None
+        pilot = rivals.cost_pilot(corpus_of("1x").parent, COST_PILOT, args.slug, args.model, plan=plan)
+        print(json.dumps(pilot, indent=1))
+    elif args.step == "mem0-cost-estimate":
+        sizes = {s: corpus_of(s).parent for s in ("1x", "10x") if corpus_of(s).exists()}
+        print(json.dumps(rivals.cost_estimate(COST_PILOT, args.slug, args.usd, sizes), indent=1))
+    elif args.step == "mem0-cost-choose":
+        amendments = (CONFIGS / "memory-r3.yml").read_text()
+        print(json.dumps(rivals.cost_choice(COST_PILOT, amendments, args.approved_10x), indent=1))
     elif args.step == "mem0-build":
         round_ = round_of(args)
         for row in rows_of(args):
+            if r3.ROWS[row].kind == "mem0" and rivals.mem0_build(round_.dataset, round_.stores / row, row).infer:
+                rivals.cost_gate(COST_PILOT, args.size)
             print(json.dumps(rivals.mem0_build(round_.dataset, round_.stores / row, row).build(), indent=1)[:2000])
     elif args.step == "openviking-pilot":
         print(json.dumps(rivals.openviking_pilot(round_of(args).dataset, args.size), indent=1)[:2000])

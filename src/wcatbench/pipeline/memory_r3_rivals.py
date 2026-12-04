@@ -7,15 +7,21 @@ publication; nothing here configures them.
 
 from __future__ import annotations
 
+import csv
 import hashlib
 import json
 import os
+import random
+import re
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from loguru import logger
+
+from wcatbench.core.errors import PermanentError
 from wcatbench.core.relay import Tool
 from wcatbench.core.secrets import service_key
 from wcatbench.pipeline import memory_bank
@@ -24,7 +30,9 @@ from wcatbench.pipeline import memory_r2_mem0 as mem0_
 from wcatbench.pipeline import memory_r2_memory_bank as bank_
 from wcatbench.pipeline import memory_r2_openviking as viking
 from wcatbench.pipeline import memory_r3 as r3
-from wcatbench.stores.mem0 import Mem0Store
+from wcatbench.pipeline import memory_r3_stores as stores_
+from wcatbench.pipeline import setup_gates as setup_
+from wcatbench.stores.mem0 import Mem0Store, literal
 
 # The keyring entry round 2 read (service mem0, account wirecat); the owner puts the NEW organisation's key there
 # (free plan, no BYOK key, no custom instructions; owner, 2026-12-04). The old org's key is no longer in it.
@@ -46,6 +54,17 @@ class R3Mem0Build(mem0_.Mem0Build):
     """Round 2's build, then one more send of the adds Mem0's event feed shows failed or never listed. Success
     comes from the feed, never from listing memories: the list repeats and skips memories (lead, 2026-12-04,
     reviews/mem0-missing-records.md), so "list, then re-add what is missing" would re-add stored units."""
+
+    def settle(self, store: Mem0Store, ids: set[str], wait: int = 1800) -> dict[str, str]:
+        """An extraction build stops at the first FAILED add: in round 2 every one failed (out of credits), and a
+        build must never carry on as if raw storage were extraction (owner, 2026-12-04)."""
+        states = super().settle(store, ids, wait)
+        if self.infer and any(s == "failed" for s in states.values()):
+            failed = sum(s == "failed" for s in states.values())
+            raise PermanentError(
+                f"Mem0 extraction FAILED for {failed} adds; the build stops: {self.failures(store)[:2]}"
+            )
+        return states
 
     def build(self, pilot_only: bool = False, limit: int = 0) -> dict[str, Any]:
         result = super().build(pilot_only, limit)
@@ -134,6 +153,453 @@ def mem0_plan(dataset: Path) -> dict[str, Any]:
         "plan_reads_a_month": MEM0_PLAN_READS,
         "fits_adds": len(found) <= MEM0_PLAN_ADDS,
     }
+
+
+# The paid cost pilot (owner, 2026-12-04): the same 20 adds with Mem0's default extraction, once per BYOK model, each
+# under a user of its own (r3-cost-<slug>) that no store ever uses, before any full extraction build. The full 1x
+# build runs on the model cheaper per add, at or under COST_LIMIT_USD for 1x, after an amendment names it; above
+# that, or for 10x, the owner decides.
+COST_SEED = "r3-cost-pilot"
+COST_USER_PREFIX = "r3-cost-"
+COST_UNITS = 20
+SMOKE_UNITS = 2
+COST_LIMIT_USD = 40.0
+COST_WAIT = 900
+COST_COLUMNS = (
+    "id",
+    "kind",
+    "records",
+    "chars",
+    "status",
+    "sent_at",
+    "event_created_at",
+    "event_updated_at",
+    "latency_s",
+    "input_tokens",
+    "output_tokens",
+    "provider_usd",
+    "detail",
+)
+TOKEN_KEYS = {
+    "input_tokens": ("input_tokens", "prompt_tokens"),
+    "output_tokens": ("output_tokens", "completion_tokens"),
+}
+
+
+def cost_sample(found: list[dict[str, Any]], n: int = COST_UNITS, seed: str = COST_SEED) -> list[dict[str, Any]]:
+    """n adds drawn by seed, one kind after another, so every kind of add is priced."""
+    by_kind: dict[str, list[dict[str, Any]]] = {}
+    for unit in found:
+        by_kind.setdefault(str(unit["metadata"]["kind"]), []).append(unit)
+    pools = []
+    for kind in sorted(by_kind):
+        pool = list(by_kind[kind])
+        random.Random(f"{seed}-{kind}").shuffle(pool)  # noqa: S311  # nosec B311
+        pools.append(pool)
+    out: list[dict[str, Any]] = []
+    while len(out) < n and any(pools):
+        for pool in pools:
+            if pool and len(out) < n:
+                out.append(pool.pop())
+    return out
+
+
+def add_chars(unit: dict[str, Any]) -> int:
+    return sum(len(m["content"]) for m in unit["messages"])
+
+
+def tokens_in(event: Any, names: tuple[str, ...]) -> int | None:
+    """A token count anywhere in an event, under any of its usual names; None when Mem0 does not return one."""
+    if isinstance(event, dict):
+        for key, value in event.items():
+            if key in names and isinstance(value, int | float):
+                return int(value)
+            found = tokens_in(literal(value) if isinstance(value, str) else value, names)
+            if found is not None:
+                return found
+    if isinstance(event, list):
+        for value in event:
+            found = tokens_in(value, names)
+            if found is not None:
+                return found
+    return None
+
+
+def add_events(store: Any, user: str, since: datetime) -> dict[str, dict[str, Any]]:
+    """The newest ADD event per add id of `user` from Mem0's event feed, fields as Mem0 returns them."""
+    out: dict[str, dict[str, Any]] = {}
+    page = 1
+    while page <= 50:
+        reply = store.api.request("GET", f"/v1/events/?page={page}&page_size=100")
+        for event in reply.get("results", []):
+            if datetime.fromisoformat(event["created_at"]) < since:
+                return out
+            payload = literal(event.get("payload"))
+            if event.get("event_type") != "ADD" or payload.get("user_id") != user:
+                continue
+            rid = literal(event.get("metadata")).get("rid") or literal(payload.get("metadata")).get("rid")
+            if rid and rid not in out:
+                out[str(rid)] = event
+        if not reply.get("next"):
+            return out
+        page += 1
+    return out
+
+
+def latency(event: dict[str, Any], sent: datetime, seen: datetime) -> float:
+    """From the event's own times when it has them, else from our send to the poll that first saw it finished
+    (accurate to the poll interval)."""
+    start = event.get("created_at")
+    end = event.get("updated_at") or event.get("completed_at")
+    if start and end:
+        return round((datetime.fromisoformat(str(end)) - datetime.fromisoformat(str(start))).total_seconds(), 1)
+    return round((seen - sent).total_seconds(), 1)
+
+
+SLUG = re.compile(r"[a-z0-9]+")
+
+
+def cost_pilot(
+    dataset: Path,
+    root: Path,
+    slug: str,
+    model: str,
+    store: Any = None,
+    poll: float = 10.0,
+    plan: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """One model's pilot: send the 20 sampled adds with extraction on as `r3-cost-<slug>`, wait for the event feed to
+    finish them, and write `<root>/<slug>/cost.csv` (one row per add; provider_usd is left for the owner, who reads
+    it on the provider's dashboard when the API does not return it). Never resumes: a second run would pay twice and
+    mix two models in one user."""
+    if not SLUG.fullmatch(slug) or not model:
+        raise PermanentError("give --slug (lower-case letters and digits) and --model, the model the org's BYOK uses")
+    folder, user = root / slug, f"{COST_USER_PREFIX}{slug}"
+    if (folder / "cost.csv").exists():
+        raise PermanentError(f"{folder / 'cost.csv'} exists: a model's pilot runs once (a new run needs a new slug)")
+    smoke = folder / "smoke.json"
+    if not smoke.exists() or not json.loads(smoke.read_text()).get("ok"):
+        raise PermanentError(f"no passed smoke test at {smoke}: run mem0-cost-smoke --slug {slug} first")
+    folder.mkdir(parents=True, exist_ok=True)
+    sample = cost_sample(r3.units(archive.load(dataset)))
+    build = mem0_.Mem0Build(dataset, folder, user, infer=True, units_of=r3.units, account=MEM0_ACCOUNT)
+    own = store is None
+    store = store or build.store()
+    path = folder / "cost.csv"
+    logger.info("Mem0 cost pilot: {} adds as {} with {}; status file {}", len(sample), user, model, path)
+    try:
+        sent, refused, events, seen = send_and_wait(build, store, sample, poll)
+        memories = stores_.windowed(
+            lambda page, body: store.api.request("POST", f"/v3/memories/?page={page}&page_size=100", body), user
+        )
+        with path.open("w", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=COST_COLUMNS)
+            writer.writeheader()
+            for unit in sample:
+                rid = unit["id"]
+                event = events.get(rid, {})
+                status = "refused" if rid in refused else str(event.get("status") or "absent").lower()
+                writer.writerow(
+                    {
+                        "id": rid,
+                        "kind": unit["metadata"]["kind"],
+                        "records": len(unit["records"]),
+                        "chars": add_chars(unit),
+                        "status": status,
+                        "sent_at": sent[rid].isoformat(),
+                        "event_created_at": event.get("created_at", ""),
+                        "event_updated_at": event.get("updated_at", ""),
+                        "latency_s": latency(event, sent[rid], seen[rid]) if rid in seen else "",
+                        "input_tokens": tokens_in(event, TOKEN_KEYS["input_tokens"]) or "",
+                        "output_tokens": tokens_in(event, TOKEN_KEYS["output_tokens"]) or "",
+                        "provider_usd": "",
+                        "detail": refused.get(rid, ""),
+                    }
+                )
+                handle.flush()
+        (folder / "events.jsonl").write_text("".join(json.dumps(e, default=str) + "\n" for e in events.values()))
+    finally:
+        if own:
+            store.close()
+    states = [r["status"] for r in csv.DictReader(path.read_text().splitlines())]
+    checked = extraction_check(sample, refused, events, memories, model)
+    if plan:
+        checked["coverage"] = memory_coverage(plan, sample, dataset, memories)
+    (folder / "check.json").write_text(json.dumps(checked, ensure_ascii=False, indent=1))
+    if not checked["ok"]:
+        raise PermanentError(
+            f"Mem0 extraction check failed after the pilot ({folder / 'check.json'}): {checked['problems']}"
+        )
+    result = {
+        "user": user,
+        "model": model,
+        "adds": len(sample),
+        "states": {s: states.count(s) for s in sorted(set(states))},
+        "check": {k: checked[k] for k in ("memories", "zero_memory_adds", "raw_copies", "event_types", "models_named")},
+        "coverage": checked.get("coverage"),
+        "csv": str(path),
+        "next": f"the owner reads the cost on the provider's dashboard; then mem0-cost-estimate --slug {slug} --usd N",
+    }
+    (folder / "pilot.json").write_text(json.dumps(result, ensure_ascii=False, indent=1))
+    return result
+
+
+def send_and_wait(
+    build: mem0_.Mem0Build, store: Any, units: list[dict[str, Any]], poll: float
+) -> tuple[dict[str, datetime], dict[str, str], dict[str, dict[str, Any]], dict[str, datetime]]:
+    """Each add once, then the event feed until each is SUCCEEDED or FAILED (or COST_WAIT runs out)."""
+    started = datetime.now(UTC)
+    sent: dict[str, datetime] = {}
+    refused: dict[str, str] = {}
+    for unit in units:
+        sent[unit["id"]] = datetime.now(UTC)
+        error = build.add(store, unit)
+        if error:
+            refused[unit["id"]] = error
+    events: dict[str, dict[str, Any]] = {}
+    seen: dict[str, datetime] = {}
+    deadline = time.monotonic() + COST_WAIT
+    waiting = {u["id"] for u in units} - set(refused)
+    while waiting and time.monotonic() < deadline:
+        for rid, event in add_events(store, build.user, started).items():
+            if rid in waiting and event.get("status") in ("SUCCEEDED", "FAILED"):
+                events[rid], seen[rid] = event, datetime.now(UTC)
+                waiting.discard(rid)
+        if waiting:
+            logger.info("Mem0: {} of {} adds still processing", len(waiting), len(units))
+            time.sleep(poll)
+    return sent, refused, events, seen
+
+
+MEMORY_EVENTS = frozenset({"ADD", "UPDATE", "DELETE", "NONE"})
+
+
+def found_values(value: Any, keys: frozenset[str]) -> list[Any]:
+    """Every value under any of `keys`, at any depth (event payloads come as JSON or Python-literal strings)."""
+    if isinstance(value, str) and value[:1] in "{[":
+        value = literal(value) if value.startswith("{") else value
+    out: list[Any] = []
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key in keys and not isinstance(item, dict | list):
+                out.append(item)
+            out += found_values(item, keys)
+    elif isinstance(value, list):
+        for item in value:
+            out += found_values(item, keys)
+    return out
+
+
+def is_raw(memory: str, messages: list[str]) -> bool:
+    """A memory that is a message as sent (or nearly all of one), not a fact extracted from it."""
+    text = " ".join(memory.split()).casefold()
+    for message in messages:
+        sent = " ".join(message.split()).casefold()
+        if text and (text == sent or (text in sent and len(text) >= 0.9 * len(sent))):
+            return True
+    return False
+
+
+def same_model(named: str, model: str) -> bool:
+    a, b = named.casefold().split("/")[-1], model.casefold().split("/")[-1]
+    return a in b or b in a
+
+
+def extraction_check(
+    units: list[dict[str, Any]],
+    refused: dict[str, str],
+    events: dict[str, dict[str, Any]],
+    memories: list[dict[str, Any]],
+    model: str,
+) -> dict[str, Any]:
+    """Proof that extraction ran (owner, 2026-12-04; in round 2 every extraction add FAILED, out of credits): each add
+    SUCCEEDED with no error, the memories are facts and not the text as sent, and any model the feed or the
+    memories name is the chosen one. Any problem stops the run; nothing falls back to infer=False."""
+    problems: list[str] = []
+    per_add: dict[str, int] = {}
+    raw = 0
+    for unit in units:
+        rid = unit["id"]
+        event = events.get(rid)
+        errors = [e for e in found_values(event or {}, frozenset({"error", "error_message"})) if e]
+        if rid in refused:
+            problems.append(f"{rid}: refused ({refused[rid][:120]})")
+        elif event is None:
+            problems.append(f"{rid}: no finished event (still PENDING or absent)")
+        elif event.get("status") != "SUCCEEDED" or errors:
+            problems.append(f"{rid}: {event.get('status')} {str(errors[:1])[:160]}")
+        own = [m for m in memories if str((m.get("metadata") or {}).get("rid")) == rid]
+        per_add[rid] = len(own)
+        texts = [str(m["content"]) for m in unit["messages"]]
+        raw += sum(is_raw(str(m.get("memory") or ""), texts) for m in own)
+    kinds: dict[str, int] = {}
+    for event in events.values():
+        for kind in found_values(event, frozenset({"event"})):
+            if kind in MEMORY_EVENTS:
+                kinds[kind] = kinds.get(kind, 0) + 1
+    named = sorted({str(v) for v in found_values([*events.values(), *memories], frozenset({"model", "llm_model"}))})
+    if not memories:
+        problems.append("no memory extracted from any add")
+    if memories and raw > len(memories) / 2:
+        problems.append(f"{raw} of {len(memories)} memories are the text as sent, not extracted facts")
+    problems += [f"the feed names model {n}, not {model}" for n in named if not same_model(n, model)]
+    example: dict[str, Any] = {}
+    for unit in units:
+        own = [m for m in memories if str((m.get("metadata") or {}).get("rid")) == unit["id"]]
+        if own:
+            sent_text = unit["messages"][0]["content"]
+            example = {
+                "input_chars": add_chars(unit),
+                "input_start": sent_text[:80],
+                "memories": [str(m.get("memory") or "")[:120] for m in own[:3]],
+            }
+            break
+    return {
+        "adds": len(units),
+        "succeeded": sum(e.get("status") == "SUCCEEDED" for e in events.values()),
+        "memories": len(memories),
+        "memories_per_add": sorted(per_add.values()),
+        "zero_memory_adds": sum(n == 0 for n in per_add.values()),
+        "raw_copies": raw,
+        "event_types": dict(sorted(kinds.items())),
+        "models_named": named,
+        "example": example,
+        "problems": problems,
+        "ok": not problems,
+    }
+
+
+def memory_coverage(
+    plan: dict[str, dict[str, Any]], units: list[dict[str, Any]], dataset: Path, memories: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """SG-store's coverage, limited to the keys whose evidence the sampled adds carried, against the memories."""
+    records = {r for u in units for r in u["records"]}
+    corpus = {str(r["id"]): r for r in archive.load(dataset)}
+    mine = {q: s for q, s in stores_.widened(plan).items() if set(s.get("evidence") or []) & records}
+    found = setup_.needles(mine, {rid: setup_.normalise(stores_.readable(r)) for rid, r in corpus.items()})
+    rows = setup_.coverage(found, setup_.Exported([str(m.get("memory") or "") for m in memories], "memories"))
+    checkable = [r for r in rows if r["checkable"]]
+    return {"keys": len(rows), "checkable": len(checkable), "stored": sum(r["hit"] for r in checkable)}
+
+
+def cost_smoke(
+    dataset: Path, root: Path, slug: str, model: str, store: Any = None, poll: float = 10.0
+) -> dict[str, Any]:
+    """Before a model's 20 adds: 2 of them (the first two of the sample) under a smoke user of their own, through the
+    same check. Each attempt gets a new user, so a failed attempt never mixes into the next."""
+    if not SLUG.fullmatch(slug) or not model:
+        raise PermanentError("give --slug (lower-case letters and digits) and --model, the model the org's BYOK uses")
+    folder = root / slug
+    folder.mkdir(parents=True, exist_ok=True)
+    attempt = len(list(folder.glob("smoke-*.json"))) + 1
+    user = f"{COST_USER_PREFIX}{slug}-smoke{attempt}"
+    units = cost_sample(r3.units(archive.load(dataset)))[:SMOKE_UNITS]
+    build = mem0_.Mem0Build(dataset, folder, user, infer=True, units_of=r3.units, account=MEM0_ACCOUNT)
+    own = store is None
+    store = store or build.store()
+    logger.info("Mem0 smoke test: {} adds as {} with {}", len(units), user, model)
+    try:
+        _, refused, events, _ = send_and_wait(build, store, units, poll)
+        memories = stores_.windowed(
+            lambda page, body: store.api.request("POST", f"/v3/memories/?page={page}&page_size=100", body), user
+        )
+    finally:
+        if own:
+            store.close()
+    checked = extraction_check(units, refused, events, memories, model) | {"user": user, "model": model}
+    text = json.dumps(checked, ensure_ascii=False, indent=1)
+    (folder / f"smoke-{attempt}.json").write_text(text)
+    (folder / "smoke.json").write_text(text)
+    if not checked["ok"]:
+        raise PermanentError(f"Mem0 smoke test failed ({folder / 'smoke.json'}): {checked['problems']}")
+    return checked
+
+
+def cost_estimate(root: Path, slug: str, usd: float, sizes: dict[str, Path]) -> dict[str, Any]:
+    """One model's provider cost scaled to each size, by characters sent and by adds; the larger of the two is the
+    estimate (a long add costs more to extract). `usd` is the 20 adds' total from the provider; 0 sums the
+    provider_usd column the owner filled."""
+    folder = root / slug
+    rows = list(csv.DictReader((folder / "cost.csv").read_text().splitlines()))
+    done = [r for r in rows if r["status"] == "succeeded"]
+    if not done:
+        raise PermanentError(f"no {slug} pilot add succeeded: there is nothing to scale")
+    if not usd:
+        if any(not r["provider_usd"] for r in rows if r["status"] in ("succeeded", "failed")):
+            raise PermanentError(f"give --usd or fill provider_usd for every processed add in {folder / 'cost.csv'}")
+        usd = sum(float(r["provider_usd"] or 0) for r in rows)
+    chars = sum(int(r["chars"]) for r in rows if r["status"] in ("succeeded", "failed"))
+    adds = sum(r["status"] in ("succeeded", "failed") for r in rows)
+    model = json.loads((folder / "pilot.json").read_text())["model"]
+    out: dict[str, Any] = {
+        "model": model,
+        "pilot_usd": usd,
+        "pilot_adds": adds,
+        "success_rate": round(len(done) / len(rows), 3),
+        "usd_per_add": round(usd / adds, 5),
+        "pilot_chars": chars,
+    }
+    tokens = {k: [int(r[k]) for r in done if r[k]] for k in TOKEN_KEYS}
+    out["tokens_per_add"] = {k: round(sum(v) / len(v)) if v else None for k, v in tokens.items()}
+    latencies = sorted(float(r["latency_s"]) for r in done if r["latency_s"])
+    if latencies:
+        out["latency_s"] = {"median": latencies[len(latencies) // 2], "max": latencies[-1]}
+    for size, dataset in sizes.items():
+        found = r3.units(archive.load(dataset))
+        by_chars = usd / chars * sum(map(add_chars, found))
+        by_adds = usd / adds * len(found)
+        out[size] = {
+            "adds": len(found),
+            "usd_by_chars": round(by_chars, 2),
+            "usd_by_adds": round(by_adds, 2),
+            "usd": round(max(by_chars, by_adds), 2),
+            "hours_at_median_latency_5_parallel": round(len(found) * latencies[len(latencies) // 2] / 5 / 3600, 1)
+            if latencies
+            else None,
+        }
+    (folder / "estimate.json").write_text(json.dumps(out, ensure_ascii=False, indent=1))
+    return out
+
+
+def cost_choice(root: Path, amendments: str, approved_10x: str = "") -> dict[str, Any]:
+    """The model cheaper per add among the priced pilots. Its 1x build may run when the 1x estimate is at or under
+    COST_LIMIT_USD and the round config holds an amendment naming it ("Mem0 with <model>"); 10x only with the
+    owner's approval written in (who and when)."""
+    priced = {p.parent.name: json.loads(p.read_text()) for p in sorted(root.glob("*/estimate.json"))}
+    if not priced:
+        raise PermanentError(f"no priced Mem0 cost pilot under {root}: run mem0-cost-estimate first")
+    slug = min(priced, key=lambda s: priced[s]["usd_per_add"])
+    best = priced[slug]
+    usd_1x = (best.get("1x") or {}).get("usd")
+    named = f"Mem0 with {best['model']}" in amendments
+    if usd_1x is None or usd_1x > COST_LIMIT_USD:
+        decision_1x = f"ask the owner: 1x estimate {usd_1x} USD is over {COST_LIMIT_USD}"
+    elif not named:
+        decision_1x = f"write the amendment first: 'Mem0 with {best['model']}' in configs/rounds/memory-r3.yml"
+    else:
+        decision_1x = "go"
+    out = {
+        "models": {s: {k: e.get(k) for k in ("model", "usd_per_add", "success_rate")} for s, e in priced.items()},
+        "chosen": slug,
+        "model": best["model"],
+        "user_note": f"the store's own user (mem0_user), never {COST_USER_PREFIX}{slug}",
+        "decision_1x": decision_1x,
+        "decision_10x": "go" if approved_10x else "ask the owner",
+        "approved_10x": approved_10x,
+        "limit_1x_usd": COST_LIMIT_USD,
+    }
+    (root / "choice.json").write_text(json.dumps(out, ensure_ascii=False, indent=1))
+    return out
+
+
+def cost_gate(root: Path, size: str) -> None:
+    """A full extraction build only after the cost pilots chose a model and cleared that size."""
+    path = root / "choice.json"
+    if not path.exists():
+        raise PermanentError(f"no Mem0 cost choice at {path}: run mem0-cost, mem0-cost-estimate and mem0-cost-choose")
+    found = json.loads(path.read_text())
+    if found.get(f"decision_{size}") != "go":
+        raise PermanentError(f"Mem0 cost pilot: {size} is '{found.get(f'decision_{size}')}' ({path})")
 
 
 def openviking_root(size: str) -> Path:

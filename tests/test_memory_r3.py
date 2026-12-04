@@ -3,6 +3,7 @@ stage with a mocked agent and judge. No CLI, network or model runs here."""
 
 from __future__ import annotations
 
+import csv
 import email.message
 import gzip
 import hashlib
@@ -11,13 +12,15 @@ import json
 import mailbox
 import os
 import zipfile
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
 
-from wcatbench.core.types import Outcome, Usage
+from wcatbench.core.errors import PermanentError
+from wcatbench.core.types import ItemState, Outcome, Usage
 from wcatbench.datasets.memory_r3 import runner as runner_
 from wcatbench.pipeline import memory_r2, memory_r2_calls, memory_r2_canary
 from wcatbench.pipeline import memory_r3 as r3
@@ -979,6 +982,127 @@ def describe_rivals():
         assert out["units"] == 8
         assert out["runs"]
         assert json.loads((tmp_path / "ov" / "v3-pilot-1x" / "pilot-estimate.json").read_text())["runs"]
+
+
+class FakeMem0:
+    """Mem0's add, event feed and memory list, with an extraction that finishes at once and reports its tokens.
+    `status` FAILED is round 2's out-of-credits extraction; `raw` keeps the text as sent."""
+
+    def __init__(self, status: str = "SUCCEEDED", raw: bool = False, model: str = "") -> None:
+        self.adds: list[dict[str, Any]] = []
+        self.api = self
+        self.status, self.raw, self.model = status, raw, model
+
+    def request(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        if path == "/v3/memories/add/":
+            self.adds.append(body or {})
+            return {"status": "PENDING"}
+        if path.startswith("/v3/memories/"):
+            user = next(f["user_id"] for f in (body or {})["filters"]["AND"] if "user_id" in f)
+            found = [
+                {
+                    "id": f"m-{n}",
+                    "memory": a["messages"][0]["content"] if self.raw else f"Fact {n} drawn from the add",
+                    "metadata": a["metadata"],
+                }
+                for n, a in enumerate(self.adds)
+                if a["user_id"] == user and self.status == "SUCCEEDED"
+            ]
+            return {"count": len(found), "results": found, "next": None}
+        now = datetime.now(UTC)
+        failed = self.status == "FAILED"
+        events = [
+            {
+                "event_type": "ADD",
+                "status": self.status,
+                "created_at": now.isoformat(),
+                "updated_at": (now + timedelta(seconds=4)).isoformat(),
+                "payload": {"user_id": a["user_id"], "metadata": a["metadata"]},
+                "metadata": {"usage": {"prompt_tokens": 900, "completion_tokens": 120}},
+                "results": [{"event": "ADD", "model": self.model}] if self.model else [{"event": "ADD"}],
+                "error": "The configured LLM provider account is out of quota or credits." if failed else "",
+            }
+            for a in self.adds
+        ]
+        return {"results": events, "next": None}
+
+    def close(self) -> None:
+        pass
+
+
+def describe_mem0_cost_pilot():
+    def it_prices_two_models_on_the_same_adds_and_gates_the_build_on_the_cheaper(
+        world: dict[str, Path], tmp_path: Path
+    ):
+        dataset = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
+        root = tmp_path / "cost"
+        stores = {"luna": FakeMem0(), "dsflash": FakeMem0()}
+        for slug, store in stores.items():
+            with pytest.raises(PermanentError):
+                rivals.cost_pilot(dataset, root, slug, f"model {slug}", store=store, poll=0)
+            smoke = rivals.cost_smoke(dataset, root, slug, f"model {slug}", store=store, poll=0)
+            assert smoke["user"] == f"r3-cost-{slug}-smoke1"
+            assert (smoke["adds"], smoke["succeeded"], smoke["memories"], smoke["raw_copies"]) == (2, 2, 2, 0)
+            assert smoke["event_types"] == {"ADD": 2}
+            assert smoke["example"]["memories"]
+            store.adds.clear()
+            plan = stores_.load_plan(dataset)
+            out = rivals.cost_pilot(dataset, root, slug, f"model {slug}", store=store, poll=0, plan=plan)
+            assert out["user"] == f"r3-cost-{slug}"
+            assert out["states"] == {"succeeded": 8}
+            assert out["coverage"]["checkable"] > 0
+            assert out["coverage"]["stored"] == 0
+        assert [a["metadata"]["rid"] for a in stores["luna"].adds] == [
+            a["metadata"]["rid"] for a in stores["dsflash"].adds
+        ]
+        assert {a["infer"] for a in stores["luna"].adds} == {True}
+        row = next(csv.DictReader((root / "luna" / "cost.csv").read_text().splitlines()))
+        assert (row["latency_s"], row["input_tokens"], row["output_tokens"], row["provider_usd"]) == (
+            "4.0",
+            "900",
+            "120",
+            "",
+        )
+        with pytest.raises(PermanentError):
+            rivals.cost_pilot(dataset, root, "luna", "model luna", store=FakeMem0(), poll=0)
+        rivals.cost_estimate(root, "luna", 0.08, {"1x": dataset})
+        cheap = rivals.cost_estimate(root, "dsflash", 0.02, {"1x": dataset})
+        assert cheap["usd_per_add"] == 0.0025
+        assert cheap["1x"]["adds"] == 8
+        with pytest.raises(PermanentError):
+            rivals.cost_gate(root, "1x")
+        waiting = rivals.cost_choice(root, "amendments: none yet")
+        assert waiting["chosen"] == "dsflash"
+        assert waiting["decision_1x"].startswith("write the amendment")
+        with pytest.raises(PermanentError):
+            rivals.cost_gate(root, "1x")
+        assert rivals.cost_choice(root, "AM-30: Mem0 with model dsflash")["decision_1x"] == "go"
+        rivals.cost_gate(root, "1x")
+        with pytest.raises(PermanentError):
+            rivals.cost_gate(root, "10x")
+
+    def it_stops_on_a_failed_extraction_raw_copies_or_another_model(world: dict[str, Path], tmp_path: Path):
+        dataset = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
+        for n, store in enumerate(
+            [FakeMem0(status="FAILED"), FakeMem0(raw=True), FakeMem0(model="deepseek/deepseek-v4.1-flash")]
+        ):
+            with pytest.raises(PermanentError):
+                rivals.cost_smoke(dataset, tmp_path / f"c{n}", "luna", "openai/gpt-6-luna", store=store, poll=0)
+            assert not json.loads((tmp_path / f"c{n}" / "luna" / "smoke.json").read_text())["ok"]
+        failed = json.loads((tmp_path / "c0" / "luna" / "smoke.json").read_text())
+        assert "out of quota" in failed["problems"][0]
+        good = FakeMem0(model="gpt-6-luna")
+        assert rivals.cost_smoke(dataset, tmp_path / "c3", "luna", "openai/gpt-6-luna", store=good, poll=0)["ok"]
+
+    def it_aborts_an_extraction_build_at_the_first_failed_add(world: dict[str, Path], tmp_path: Path):
+        dataset = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
+        build = rivals.mem0_build(dataset, tmp_path / "m", "mem0-default")
+        build.failures = lambda store: ["out of quota or credits"]  # type: ignore[method-assign]
+        store = SimpleNamespace(held=lambda: {"u1": ItemState.FAILED})
+        with pytest.raises(PermanentError):
+            build.settle(store, {"u1"}, wait=0)  # type: ignore[arg-type]
+        raw = rivals.mem0_build(dataset, tmp_path / "r", "mem0-raw")
+        assert raw.settle(store, {"u1"}, wait=0) == {"u1": "failed"}  # type: ignore[arg-type]
 
 
 def describe_tests_of_the_preregistration():
