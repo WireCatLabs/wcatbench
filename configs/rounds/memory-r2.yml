@@ -221,7 +221,7 @@ g0:
   agent.model: gpt-5.6-terra
   agent.provider: openai-codex
   prompt.version: r2-1
-  prompt.sha256: eaad3cc01a647d663477868517306ecdd61e44a2bfa535e3438b1912e9c356b6
+  prompt.sha256: 68351946429e17415b2ef01155bbed768e63bb3e077706cfc34fe7b164e3b2c7
   tz: Europe/Moscow
   judges.claude_model: opus
   judges.gpt_model: gpt-5.6-terra
@@ -646,3 +646,26 @@ amendments:
       names a reviewer, cites the pilot's run id and says GO per row (GO exception: <reason> when a check failed).
       Retest and held-out families stand on the unseen family's reviewed pilot (AM-21) and are waived from G12 by name.
       Cause: memory-bank-b held 0 of 31 answer values and still ran 93 sessions (audit 2026-12-04).
+  - id: AM-23
+    date: 2026-12-04
+    ruling: >-
+      the coordinator 2026-12-04 (audit HAR-1: zep-a measured learning zepctl, Zep's admin CLI; zep-a withdrawn)
+    what: >-
+      zep-b, unranked: Zep Cloud through its agent path, on the 1x store zep-a built (user wcatbench-r2-1x, 773 of 773
+      episodes processed; nothing new is built: a 10x build needs about 67,000 credits of the free plan's 10,000).
+      Zep's docs make the Context MCP Server with its zep-context skill the way an off-the-shelf agent reads memory
+      (help.getzep.com/v4/context-mcp-server and /v4/use-zep-in-claude-chatgpt, read 2026-12-04). That server signs a
+      person in through Google Workspace or an enterprise identity provider and fixes the user graph by that identity,
+      so it cannot reach the API-built user. Deviation, named: scripts/memory-r2/zep_store.py mirrors the server's read
+      tools (search_graph, get_user_summary, get_node_neighbors, get_subgraph, list_episodes) over zep-cloud 4.2.0 in
+      its own venv, as a read-only connection with no shared graphs offers them, with the calls Zep's own agent
+      integrations make (getzep/zep integrations/adk: scope auto is graph.get_context, the other scopes graph.search_*);
+      Zep's defaults (scope auto, the server's page size when no --limit is given). The user graph comes from the
+      store's user.json, never an argument; the key is read from the keyring in-process and reaches the CLI on the host
+      only. The skill is getzep/zep-context-plugin plugins/zep-context/skills/zep-context at e33b6d7e, byte for byte;
+      its write tools (add_memory) and shared-graph tools (list_graphs, search_graph_in) are refused by the relay, and
+      the tool sentence says its tools run as `zep <tool>`. Output is plain text: each fact with its uuid, valid_at
+      (invalid_at when set) and source episode uuids; each episode with its uuid and reference time; the auto scope
+      prints Zep's Context Block as returned. `zep` counts as a memory CLI, which changes counting_sha256 (5d9196d8… to
+      6be61494…); the new tool sentence changes prompt.sha256 from eaad3cc0… to 68351946…; every other row's prompt
+      text is byte for byte the same.

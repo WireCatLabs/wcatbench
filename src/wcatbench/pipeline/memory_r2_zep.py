@@ -24,6 +24,7 @@ from wcatbench.core.errors import PermanentError
 from wcatbench.core.relay import Tool
 from wcatbench.core.secrets import service_key
 from wcatbench.pipeline import memory_r2_hindsight as hindsight_
+from wcatbench.pipeline.memory_r2_provenance import REPO
 
 HOME = Path(os.environ.get("WCATBENCH_ZEP_HOME", "/var/tmp/wcat-r2-rivals/zepctl-0.3.3"))  # nosec B108
 CLI = HOME / "zepctl"
@@ -158,4 +159,27 @@ def relay_tool(root: Path, tz: str = "UTC") -> Tool:
         forbidden=FORBIDDEN,
         temporary_home=True,
         subverbs=READS,
+    )
+
+
+# zep-b (AM-23): Zep's agent path is its Context MCP Server with the zep-context skill, which signs a person in through
+# an identity provider, so the read tools run through scripts/memory-r2/zep_store.py over zep-cloud in its own venv. The
+# user graph is fixed by the store's user.json as the MCP fixes it by identity: no argument picks another user.
+SDK_HOME = Path(os.environ.get("WCATBENCH_ZEP_SDK_HOME", "/var/tmp/wcat-r2-rivals/zep-cloud-4.2.0"))  # nosec B108
+SDK_PYTHON = SDK_HOME / "venv" / "bin" / "python"
+SDK_VERSION = "4.2.0"
+SDK_SCRIPT = REPO / "scripts" / "memory-r2" / "zep_store.py"
+CONTEXT_READS = frozenset({"search_graph", "get_user_summary", "get_node_neighbors", "get_subgraph", "list_episodes"})
+
+
+def context_relay_tool(root: Path, tz: str = "UTC") -> Tool:
+    key = service_key("zep", KEYRING_ACCOUNT)
+    home = Path(tempfile.mkdtemp(prefix="wcat-relay-home-", dir="/var/tmp"))  # nosec B108
+    return Tool(
+        argv=(str(SDK_PYTHON), "-I", str(SDK_SCRIPT)),
+        reads=CONTEXT_READS,
+        env={"HOME": str(home), "PATH": "/usr/bin:/bin", "TZ": tz, "ZEP_API_KEY": key, "ZEP_STORE": str(root)},
+        secrets=(key,),
+        cwd=home,
+        temporary_home=True,
     )

@@ -115,6 +115,8 @@ def start_relay(round_: R2Round, rows: list[str], dataset: Path) -> None:
         tools["supermemory"] = sm_.relay_tool(sm_.root_for(round_.size), round_.size, SESSION_TZ)
     if "zep" in kinds:
         tools["zepctl"] = zep_.relay_tool(zep_.root_for(round_.size), SESSION_TZ)
+    if "zep-context" in kinds:
+        tools["zep"] = zep_.context_relay_tool(zep_.root_for(round_.size), SESSION_TZ)
     if "graphiti" in kinds:
         tools["graphiti"] = graphiti_.relay_tool(graphiti_.root_for(round_.size), SESSION_TZ)
     if "basic-memory" in kinds:
