@@ -357,9 +357,9 @@ class Assembler:
         if wanted and sender["id"].startswith("ms-org-"):
             fitting = [t for t in fitting if "item" in t["slots"]] or fitting
         # A sender sends mostly one kind of mail (R4: consecutive mails of a sender share >= half their trigrams), so
-        # nine in ten use its main template when the values fit it, and the rest spread over the others.
+        # 19 in 20 use its main template when the values fit it, and the rest spread over the others.
         draw = float(slot.get("template_draw", 0.0))
-        main = draw < 0.9 and options[0] in fitting
+        main = draw < 0.95 and options[0] in fitting
         template = options[0] if main else fitting[int(draw * 997) % len(fitting)]
         subject = fill(template["subject"], fills)
         body = fill(template["body"], fills)
@@ -390,7 +390,11 @@ class Assembler:
         low, high = (vocabulary.get("amount_low") or 5.0), (vocabulary.get("amount_high") or 120.0)
 
         def word(key: str) -> str:
-            return str(rnd.choice(vocabulary.get(key) or FILLER[key]))
+            # A sender mostly mails about the same thing (one subscription, one standing order); R4's within-sender
+            # similarity was 0.43 against >= 0.5 when every mail drew a fresh item.
+            options = vocabulary.get(key) or FILLER[key]
+            own = options[self.draw(sender["id"], key).randrange(len(options))]
+            return str(own if rnd.random() < 0.85 else rnd.choice(options))
 
         fills = {
             "first_name": self.owner["name"].split()[0],

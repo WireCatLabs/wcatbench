@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from wcatbench.datasets.memory_r3 import AS_OF, SEED, SPAN_END, SPAN_START, rhythm, sealed_dir, write_sealed
+from wcatbench.datasets.memory_r3 import senders as senders_mod
 from wcatbench.datasets.memory_r3 import world as world_mod
 from wcatbench.datasets.memory_r3.ledger import expand_rrule
 
@@ -333,7 +334,8 @@ class Builder:
         rare = senders[len(regular) :]
         weights = [1 / (k + 1) ** 1.1 for k in range(len(regular))]
         for i in range(count):
-            # The tail: a rare sender appears a handful of times over two years.
+            # The tail: a rare sender appears a handful of times over two years. assign_senders() redraws who sends
+            # what once 1x is chosen; these draws stay so every other unit keeps its values.
             sender = rare[i % len(rare)] if rare and i < len(rare) * 3 else draw.choices(regular, weights)[0]
             day = rhythm.pick_day(draw, "private" if account == "personal" else "work")
             spec = self.unit("mail", account, account, f"mbox-{account}", day, mail_type="auto", sender=sender["id"])
@@ -348,6 +350,38 @@ class Builder:
             slot["native"]["thrid"] = str(int(slot["native"]["gmail_id"], 16))
             slot["template_draw"] = draw.random()
             self.close(spec)
+
+    def assign_senders(self) -> None:
+        """Who sends each automated mail, after 1x is chosen. R4 wants >= 60 senders and >= 25 one-off senders at
+        1x (the full-1x plan had 57 and 16): every service and organisation sender of the account sends at 1x, 85 %
+        of the tail (half the senders) once, the rest of the tail three times, the regulars share the remainder by a
+        power law. 10x-only mail comes from the regulars, so a one-off sender stays one-off at 10x."""
+        for account in ("work", "personal"):
+            draw = random.Random(f"{self.seed}:senders:{account}")  # noqa: S311  # nosec B311
+            senders = sorted(
+                (s for s in senders_mod.all_senders(self.world).values() if s["account"] == account),
+                key=lambda s: s["id"],
+            )
+            draw.shuffle(senders)
+            regular = senders[: max(1, int(len(senders) * 0.5))]
+            rare = senders[len(regular) :]
+            once = rare[: (len(rare) * 17 + 19) // 20]
+            weights = [1 / (k + 1) ** 1.1 for k in range(len(regular))]
+            units = [u for u in self.units if u.get("mail_type") == "auto" and u["account"] == account]
+            ones = [u for u in units if "1x" in u["sizes"]]
+            tail = [*once, *[s for s in rare[len(once) :] for _ in range(3)]][: len(ones)]
+            plan = tail + draw.choices(regular, weights, k=max(0, len(ones) - len(tail)))
+            draw.shuffle(plan)
+            rest = draw.choices(regular, weights, k=len(units) - len(ones))
+            for unit, sender in zip(
+                [*ones, *(u for u in units if "1x" not in u["sizes"])], [*plan, *rest], strict=True
+            ):
+                unit["sender"] = sender["id"]
+                for slot in unit["slots"]:
+                    slot["author"] = sender["id"]
+                    old = str(slot.get("native", {}).get("message_id") or "")
+                    if "@mail." in old:
+                        slot["native"]["message_id"] = f"{old.split('@mail.')[0]}@mail.{sender['domain']}.example>"
 
     def message_id_auto(self, sender: dict[str, Any]) -> str:
         return f"<{self.rid(28, HEX + 'ghijklmnopqrstuvwxyz')}@mail.{sender['domain']}.example>"
@@ -893,6 +927,7 @@ class Builder:
         self.whatsapp_native()
         author_ids(self.units, self.world, self.seed)
         self.select_1x()
+        self.assign_senders()
         return self.units
 
     def select_1x(self) -> None:
