@@ -98,6 +98,19 @@ def describe_answers() -> None:
         append_record(small["size_dir"], record("aaaaaaaaaa", "the kitchen came to £4,200 after the discount"))
         assert any("aaaaaaaaaa" in p for p in problems("A1", small))
 
+    def it_a1_reads_a_payment_amount_as_held_by_its_evidence(small: dict[str, Path]) -> None:
+        rid = evidence(small, "f_03")
+        pay = {"kind": "payment", "text": "CARD PAYMENT TO HEATWISE LTD", "metadata": {"amount": "340.00"}}
+        edit_record(small, rid, lambda r: r.update(pay))
+        assert not [p for p in problems("A1", small) if p.startswith("f_03: no evidence")]
+        edit_record(small, rid, lambda r: r["metadata"].update(amount="12.00"))
+        assert [p for p in problems("A1", small) if p.startswith("f_03: no evidence")]
+
+    def it_a1_finds_a_key_amount_paid_to_the_subject_outside_evidence(small: dict[str, Path]) -> None:
+        meta = {"amount": "340.00", "counterparty": "boiler repair", "direction": "out"}
+        append_record(small["size_dir"], record("acacacacac", "CARD PAYMENT", kind="payment", metadata=meta))
+        assert any("acacacacac" in p for p in problems("A1", small))
+
     def it_a4_finds_a_value_outside_its_subject_range(small: dict[str, Path]) -> None:
         path = small["sealed"] / "ledger.jsonl"
         rows = [json.loads(line) for line in path.read_text().splitlines()]

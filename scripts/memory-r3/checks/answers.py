@@ -11,7 +11,14 @@ from typing import Any
 
 from wcatbench.datasets.memory_r3.questions import sets as qsets
 from wcatbench.datasets.memory_r3.questions import text
-from wcatbench.datasets.memory_r3.questions.data import SHAPES_WITH_TRAP, VALUE_ROLES, Round, group_of, visible_text
+from wcatbench.datasets.memory_r3.questions.data import (
+    SHAPES_WITH_TRAP,
+    VALUE_ROLES,
+    Round,
+    answer_text,
+    group_of,
+    visible_text,
+)
 
 from .common import config, load, result, set_keys, write
 
@@ -27,11 +34,18 @@ class Index:
     def __init__(self, data: Round) -> None:
         self.data = data
         self._mentions: dict[str, set[str]] = {}
-        self._norm = {r["id"]: text.norm(visible_text(r)) for r in data.corpus}
+        self._norm = {r["id"]: text.norm(answer_text(r)) for r in data.corpus}
 
     def mentioning(self, subject: str) -> set[str]:
+        """Records naming the subject, in their text or as a payment's counterparty."""
         if subject not in self._mentions:
-            self._mentions[subject] = {r["id"] for r in self.data.corpus if self.data.mentions(r, subject)}
+            names = {text.norm(n) for n in self.data.subject_names(subject)}
+            self._mentions[subject] = {
+                r["id"]
+                for r in self.data.corpus
+                if self.data.mentions(r, subject)
+                or text.norm(str((r.get("metadata") or {}).get("counterparty") or "")) in names
+            }
         return self._mentions[subject]
 
     def holds(self, rid: str, forms: list[str]) -> bool:
@@ -49,10 +63,10 @@ def burst_text(data: Round, rids: list[str]) -> list[str]:
         if same and close:
             run.append(record)
             continue
-        out.append("\n".join(visible_text(r) for r in run))
+        out.append("\n".join(answer_text(r) for r in run))
         run = [record]
     if run:
-        out.append("\n".join(visible_text(r) for r in run))
+        out.append("\n".join(answer_text(r) for r in run))
     return out
 
 
