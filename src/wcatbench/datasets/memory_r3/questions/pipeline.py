@@ -37,7 +37,9 @@ from wcatbench.datasets.memory_r3.questions import sets as qsets
 from wcatbench.datasets.memory_r3.questions.data import Round, size_dir
 
 BATCH = 20
-AUDIT_WORKERS = 5
+# Lead 2026-12-04: 12 per family keeps the full write under about 1.5 h. A 429 stops the run (llm.BlockedError);
+# every reply is cached under raw/, so a rerun resumes where it stopped.
+AUDIT_WORKERS = 12
 
 
 def set_dir(root: Path, part: str) -> Path:
