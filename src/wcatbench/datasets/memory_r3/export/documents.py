@@ -78,7 +78,7 @@ def build(inputs: Inputs) -> list[Entry]:
             title = str(meta(record).get("subject") or meta(record).get("title") or path.stem)
             if extension in render.RENDERERS:
                 data = render.RENDERERS[extension](
-                    text, title, str(record.get("author") or ""), local(record["timestamp"])
+                    text, title, inputs.world.name(str(record.get("author") or "owner")), local(record["timestamp"])
                 )
                 write_bytes(target, data, record["timestamp"])
             else:

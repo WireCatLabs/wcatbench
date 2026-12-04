@@ -9,7 +9,7 @@ from __future__ import annotations
 import io
 import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 INLINE = [
@@ -19,6 +19,7 @@ INLINE = [
     (re.compile(r"`([^`]+)`"), r"\1"),
 ]
 RULE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
+OFFICE_PDF = "Microsoft Word for Microsoft 365"
 BULLET = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
 
 
@@ -87,7 +88,7 @@ def docx(markdown: str, title: str, author: str, when: datetime) -> bytes:
 
     document = Document()
     props = document.core_properties
-    props.title, props.author, props.last_modified_by = title, author, author
+    props.title, props.author, props.last_modified_by, props.comments = title, author, author, ""
     props.created = props.modified = when.replace(tzinfo=None)
     for block in blocks(markdown):
         if block.kind == "h":
@@ -181,8 +182,17 @@ def pdf(markdown: str, title: str, author: str, when: datetime) -> bytes:
         else:
             story.append(Paragraph(esc(block.text), styles["BodyText"]))
     buffer = io.BytesIO()
-    document = SimpleDocTemplate(buffer, pagesize=A4, title=title, author=author, creator="Microsoft Word")
-    document.build(story or [Paragraph(" ", styles["BodyText"])])
+    document = SimpleDocTemplate(
+        buffer, pagesize=A4, title=title, author=author, subject="", creator=OFFICE_PDF, producer=OFFICE_PDF
+    )
+    offset = when.utcoffset() or timedelta(0)
+    minutes = int(offset.total_seconds() // 60)
+    stamp = f"D:{when:%Y%m%d%H%M%S}{'+' if minutes >= 0 else '-'}{abs(minutes) // 60:02d}'{abs(minutes) % 60:02d}'"
+
+    def dated(canvas: Any, _doc: Any) -> None:
+        canvas.setDateFormatter(lambda *_: stamp)
+
+    document.build(story or [Paragraph(" ", styles["BodyText"])], onFirstPage=dated, onLaterPages=dated)
     return buffer.getvalue()
 
 
@@ -192,8 +202,9 @@ def pptx(markdown: str, title: str, author: str, when: datetime) -> bytes:
     from pptx.util import Inches
 
     deck = Presentation()
-    deck.core_properties.title, deck.core_properties.author = title, author
-    deck.core_properties.created = deck.core_properties.modified = when.replace(tzinfo=None)
+    props = deck.core_properties
+    props.title, props.author, props.last_modified_by, props.comments = title, author, author, ""
+    props.created = props.modified = when.replace(tzinfo=None)
     slides: list[tuple[str, list[Block]]] = []
     for block in blocks(markdown):
         if block.kind == "h" or not slides:
