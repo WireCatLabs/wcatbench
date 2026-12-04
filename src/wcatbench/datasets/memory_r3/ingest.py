@@ -30,7 +30,7 @@ from wcatbench.datasets.memory_r3.export.whatsapp import is_iphone
 from wcatbench.datasets.memory_r3.runner import Profile
 
 # Reader engines (unpdf) installed once online; any pin can use them, so a new pin needs no folder of its own.
-ENGINES = Path(os.environ.get("WCATBENCH_R3_ENGINES", "/home/leemour/.cache/wcat-bench2/tools/wcat-3.10.21-engines"))
+ENGINES = Path(os.environ.get("WCATBENCH_R3_ENGINES", "/home/leemour/.cache/wcat-bench2/tools/wcat-3.10.24-engines"))
 TEXT_FLOOR = 0.98
 # Pre-registered differences (WireCat as it ships, tracked apart): checked, counted and reported, never a failure.
 EXPECTED = {
@@ -41,7 +41,10 @@ EXPECTED = {
     "search-skips-cancelled": "known limit: wcat word search skips cancelled events (found here by store row)",
     "zoom-minute": "DEV-Z: a .vtt name holds HH:MM, so the store's start is the spec start floored to the minute",
     "whatsapp-minute": "Android export lines hold HH:MM only: the store's time is the spec time floored to the minute",
-    "payment-search-time": "wcat search shows a transaction's import time, not its statement date (WireCat finding)",
+    "payment-search-time": "pins 3.10.21/3.10.23 only: search shows a transaction's import time; "
+    "since cli-core 3.12.10 it shows the statement date at 12:00 UTC",
+    "slack-search-all": "DEV-S2, pins 3.10.21/3.10.23 only: `wcat search all` leaves Slack out; "
+    "in since cli-core 3.12.10",
     "call-no-text": "DEV-C: a call has no text; I1 counts it, the text check skips it",
     "calendar-all-day": "an all-day event (DATE, no zone) is stored at midnight in the machine's zone, not London's",
 }
@@ -231,6 +234,9 @@ def reported_count(item: dict[str, Any]) -> Any:
     return messages.get("new", messages.get("messages")) if isinstance(messages, dict) else None
 
 
+MEDIA_ROW = re.compile(r"\s*‎?(?:<Media omitted>|<attached: )")
+
+
 def match(inputs: Inputs, stored: dict[tuple[str, ...], Row]) -> list[dict[str, Any]]:
     """One line per corpus record: its stored row (or none), the time and text comparison, and any expected
     difference that explains a miss."""
@@ -260,6 +266,16 @@ def match(inputs: Inputs, stored: dict[tuple[str, ...], Row]) -> list[dict[str, 
                 for k, r in whatsapp[key[1]]
                 if k not in used and r.at == want and (record.get("text") or "").strip() in (r.text or "")
             ]
+            # An empty (media-only) text is contained in every row: take the exact text first, then a media row for
+            # a media record, then the shortest, so it never takes a same-minute row that a worded record needs.
+            text = (record.get("text") or "").strip()
+            candidates.sort(
+                key=lambda c: (
+                    (c[1].text or "").strip() != text,
+                    not text and not MEDIA_ROW.match(c[1].text or ""),
+                    len(c[1].text or ""),
+                )
+            )
             found = candidates[0] if candidates else None
             key, row = (found[0], found[1]) if found else (key, None)
             want_ms = want
