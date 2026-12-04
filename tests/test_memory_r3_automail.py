@@ -7,7 +7,7 @@ import re
 from datetime import datetime, timedelta
 from typing import Any
 
-from wcatbench.datasets.memory_r3 import assemble
+from wcatbench.datasets.memory_r3 import assemble, write
 
 
 class Ctx:
@@ -178,6 +178,22 @@ def test_tidy_fixes_plurals_and_doubled_words() -> None:
     assert assemble.tidy("You were assigned the assigned learning module.") == (
         "You were assigned the learning module."
     )
+
+
+def test_a_count_key_needs_a_line_in_its_own_unit() -> None:
+    def line(body: str) -> dict[str, str]:
+        return {"subject": "s", "body": body}
+
+    assert not assemble.unit_fits("break_clause_notice_months:count", line("Notice period: {count} weeks"))
+    assert not assemble.unit_fits("weeks_booked:count", line("Places booked: {count}"))
+    assert assemble.unit_fits("weeks_booked:count", line("Weeks booked: {count}"))
+    assert assemble.unit_fits("licence_count:count", line("Seats: {count}"))
+    assert assemble.unit_fits("distance_km:count", line("Distance: {count}"))
+
+
+def test_a_half_written_placeholder_is_closed_at_merge() -> None:
+    assert write.repair("The {item planned for {date}; item} ok") == "The {item} planned for {date}; {item} ok"
+    assert write.broken({"subject": "", "body": write.repair("{foo bar")})
 
 
 def test_prices_look_like_prices() -> None:

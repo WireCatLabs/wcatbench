@@ -372,11 +372,12 @@ def spoken_forms(
         nxt = (hour + 1) % 12 or 12
         said = {0: f"{twelve} o'clock", 15: f"quarter past {twelve}", 30: f"half {twelve}", 45: f"quarter to {nxt}"}
         on = f"{str(value['weekday'])[:3]} " if value.get("weekday") else ""
-        forms = [f"{on}{twelve}:{minute:02d}", f"{on}{v}"]
+        # Noise wrote "7pm", "7.30" and "half 7" while keys said "19:00": GV-1 read evidence off the form (round 11).
+        half = "pm" if hour >= 12 else "am"
+        forms = [f"{on}{twelve}.{minute:02d}" if minute else f"{on}{twelve}{half}", f"{on}{twelve}:{minute:02d}{half}"]
         if minute in said:
-            forms.append(on + said[minute])
-        if minute == 0:
-            forms.append(f"{on}{twelve}{'pm' if hour >= 12 else 'am'}")
+            forms.insert(0, on + said[minute])
+        forms.append(f"{on}{v}")
         return list(dict.fromkeys(forms))
     if kind == "money":
         amount = float(v)
@@ -423,6 +424,14 @@ def describe(spec: dict[str, Any], ctx: Context) -> str:
         lines.append(
             "topics today (ordinary chat): "
             + ", ".join(rng.sample(container["topics"], min(2, len(container["topics"]))))
+        )
+    near = [ctx.arcs[a]["title"] for a in spec.get("near_arcs") or [] if a in ctx.arcs]
+    if near and kind in ("message", "mail"):
+        lines.append(
+            "also going on in this chat: "
+            + "; ".join(near)
+            + " (some of the talk may touch it in passing, its people and plans, without any detail from 'Do not "
+            "mention')"
         )
     if kind == "message":
         lines.append(
@@ -970,6 +979,12 @@ def broken(template: dict[str, Any]) -> bool:
     return "{" in rest or "}" in rest
 
 
+def repair(text: str) -> str:
+    """Close a placeholder G5 left half-written ("The {item planned for", "item} planned")."""
+    text = re.sub(r"\{(\w+)(?![\w}])", lambda m: f"{{{m[1]}}}" if m[1] in PLACEHOLDERS else m[0], text)
+    return re.sub(r"(?<![{\w])(\w+)\}", lambda m: f"{{{m[1]}}}" if m[1] in PLACEHOLDERS else m[0], text)
+
+
 def carried(template: dict[str, Any], keys: dict[str, Any]) -> list[str]:
     """The sender's fact keys a template carries in a placeholder it has; a bare attribute counts for its key."""
     named = {str(c).strip().strip("{}") for c in template.get("carries") or []}
@@ -1025,7 +1040,9 @@ def check_g5(reply: dict[str, Any], ids: list[str], keys: dict[str, dict[str, li
         # a forced {count} there failed three rounds in a row.
         if gaps and sid.startswith("ms-org-") and own:
             hard.append(f"{sid}: no template with {gaps}")
-        uncarried = [k for k in own if not any(k in carried(t, own) for t in templates)]
+        from wcatbench.datasets.memory_r3.assemble import unit_fits
+
+        uncarried = [k for k in own if not any(k in carried(t, own) and unit_fits(k, t) for t in templates)]
         if uncarried:
             hard.append(f"{sid}: no template carries {uncarried}")
         fixed = " ".join(t.get("subject", "") + " " + t.get("body", "") for t in templates).lower()
@@ -1056,8 +1073,12 @@ def merge_templates(ctx: Context, batch_dir: Path, target: Path) -> dict[str, An
                             slots=sorted(template_slots(t) & set(PLACEHOLDERS)),
                             carries=carried(t, keys.get(sender["sender"]) or {}),
                         )
-                        for n, t in enumerate(sender["templates"])
-                        # "The {item planned for" printed a raw brace in 2 evidence mails.
+                        for n, t in enumerate(
+                            dict(raw, subject=repair(raw["subject"]), body=repair(raw["body"]))
+                            for raw in sender["templates"]
+                        )
+                        # "The {item planned for" printed a raw brace in 2 evidence mails; one G5 cannot close is
+                        # dropped.
                         if not broken(t)
                     ],
                 }

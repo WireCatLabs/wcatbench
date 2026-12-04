@@ -375,6 +375,8 @@ class Assembler:
                     return False
                 if key["slot"] == "text" and not text_fits(key["shown"], template):
                     return False
+                if not unit_fits(key["key"], template):
+                    return False
             return True
 
         choose = wanted
@@ -769,6 +771,37 @@ def key_slot(fact: dict[str, Any], sent: str) -> str:
 
 WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 STATUS_LABEL = re.compile(r"status[^\n{]*\{text\}", re.IGNORECASE)
+
+
+UNITS = {
+    "month": r"months?",
+    "week": r"weeks?",
+    "day": r"days?",
+    "hour": r"hours?",
+    "place": r"places?",
+    "percent": r"percent|per cent|%",
+    "km": r"km|kilometres?",
+    "session": r"sessions?",
+    # A licence invoice counts seats.
+    "licence": r"licen[cs]es?|seats?",
+}
+
+
+def unit_fits(key: str, template: dict[str, Any]) -> bool:
+    """A key whose attribute names a unit ("break_clause_notice_months") never sits on a line that names another
+    one ("Notice period: {count} weeks", "Places booked: {count}" for weeks_booked)."""
+    attribute, slot = key.split(":")
+    if slot != "count":
+        return True
+    own = {u for u, pattern in UNITS.items() if any(re.fullmatch(pattern, part) for part in attribute.split("_"))}
+    if not own:
+        return True
+    lines = [line for line in (template["subject"] + "\n" + template["body"]).split("\n") if f"{{{slot}}}" in line]
+    for line in lines:
+        named = {u for u, pattern in UNITS.items() if re.search(rf"(?<![a-z])({pattern})", line, re.IGNORECASE)}
+        if named and not named & own:
+            return False
+    return True
 
 
 def text_fits(shown: str, template: dict[str, Any]) -> bool:

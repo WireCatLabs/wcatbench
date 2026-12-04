@@ -128,14 +128,15 @@ EXACT_MONEY = ("receipt", "bill", "statement", "refund", "order", "balance", "sh
 LIMIT_WORDS = ("cap", "limit", "max", "target", "word", "budget", "quota", "goal")
 
 
-def round_money(value: float, low: float, high: float, pence: bool, words: str = "") -> float:
+def round_money(value: float, low: float, high: float, pence: bool, words: str = "", mix: float = 1.0) -> float:
     """RISK-9: a planted £452.63 fee stands out; people quote fees and prices in whole pounds or fives, and only
-    receipts, bills and shop totals keep their pence."""
-    if pence or any(w in words for w in EXACT_MONEY):
+    receipts, bills and shop totals keep their pence. Round 11: every key ended in 0 or 50 and GV-1 read "50", so
+    `mix` (a draw in [0, 1)) keeps a fifth of prices at their pence (£37.49) and a third at whole pounds."""
+    if pence or any(w in words for w in EXACT_MONEY) or (mix < 0.2 and high <= 3000):
         return round(value, 2)
-    if high <= 60:
-        return float(max(low, round(value * 2) / 2))
-    step = 1 if high <= 150 else 5 if high <= 3000 else 50 if high <= 30000 else 250
+    if mix < 0.55 or high <= 150:
+        return float(max(low, round(value)))
+    step = 5 if high <= 3000 else 50 if high <= 30000 else 250
     return float(max(low, round(value / step) * step))
 
 
@@ -145,7 +146,7 @@ def round_count(value: int, low: int, high: int, words: str, draw: random.Random
     step = 0
     if any(w in words for w in LIMIT_WORDS) and value >= 20:
         step = 100 if value >= 500 else 50 if value >= 100 else 10
-    elif value >= 20 and draw.random() < 0.8:
+    elif value >= 20 and draw.random() < 0.55:
         step = 5
     if not step:
         return value
@@ -158,6 +159,8 @@ class Ledger:
         self.world = world
         self.units = units
         self.draw = random.Random(f"{seed}:ledger")  # noqa: S311  # nosec B311  # data generation
+        # Its own stream, so the rounding habit changes no other draw of the ledger.
+        self.mix = random.Random(f"{seed}:ledger:mix")  # noqa: S311  # nosec B311
         self.seed = seed
         self.arcs = {a["id"]: a for a in world["arcs"]}
         self.people = {p["id"]: p for p in world["people"]}
@@ -192,7 +195,7 @@ class Ledger:
                 low, high = plan["range"]
                 out: dict[str, Any] = {
                     "type": "money",
-                    "v": round_money(draw.uniform(low, high), low, high, pence, plan_words(plan)),
+                    "v": round_money(draw.uniform(low, high), low, high, pence, plan_words(plan), self.mix.random()),
                     "currency": "GBP",
                     "range": [low, high],
                 }
@@ -1133,7 +1136,7 @@ class Ledger:
         if kind == "money":
             low, high = money
             amount = math.exp(draw.uniform(math.log(low), math.log(high)))
-            v = round_money(amount, low, high, False, about.lower())
+            v = round_money(amount, low, high, False, about.lower(), self.mix.random())
             return {"type": "money", "v": v, "currency": "GBP", "range": [low, high]}
         if kind == "date":
             # Ahead of the slot: talk of a date already past ("may want them around mid-June", posted 26 Jun) read
@@ -1153,7 +1156,19 @@ class Ledger:
         for fact in self.facts:
             if fact["shape"] != "background":
                 keys[fact["arc"]].add(f"{fact['subject']}.{fact['attribute']}")
+        by_id = self.units_by_id()
+        near: dict[str, set[str]] = defaultdict(set)
+        for fact in self.facts:
+            if fact["shape"] != "background":
+                for st in fact["statements"]:
+                    near[by_id[st["unit"]]["container"]].add(fact["arc"])
         for spec in self.units:
+            # Round 11: "panel" and "Mum's lunch" were said only in evidence, so GV-1 read the topic. Other talk in
+            # the same chat touches the topic too, and a leak there (f0356 "your mum's offer of a school run") is
+            # forbidden like in the arc's own units.
+            others = sorted(near[spec["container"]] - {spec["arc"]})
+            spec["near_arcs"] = others[:2]
+            spec["forbid"] = sorted({k for a in others for k in keys[a]})
             if spec["arc"] is None:
                 continue
             stated = {
@@ -1162,7 +1177,9 @@ class Ledger:
                 for st in f["statements"]
                 if st["unit"] == spec["unit"]
             }
-            spec["forbid"] = sorted(keys[spec["arc"]] - stated)
+            # The unit's own arc first: the prompt names only the first 12.
+            own = sorted(keys[spec["arc"]] - stated)
+            spec["forbid"] = own + [k for k in spec["forbid"] if k not in stated and k not in own]
             spec["allowed_attributes"] = sorted(
                 {
                     f"{f['subject']}.{f['attribute']}"
@@ -1630,8 +1647,8 @@ def snap_date(day: date, words: str, last: date) -> date:
     return ahead if ahead <= last else ahead - timedelta(days=7)
 
 
-# England and Wales bank holidays over the span (gov.uk/bank-holidays; 2026 Boxing Day falls on a Saturday, so the
-# substitute day is Monday 28 December).
+# England and Wales bank holidays over the span, as https://www.gov.uk/bank-holidays.json lists them (fetched
+# 2026-12-04 to data/v3-lists/raw/uk-bank-holidays/; a test compares). 2026 Boxing Day is substituted by 28 December.
 UK_BANK_HOLIDAYS = tuple(
     date.fromisoformat(d)
     for d in (

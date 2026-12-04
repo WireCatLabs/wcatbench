@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import json
 import random
 from datetime import date
+from pathlib import Path
 
 import pytest
 
-from wcatbench.datasets.memory_r3.ledger import bank_holiday_date, round_count, round_money
+from wcatbench.datasets.memory_r3.ledger import UK_BANK_HOLIDAYS, bank_holiday_date, round_count, round_money
 
 
 @pytest.mark.parametrize(
@@ -26,10 +28,22 @@ def test_bank_holidays_are_real_days(near: date, words: str, want: date) -> None
     assert bank_holiday_date(near, words) == want
 
 
+GOV_UK = Path("/home/leemour/.cache/wcat-bench2/data/v3-lists/raw/uk-bank-holidays/bank-holidays-2026-12-04.json")
+
+
+@pytest.mark.skipif(not GOV_UK.exists(), reason="gov.uk bank-holidays.json fetched 2026-12-04 is not on this machine")
+def test_bank_holiday_table_matches_gov_uk() -> None:
+    events = json.loads(GOV_UK.read_text())["england-and-wales"]["events"]
+    official = {date.fromisoformat(e["date"]) for e in events if "2024-01-01" <= e["date"] <= "2027-01-01"}
+    assert set(UK_BANK_HOLIDAYS) == official
+
+
 def test_values_are_rounded_the_way_people_say_them() -> None:
     assert round_money(452.63, 100, 900, False, "fee for writing it up") == 455
-    assert round_money(25.43, 5, 60, False, "school trip add-on") == 25.5
+    assert round_money(25.43, 5, 60, False, "school trip add-on") == 25
     assert round_money(25.43, 5, 60, False, "receipt for the shop") == 25.43
+    assert round_money(452.63, 100, 900, False, "fee", mix=0.1) == 452.63
+    assert round_money(452.63, 100, 900, False, "fee", mix=0.4) == 453
     draw = random.Random(1)  # noqa: S311  # nosec B311  # test data
     assert round_count(303, 100, 2000, "word cap for the guide", draw) == 300
     assert round_count(1031, 100, 2000, "word limit", draw) == 1000
