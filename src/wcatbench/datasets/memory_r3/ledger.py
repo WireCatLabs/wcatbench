@@ -1220,6 +1220,8 @@ class Ledger:
         for arc in self.arcs.values():
             for cid in arc.get("containers") or []:
                 by_container[cid].append(arc["id"])
+        per_free = self.background_per_free()
+        shape_rates = key_shape_rates(self.facts, self.units)
         for spec in self.units:
             if spec["kind"] in ("payment", "call") or spec.get("series"):
                 # A series description is invite text, not talk: "Book club / Francesca's custody spreadsheet joke"
@@ -1248,8 +1250,9 @@ class Ledger:
                 for s in spec["slots"]
                 if not s["facts"] and not s.get("bot") and (not s.get("media") or s.get("caption"))
             ]
-            # Not reduced by the unit's key slots: the other records of an evidence unit need values as often too.
-            exact = share * len(spec["slots"])
+            # One density per free slot in every unit of a kind, at the evidence-unit level (lead, round 16: the
+            # non-key slots of evidence units carried 0.72 background and fact-free 10x WhatsApp 0.46).
+            exact = per_free.get(background_key(spec), share) * len(free)
             want = int(exact) + (self.draw.random() < exact - int(exact))
             picked = sorted(self.draw.sample(free, max(0, min(len(free), want))), key=lambda s: int(s["slot"]))
             while picked:
@@ -1264,7 +1267,8 @@ class Ledger:
                     "about": about,
                 }
                 value = self.background_value(about, slot, domain, key_values[arc_id])
-                shape = background_shape(f"{spec['unit']}:{slot['slot']}", value["type"])
+                mix = shape_rates.get(background_key(spec), BACKGROUND_SHAPES)
+                shape = background_shape(f"{spec['unit']}:{slot['slot']}", value["type"], mix)
                 later = [s for s in picked if shape != "qa" or s["author"] != slot["author"]]
                 if shape in PAIR_VOICES and later:
                     partner = later[0]
@@ -1280,6 +1284,21 @@ class Ledger:
                     self.say_background(spec, partner, fact, second)
                     continue
                 self.say_background(spec, slot, self.new_background(plan, value, "current"), LONE_VOICE.get(shape, ""))
+
+    def background_per_free(self) -> dict[str, float]:
+        """Background per free slot in units holding a key fact: the kind's share over all their slots, spread over
+        the slots the keys left free. Every unit of the kind then gets that density on its own free slots."""
+        slots: Counter[str] = Counter()
+        free: Counter[str] = Counter()
+        for spec in self.units:
+            if spec["kind"] in ("payment", "call") or spec.get("series") or spec.get("mail_type") == "auto":
+                continue
+            if not any(s["facts"] for s in spec["slots"]):
+                continue
+            key = background_key(spec)
+            slots[key] += len(spec["slots"])
+            free[key] += sum(1 for s in spec["slots"] if not s["facts"] and not s.get("bot"))
+        return {key: min(1.0, BACKGROUND_SHARE.get(key, 0.3) * slots[key] / free[key]) for key in slots if free[key]}
 
     def new_background(self, plan: dict[str, Any], value: dict[str, Any], status: str) -> dict[str, Any]:
         fact = self.new_fact(plan, value, status, False)
@@ -1820,7 +1839,13 @@ BACKGROUND_SHAPES = (
     ("confirm", 0.15),
 )
 # A shape that needs a later slot falls back to one statement in this voice when the unit has none to spare.
-LONE_VOICE = {"correction": "corrects", "contradiction": "contradicts", "qa": "answers", "implied": "implies"}
+LONE_VOICE = {
+    "correction": "corrects",
+    "contradiction": "contradicts",
+    "qa": "answers",
+    "implied": "implies",
+    "confirm": "confirms",
+}
 PAIR_VOICES = {"correction": ("states", "corrects"), "qa": ("asks", "answers"), "confirm": ("states", "confirms")}
 # Everyday things whose price or count stays small whatever key money looks like (RISK-4: biscuits at £876).
 SMALL_THINGS = (
@@ -1830,9 +1855,41 @@ SMALL_THINGS = (
 )  # fmt: skip
 
 
-def background_shape(seed: str, kind: str) -> str:
+def background_key(spec: dict[str, Any]) -> str:
+    return f"mail:{spec.get('mail_type')}" if spec["kind"] == "mail" else str(spec["kind"])
+
+
+SHAPE_OF_ROLE = {"corrects": "correction", "contradicts": "contradiction", "asks": "qa", "implies": "implied"}
+
+
+def key_shape_rates(
+    facts: list[dict[str, Any]], units: list[dict[str, Any]]
+) -> dict[str, tuple[tuple[str, float], ...]]:
+    """Per unit kind, the share of key statements in each shape's voice, so a background correction, confirm or ask
+    lands in mail threads and documents as often as a key one (lead, after round 16: key corrections sat in formal
+    mail and versioned documents, background ones in chat). Kinds with few key statements use the overall mix."""
+    kind_of = {u["unit"]: background_key(u) for u in units}
+    roles: dict[str, Counter[str]] = defaultdict(Counter)
+    for fact in facts:
+        if fact["shape"] in ("background", "closed_world"):
+            continue
+        for st in fact["statements"]:
+            if st["unit"] in kind_of:
+                roles[kind_of[st["unit"]]][st["role"]] += 1
+    rates = {}
+    for kind, got in roles.items():
+        total = sum(got.values())
+        if total < 20:
+            continue
+        mix = [(SHAPE_OF_ROLE[r], n / total) for r, n in got.items() if r in SHAPE_OF_ROLE]
+        mix.append(("confirm", got["confirms"] / total))
+        rates[kind] = tuple(mix)
+    return rates
+
+
+def background_shape(seed: str, kind: str, mix: tuple[tuple[str, float], ...] = BACKGROUND_SHAPES) -> str:
     draw = random.Random(f"{seed}:shape").random()  # noqa: S311  # nosec B311
-    for shape, share in BACKGROUND_SHAPES:
+    for shape, share in mix:
         if draw < share:
             # A text background value is the line's own words: there is no other value to correct it from.
             return "direct" if kind == "text" and shape in ("correction", "contradiction") else shape

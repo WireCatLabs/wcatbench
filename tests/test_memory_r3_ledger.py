@@ -18,6 +18,7 @@ from wcatbench.datasets.memory_r3.ledger import (
     by_bank,
     expand_rrule,
     implied_gaps,
+    key_shape_rates,
     qa_abouts,
     qa_core,
     round_count,
@@ -184,3 +185,12 @@ def test_background_takes_key_shapes_at_key_rates() -> None:
     assert 0.06 < shapes.count("qa") / 4000 < 0.09
     assert 0.12 < shapes.count("confirm") / 4000 < 0.18
     assert "correction" not in {background_shape(f"u{n}", "text") for n in range(400)}
+
+
+def test_background_shapes_follow_key_roles_per_kind() -> None:
+    units = [{"unit": "m", "kind": "mail", "mail_type": "human"}, {"unit": "c", "kind": "message"}]
+    roles = ["states"] * 14 + ["corrects"] * 4 + ["confirms"] * 2
+    facts = [{"shape": "direct", "statements": [{"unit": "m", "role": r} for r in roles]}]
+    rates = dict(key_shape_rates(facts, units)["mail:human"])
+    assert rates == {"correction": 0.2, "confirm": 0.1}
+    assert "message" not in key_shape_rates(facts, units)
