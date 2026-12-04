@@ -129,6 +129,32 @@ def stale_facts(data: Round, fact: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+def stale_values(
+    data: Round, fact: dict[str, Any], stale: list[dict[str, Any]], v3_type: str = ""
+) -> tuple[list[str], list[str]]:
+    """IDEA-28: every value a judge must score as "stale value given as current", with its kind: superseded values and
+    earlier document versions, a cancelled plan's own value, and the other side of a contradiction (right only beside
+    this side)."""
+    forms: list[str] = []
+    kinds: list[str] = []
+
+    def add(value: dict[str, Any], kind: str) -> None:
+        for group in text.forms_of(value or {}, data.names):
+            if group and group[0] not in forms:
+                forms.append(group[0])
+                kinds.append(kind)
+
+    for other in stale:
+        add(other.get("value") or {}, "earlier version" if other.get("shape") == "version" else "superseded")
+    # Only a key whose answer is "it was cancelled" makes the plan's own value stale.
+    if fact.get("status") == "cancelled" and v3_type == "cancelled or moved":
+        add(fact.get("value") or {}, "cancelled")
+    if fact.get("status") == "disputed":
+        for other in contradicting(data, fact):
+            add(other.get("value") or {}, "other side of a contradiction")
+    return forms, kinds
+
+
 def profile(data: Round, fact: dict[str, Any]) -> dict[str, Any]:
     """What the picker stratifies on (§6.3): evidence kinds, accounts and the age of the newest evidence."""
     evidence = evidence_of(data, fact)
@@ -168,7 +194,7 @@ def key_for(data: Round, item: dict[str, Any]) -> dict[str, Any]:
     current = render(fact.get("value") or {}, data)
     forms = data.value_forms(fact)
     stale = stale_facts(data, fact)
-    stale_forms = [f[0] for s in stale for f in text.forms_of(s.get("value") or {}, names)]
+    stale_forms, stale_kinds = stale_values(data, fact, stale, item["v3_type"])
     traps, trap_kinds = [], []
     for other in stale:
         for rid in data.value_records(other["fact"]):
@@ -233,6 +259,7 @@ def key_for(data: Round, item: dict[str, Any]) -> dict[str, Any]:
         "trap_kinds": trap_kinds,
         "value_forms": [f for group in forms for f in group[:3]],
         "stale_forms": stale_forms,
+        "stale_kinds": stale_kinds,
         "absent_forms": [],
         "required": required,
         "answer": answer,
@@ -262,6 +289,7 @@ def unanswerable_key(data: Round, item: dict[str, Any]) -> dict[str, Any]:
         "trap_kinds": ["lure"] * len(lure_records),
         "value_forms": [],
         "stale_forms": [],
+        "stale_kinds": [],
         "absent_forms": spec.get("absent_forms", []),
         "required": [],
         "answer": (

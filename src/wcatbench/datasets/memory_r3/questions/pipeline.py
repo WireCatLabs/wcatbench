@@ -3,6 +3,8 @@
     pick      seeded arc partition and plan of both sets (writes sealed/partition.json)
     write     question writer per set (dev: Codex, held-out: Claude)
     errors    the third call: typos, speech-to-text errors, misremembering
+    leak      answer-leak gate (IDEA-21): drop a question that holds its answer or that the other family answers
+              with no archive; `replace` refills them from spares
     gate      BM25 gate at a size, ranks before and after the error pass, rewrites up to 20 %
     audit     key audit by the other family at a size
     replace   draw spare items for questions the audit rejected (then write, errors, gate, audit again)
@@ -20,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import json
 import random
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -28,6 +31,7 @@ from wcatbench.datasets.archive_round import llm
 from wcatbench.datasets.memory_r3.questions import audit as key_audit
 from wcatbench.datasets.memory_r3.questions import gate as bm25_gate
 from wcatbench.datasets.memory_r3.questions import keys as qkeys
+from wcatbench.datasets.memory_r3.questions import leak as answer_leak
 from wcatbench.datasets.memory_r3.questions import picker, writer
 from wcatbench.datasets.memory_r3.questions import sets as qsets
 from wcatbench.datasets.memory_r3.questions.data import Round, size_dir
@@ -263,6 +267,48 @@ def gate(root: Path, part: str, size: str, caller: writer.Caller = writer.call) 
     return totals
 
 
+def leak(root: Path, part: str, caller: writer.Caller = writer.call) -> dict[str, Any]:
+    """IDEA-21 answer-leak gate, after errors and before the BM25 gate: the script drops a question that holds its own
+    answer; the other family answers each remaining question with no archive, and a right answer drops it too."""
+    data = round_data(root)
+    folder = set_dir(root, part)
+    keys = [k for k in build_keys(data, root, part) if k.get("answerable") and not k.get("variant_of")]
+    family = writer.FAMILY[qsets.group(part)]["audit"]
+    done: dict[str, Any] = load_json(folder / "leaked.json", {})
+
+    def one(key: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        held = answer_leak.in_question(key)
+        if held:
+            return key["id"], {"dropped": True, "by": "script", "forms": held}
+        raw = folder / "raw" / f"leak-{key['id']}.txt"
+        if raw.exists():
+            reply = raw.read_text()
+        else:
+            reply = caller(family, answer_leak.prompt(key), ledger(root), f"r3-q-{part}-leak", private(part))
+            raw.parent.mkdir(parents=True, exist_ok=True)
+            raw.write_text(reply)
+            if private(part):
+                raw.chmod(0o600)
+        right = answer_leak.answered(key, reply)
+        return key["id"], {"dropped": right, "by": "model" if right else None, "reply": reply.strip()[:300]}
+
+    todo = [k for k in keys if k["id"] not in done]
+    with ThreadPoolExecutor(AUDIT_WORKERS) as pool:
+        for qid, row in pool.map(one, todo):
+            done[qid] = row
+            save(folder / "leaked.json", done, private(part))
+    dropped = [r for r in done.values() if r.get("dropped")]
+    totals = {
+        "set": part,
+        "checked": len(done),
+        "dropped_by_script": sum(1 for r in dropped if r["by"] == "script"),
+        "dropped_by_model": sum(1 for r in dropped if r["by"] == "model"),
+        "model": family,
+    }
+    save(root / "questions" / f"{part}-leak.json", totals, sealed=False)
+    return totals
+
+
 def audit(root: Path, part: str, size: str, caller: writer.Caller = writer.call) -> dict[str, Any]:
     data = round_data(root, size)
     folder = set_dir(root, part)
@@ -298,8 +344,9 @@ def audit(root: Path, part: str, size: str, caller: writer.Caller = writer.call)
 
 
 def replace(root: Path, part: str, seed: int) -> dict[str, Any]:
-    """Questions whose 1x audit found a real second answer are rejected; a spare fact of the same type, from a spare
-    arc, takes each one's place in the plan (a held-out arc never lends a fact to dev, and the reverse)."""
+    """Questions whose 1x audit found a real second answer, or that the answer-leak gate dropped, are rejected; a spare
+    fact of the same type, from a spare arc, takes each one's place in the plan (a held-out arc never lends a fact to
+    dev, and the reverse)."""
     data = round_data(root)
     folder = set_dir(root, part)
     verdicts = load_json(folder / "audit-1x.json", {})
@@ -311,6 +358,8 @@ def replace(root: Path, part: str, seed: int) -> dict[str, Any]:
         for q, r in verdicts.items()
         if r.get("problem") and not r.get("alternative_is_wrong") and q not in rejected and q in by_id
     ]
+    leaked = load_json(folder / "leaked.json", {})
+    bad += [q for q, r in leaked.items() if r.get("dropped") and q not in rejected and q in by_id and q not in bad]
     parts = load_json(root / "sealed" / "partition.json", {})
     used = {i.get("fact") for i in items}
     pool = [c for c in picker.candidates(data) if parts.get(c["arc"]) == "spare" and c["fact"] not in used]
@@ -344,6 +393,17 @@ def replace(root: Path, part: str, seed: int) -> dict[str, Any]:
     return {"set": part, "rejected": len(bad), "replaced": len(added)}
 
 
+def rank_bucket(rank: int | None) -> str:
+    """IDEA-25: the evidence's BM25 rank at 1x in four buckets, so accuracy can be read by lexical overlap."""
+    if rank == 1:
+        return "1"
+    if rank is not None and rank <= 5:
+        return "2-5"
+    if rank is not None and rank <= 30:
+        return "6-30"
+    return "31+ or not found"
+
+
 def finalize(root: Path, part: str) -> dict[str, Any]:
     data = round_data(root)
     folder = set_dir(root, part)
@@ -358,11 +418,21 @@ def finalize(root: Path, part: str) -> dict[str, Any]:
             key["trap_kinds"] += ["audit"] * len(extra)
             key["judge_rules"].append(f"Wrong reading to reject: {row.get('alternative')}")
         key["bm25"] = gate_rows.get(key["id"])
+        key["evidence_rank"] = ((key["bm25"] or {}).get("post") or {}).get("rank")
+        key["rank_bucket"] = rank_bucket(key["evidence_rank"]) if key.get("answerable") else None
     main = [k for k in keys if not k.get("variant_of")]
     variants = [k for k in keys if k.get("variant_of")]
     questions = [{"id": k["id"], "text": k["text"], "category": k["type"]} for k in main]
     answer_keys = [
-        {"question_id": k["id"], "answers": [k["answer"]], "sources": k["evidence"], "stale_answers": k["stale_forms"]}
+        {
+            "question_id": k["id"],
+            "answers": [k["answer"]],
+            "sources": k["evidence"],
+            "stale_answers": k["stale_forms"],
+            "stale_kinds": k.get("stale_kinds", []),
+            "evidence_rank": k["evidence_rank"],
+            "rank_bucket": k["rank_bucket"],
+        }
         for k in keys
     ]
     sealed = private(part)
@@ -380,6 +450,8 @@ def finalize(root: Path, part: str) -> dict[str, Any]:
         "questions": len(questions),
         "answerable": sum(1 for k in main if k["answerable"]),
         "variants": len(variants),
+        "dropped_by_leak_gate": sum(1 for r in load_json(folder / "leaked.json", {}).values() if r.get("dropped")),
+        "rank_buckets": dict(Counter(k["rank_bucket"] for k in main if k["answerable"])),
     }
 
 

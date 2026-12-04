@@ -16,7 +16,8 @@ import pytest
 from tests.r3_fixture import HINT_SENTINEL, RECORD_SENTINEL, append_record, make_round
 from tests.r3_fixture import world as fixture_world
 from wcatbench.datasets.archive_round import llm
-from wcatbench.datasets.memory_r3.questions import audit, gate, picker, pipeline, supply, writer
+from wcatbench.datasets.memory_r3.questions import audit, gate, leak, picker, pipeline, supply, writer
+from wcatbench.datasets.memory_r3.questions import keys as qkeys
 from wcatbench.datasets.memory_r3.questions import sets as qsets
 from wcatbench.datasets.memory_r3.questions.data import Round
 
@@ -57,6 +58,8 @@ class Stub:
         self.calls.append({"family": family, "step": step, "prompt": prompt, "private": private})
         if "audit" in step:
             return json.dumps({"another_answer": False, "key_only_reading": True, "alternative": "", "records": []})
+        if "leak" in step:
+            return "I don't know"
         return json.dumps(
             {
                 "questions": [
@@ -83,6 +86,7 @@ def done(tmp_path: Path) -> dict[str, Any]:
     for part in WRITTEN:
         pipeline.write(root, part, cards(root), stub)
         pipeline.errors(root, part, stub)
+        out[f"leak-{part}"] = pipeline.leak(root, part, stub)
         out[f"gate-{part}"] = pipeline.gate(root, part, "1x", stub)
         pipeline.audit(root, part, "1x", stub)
         out[f"final-{part}"] = pipeline.finalize(root, part)
@@ -283,3 +287,63 @@ def describe_gate_easy_stratum() -> None:
         assert {r["question_id"] for r in stratum["key"]} == {k["id"] for k in keys}
         assert {k["set"] for k in stratum["keys"]} == {"heldout-1"}
         assert "gate-dropped" in pipeline.seal(root)["sets"]
+
+
+def describe_answer_leak_gate() -> None:
+    def it_finds_an_answer_inside_its_own_question() -> None:
+        key = {"text": "was the kitchen £4,200 in the end?", "value_forms": ["£4,200", "4200"], "required": ["£4,200"]}
+        assert leak.in_question(key)
+        assert not leak.in_question(key | {"text": "how much was the kitchen in the end?"})
+
+    def it_counts_a_no_archive_reply_right_only_with_every_required_form() -> None:
+        key = {"required": ["£4,200"]}
+        assert leak.answered(key, "It was £4,200.")
+        assert not leak.answered(key, "I don't know")
+        assert not leak.answered(key, "about £4,800")
+
+    def it_drops_leaking_questions_and_replace_refills_them(done: dict[str, Any]) -> None:
+        root = done["root"]
+        assert done["leak-dev"]["checked"] >= 1
+        assert done["leak-dev"]["dropped_by_model"] == 0
+        data = Round.load(root / "corpus" / "1x", root / "sealed")
+        keys = [k for k in pipeline.build_keys(data, root, "dev") if k["answerable"] and not k.get("variant_of")]
+        answers = {k["text"]: k["required"] for k in keys}
+        folder = pipeline.set_dir(root, "dev")
+        (folder / "leaked.json").unlink()
+        for raw in (folder / "raw").glob("leak-*.txt"):
+            raw.unlink()
+
+        def knows(family: str, prompt: str, ledger: llm.Ledger, step: str, private: bool) -> str:
+            question = prompt.split("Question: ", 1)[1].strip()
+            return " ".join(answers.get(question, ["no idea"]))
+
+        out = pipeline.leak(root, "dev", knows)
+        assert out["dropped_by_model"] + out["dropped_by_script"] == len(keys)
+        assert json.loads((root / "questions" / "dev-leak.json").read_text()) == out
+        assert pipeline.replace(root, "dev", 7)["rejected"] == len(keys)
+        assert pipeline.finalize(root, "dev")["dropped_by_leak_gate"] == len(keys)
+
+
+def describe_key_exports() -> None:
+    def it_lists_stale_values_with_their_kinds(tmp_path: Path) -> None:
+        paths = make_round(tmp_path / "r")
+        data = Round.load(paths["size_dir"], paths["sealed"])
+        corrected = qkeys.key_for(data, {"id": "q1", "fact": "f_02", "v3_type": "latest value after a correction"})
+        assert "4800" in corrected["stale_forms"]
+        assert "superseded" in corrected["stale_kinds"]
+        disputed = qkeys.key_for(data, {"id": "q2", "fact": "f_05", "v3_type": "contradiction"})
+        assert "other side of a contradiction" in disputed["stale_kinds"]
+        assert len(disputed["stale_forms"]) == len(disputed["stale_kinds"])
+
+    def it_buckets_the_evidence_rank() -> None:
+        assert [pipeline.rank_bucket(r) for r in (1, 3, 30, 31, None)] == [
+            "1",
+            "2-5",
+            "6-30",
+            *["31+ or not found"] * 2,
+        ]
+
+    def it_exports_rank_and_stale_kinds_per_key(done: dict[str, Any]) -> None:
+        rows = json.loads((done["root"] / "questions" / "dev" / "key.json").read_text())
+        assert all({"stale_answers", "stale_kinds", "evidence_rank", "rank_bucket"} <= set(r) for r in rows)
+        assert "rank_buckets" in done["final-dev"]
