@@ -165,6 +165,37 @@ COST_UNITS = 20
 SMOKE_UNITS = 2
 COST_LIMIT_USD = 40.0
 COST_WAIT = 900
+# The owner tells the two models' spends apart on OpenRouter by time: one model's runs end this long before the
+# other's begin, and every run's exact start and end go to spend-log.csv.
+COST_GAP_SECONDS = 600
+SPEND_LOG = "spend-log.csv"
+
+
+def spend_start(root: Path, slug: str) -> datetime:
+    """Refuses a run that starts within COST_GAP_SECONDS of another model's last run."""
+    path = root / SPEND_LOG
+    now = datetime.now(UTC)
+    if path.exists():
+        for row in csv.DictReader(path.read_text().splitlines()):
+            ended = datetime.fromisoformat(row["end"])
+            if row["slug"] != slug and (now - ended).total_seconds() < COST_GAP_SECONDS:
+                wait = COST_GAP_SECONDS - (now - ended).total_seconds()
+                raise PermanentError(f"{row['slug']} ended at {row['end']}: wait {wait:.0f} s more before {slug}")
+    return now
+
+
+def spend_end(root: Path, slug: str, step: str, user: str, started: datetime, outcome: str) -> None:
+    path = root / SPEND_LOG
+    root.mkdir(parents=True, exist_ok=True)
+    new = not path.exists()
+    with path.open("a", newline="") as handle:
+        writer = csv.writer(handle)
+        if new:
+            writer.writerow(["slug", "step", "user", "start", "end", "outcome"])
+        writer.writerow([slug, step, user, started.isoformat(), datetime.now(UTC).isoformat(), outcome])
+    logger.info("Mem0 {} {} from {} ({}), times in {}", slug, step, started.isoformat(), outcome, path)
+
+
 COST_COLUMNS = (
     "id",
     "kind",
@@ -286,9 +317,12 @@ def cost_pilot(
     own = store is None
     store = store or build.store()
     path = folder / "cost.csv"
+    started = spend_start(root, slug)
+    outcome = "stopped"
     logger.info("Mem0 cost pilot: {} adds as {} with {}; status file {}", len(sample), user, model, path)
     try:
         sent, refused, events, seen = send_and_wait(build, store, sample, poll)
+        outcome = "sent"
         memories = stores_.windowed(
             lambda page, body: store.api.request("POST", f"/v3/memories/?page={page}&page_size=100", body), user
         )
@@ -319,6 +353,7 @@ def cost_pilot(
                 handle.flush()
         (folder / "events.jsonl").write_text("".join(json.dumps(e, default=str) + "\n" for e in events.values()))
     finally:
+        spend_end(root, slug, "pilot", user, started, outcome)
         if own:
             store.close()
     states = [r["status"] for r in csv.DictReader(path.read_text().splitlines())]
@@ -497,13 +532,17 @@ def cost_smoke(
     build = mem0_.Mem0Build(dataset, folder, user, infer=True, units_of=r3.units, account=MEM0_ACCOUNT)
     own = store is None
     store = store or build.store()
+    started = spend_start(root, slug)
+    outcome = "stopped"
     logger.info("Mem0 smoke test: {} adds as {} with {}", len(units), user, model)
     try:
         _, refused, events, _ = send_and_wait(build, store, units, poll)
+        outcome = "sent"
         memories = stores_.windowed(
             lambda page, body: store.api.request("POST", f"/v3/memories/?page={page}&page_size=100", body), user
         )
     finally:
+        spend_end(root, slug, "smoke", user, started, outcome)
         if own:
             store.close()
     checked = extraction_check(units, refused, events, memories, model) | {"user": user, "model": model}

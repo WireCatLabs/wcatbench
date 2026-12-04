@@ -1032,12 +1032,16 @@ class FakeMem0:
 
 def describe_mem0_cost_pilot():
     def it_prices_two_models_on_the_same_adds_and_gates_the_build_on_the_cheaper(
-        world: dict[str, Path], tmp_path: Path
+        world: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ):
         dataset = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
         root = tmp_path / "cost"
         stores = {"luna": FakeMem0(), "dsflash": FakeMem0()}
         for slug, store in stores.items():
+            if slug == "dsflash":
+                with pytest.raises(PermanentError, match="wait"):
+                    rivals.cost_smoke(dataset, root, slug, f"model {slug}", store=store, poll=0)
+                monkeypatch.setattr(rivals, "COST_GAP_SECONDS", 0)
             with pytest.raises(PermanentError):
                 rivals.cost_pilot(dataset, root, slug, f"model {slug}", store=store, poll=0)
             smoke = rivals.cost_smoke(dataset, root, slug, f"model {slug}", store=store, poll=0)
@@ -1052,6 +1056,14 @@ def describe_mem0_cost_pilot():
             assert out["states"] == {"succeeded": 8}
             assert out["coverage"]["checkable"] > 0
             assert out["coverage"]["stored"] == 0
+        spends = list(csv.DictReader((root / rivals.SPEND_LOG).read_text().splitlines()))
+        assert [(r["slug"], r["step"], r["outcome"]) for r in spends] == [
+            ("luna", "smoke", "sent"),
+            ("luna", "pilot", "sent"),
+            ("dsflash", "smoke", "sent"),
+            ("dsflash", "pilot", "sent"),
+        ]
+        assert all(r["start"] <= r["end"] for r in spends)
         assert [a["metadata"]["rid"] for a in stores["luna"].adds] == [
             a["metadata"]["rid"] for a in stores["dsflash"].adds
         ]
