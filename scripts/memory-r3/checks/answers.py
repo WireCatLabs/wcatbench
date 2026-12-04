@@ -16,7 +16,9 @@ from wcatbench.datasets.memory_r3.questions.data import SHAPES_WITH_TRAP, VALUE_
 from .common import config, load, result, write
 
 BURST_GAP = timedelta(minutes=10)
-MARKUP = re.compile(r"\*\*([^*\n]+)\*\*|__([^_\n]+)__|==([^=\n]+)==|<(?:b|strong|mark|em)>([^<]+)</|(?<![\w*])\*([^*\n]+)\*(?![\w*])")
+MARKUP = re.compile(
+    r"\*\*([^*\n]+)\*\*|__([^_\n]+)__|==([^=\n]+)==|<(?:b|strong|mark|em)>([^<]+)</|(?<![\w*])\*([^*\n]+)\*(?![\w*])"
+)
 
 
 class Index:
@@ -93,7 +95,9 @@ def a1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
                 strong = [f for f in forms if not text.weak(f)]
                 for rid in index.mentioning(str(other.get("subject"))) - allowed:
                     if strong and index.holds(rid, strong):
-                        problems.append(f"{fact['fact']}: value {forms[0]!r} of {fid} with its subject outside evidence, {rid}")
+                        problems.append(
+                            f"{fact['fact']}: value {forms[0]!r} of {fid} with its subject outside evidence, {rid}"
+                        )
                     elif not strong and index.holds(rid, forms):
                         weak_hits[fact["fact"]] += 1
     value = {"facts_checked": checked, "weak_value_hits_outside_evidence (reported)": sum(weak_hits.values())}
@@ -124,7 +128,12 @@ def a2(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
     keys = question_keys(data)
     for key in keys:
         if key.get("answerable", True):
-            if key.get("v3_type") in ("latest value after a correction", "cancelled or moved", "contradiction", "document version") and not key.get("traps"):
+            if key.get("v3_type") in (
+                "latest value after a correction",
+                "cancelled or moved",
+                "contradiction",
+                "document version",
+            ) and not key.get("traps"):
                 problems.append(f"{key['id']}: no trap")
             continue
         if not key.get("traps"):
@@ -159,13 +168,19 @@ def a3(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
         if same < need:
             problems.append(f"{fact['fact']}: {same} same-kind distractors, need {need}")
     report = "pilot: 5 % of the records, too few distractors by design" if data.pilot else None
-    value = {"below": len(problems), "min": min(counts.values(), default=None), "median": sorted(counts.values())[len(counts) // 2] if counts else None}
+    value = {
+        "below": len(problems),
+        "min": min(counts.values(), default=None),
+        "median": sorted(counts.values())[len(counts) // 2] if counts else None,
+    }
     return write(data, result("A3", not problems, need, value, len(counts), problems, report))
 
 
 def value_range(data: Round, fact: dict[str, Any]) -> list[float] | None:
     value = fact.get("value") or {}
-    found = value.get("range") or (data.world.get("value_ranges") or {}).get(f"{fact.get('subject')}.{fact.get('attribute')}")
+    found = value.get("range") or (data.world.get("value_ranges") or {}).get(
+        f"{fact.get('subject')}.{fact.get('attribute')}"
+    )
     return [float(found[0]), float(found[1])] if found else None
 
 
@@ -197,9 +212,25 @@ def a4(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
             if not lo <= number <= hi:
                 problems.append(f"{fact['fact']}: {number} outside the hard bound {hard[kind]}")
             if limits and not limits[0] <= number <= limits[1]:
-                problems.append(f"{fact['fact']} {fact.get('subject')}.{fact.get('attribute')}: {number} outside {limits}")
-    value_out = {"values_checked": checked, "facts_without_range (reported)": len(no_range), "examples_without_range": no_range[:10]}
-    return write(data, result("A4", not problems, {"per_subject": "fact.value.range or world.value_ranges", "hard": hard}, value_out, checked, problems))
+                problems.append(
+                    f"{fact['fact']} {fact.get('subject')}.{fact.get('attribute')}: {number} outside {limits}"
+                )
+    value_out = {
+        "values_checked": checked,
+        "facts_without_range (reported)": len(no_range),
+        "examples_without_range": no_range[:10],
+    }
+    return write(
+        data,
+        result(
+            "A4",
+            not problems,
+            {"per_subject": "fact.value.range or world.value_ranges", "hard": hard},
+            value_out,
+            checked,
+            problems,
+        ),
+    )
 
 
 def a5(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:

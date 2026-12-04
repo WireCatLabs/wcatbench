@@ -15,7 +15,7 @@ from typing import Any
 
 from wcatbench.datasets.archive_round import llm
 from wcatbench.datasets.archive_round.world import parse
-from wcatbench.datasets.memory_r3.questions import keys as K
+from wcatbench.datasets.memory_r3.questions import keys as qkeys
 from wcatbench.datasets.memory_r3.questions.data import Round
 
 FAMILY = {"dev": {"write": "codex", "audit": "claude"}, "heldout": {"write": "claude", "audit": "codex"}}
@@ -108,15 +108,17 @@ Items:
 
 
 def persona_card(data: Round) -> tuple[str, str]:
-    owner = data.world.get("owner") or {}
+    owner = data.owner
     name = str(owner.get("name") or "the archive owner")
+    if isinstance(data.world.get("persona"), str):
+        return name, str(data.world["persona"])
     fields = {k: owner[k] for k in ("role", "employer", "city", "family", "hobbies", "summary") if owner.get(k)}
     card = "; ".join(f"{k}: {v}" for k, v in fields.items()) or "UK-based, works and has a family life"
     return name, card
 
 
 def _value(data: Round, fact: dict[str, Any]) -> str:
-    return K.render(fact.get("value") or {}, data)
+    return qkeys.render(fact.get("value") or {}, data)
 
 
 def writer_input(data: Round, item: dict[str, Any]) -> dict[str, Any]:
@@ -141,15 +143,22 @@ def writer_input(data: Round, item: dict[str, Any]) -> dict[str, Any]:
         "valid_from": fact.get("valid_from"),
         "valid_to": fact.get("valid_to"),
         "status": fact.get("status"),
-        "people": sorted({data.subject_names(str(s.get("speaker")))[0] for s in fact.get("statements") or [] if s.get("speaker")}),
+        "people": sorted(
+            {data.subject_names(str(s.get("speaker")))[0] for s in fact.get("statements") or [] if s.get("speaker")}
+        ),
     }
     if item["v3_type"] in ("latest value after a correction", "document version"):
-        base["earlier_values"] = [_value(data, s) for s in K.stale_facts(data, fact)]
+        base["earlier_values"] = [_value(data, s) for s in qkeys.stale_facts(data, fact)]
     if item["v3_type"] == "contradiction":
-        base["other_values"] = [_value(data, s) for s in K.contradicting(data, fact)]
+        base["other_values"] = [_value(data, s) for s in qkeys.contradicting(data, fact)]
     others = [f for f in data.ledger if f.get("arc") == fact.get("arc") and f["fact"] != fact["fact"]][:OTHER_FACTS]
     base["same_matter"] = [
-        {"subject": data.subject_names(str(f.get("subject")))[0], "attribute": str(f.get("attribute") or "").replace("_", " "), "value": _value(data, f), "status": f.get("status")}
+        {
+            "subject": data.subject_names(str(f.get("subject")))[0],
+            "attribute": str(f.get("attribute") or "").replace("_", " "),
+            "value": _value(data, f),
+            "status": f.get("status"),
+        }
         for f in others
     ]
     return base
@@ -162,7 +171,8 @@ def _writer_flags(item: dict[str, Any]) -> dict[str, Any]:
 
 def cards(path: Path, part: str) -> list[str]:
     """The approved style cards, one half per set: `## Dev` and `## Held-out` sections of numbered lines."""
-    section, out = "", {"dev": [], "heldout": []}
+    section = ""
+    out: dict[str, list[str]] = {"dev": [], "heldout": []}
     for line in path.read_text().splitlines():
         if line.startswith("## "):
             low = line.lower()
@@ -183,7 +193,9 @@ def call(family: str, prompt: str, ledger: llm.Ledger, step: str, private: bool)
 Caller = Callable[[str, str, llm.Ledger, str, bool], str]
 
 
-def ask(family: str, prompt: str, ledger: llm.Ledger, step: str, private: bool, raw: Path, caller: Caller = call) -> dict[str, str]:
+def ask(
+    family: str, prompt: str, ledger: llm.Ledger, step: str, private: bool, raw: Path, caller: Caller = call
+) -> dict[str, str]:
     """One call, its reply kept in `raw` (resume skips a call whose reply exists), parsed to {id: question}."""
     if raw.exists():
         reply = raw.read_text()
@@ -216,13 +228,24 @@ def error_prompt(drafts: dict[str, str], items: list[dict[str, Any]]) -> str:
         errors = {k: flags[k] for k in ("typo", "misremembered") if flags.get(k)}
         if item.get("form") == "dictation":
             errors["dictation"] = True
-        lines.append(json.dumps({"id": item["id"], "question": drafts[item["id"]], "errors": errors}, ensure_ascii=False))
+        lines.append(
+            json.dumps({"id": item["id"], "question": drafts[item["id"]], "errors": errors}, ensure_ascii=False)
+        )
     return ERROR_PROMPT.format(items="\n".join(lines))
 
 
 def rewrite_prompt(texts: dict[str, str], avoid: dict[str, list[str]], items: list[dict[str, Any]]) -> str:
     lines = [
-        json.dumps({"id": i["id"], "question": texts[i["id"]], "form": i.get("form"), "flags": _writer_flags(i), "avoid_words": avoid.get(i["id"], [])}, ensure_ascii=False)
+        json.dumps(
+            {
+                "id": i["id"],
+                "question": texts[i["id"]],
+                "form": i.get("form"),
+                "flags": _writer_flags(i),
+                "avoid_words": avoid.get(i["id"], []),
+            },
+            ensure_ascii=False,
+        )
         for i in items
     ]
     return REWRITE_PROMPT.format(items="\n".join(lines))

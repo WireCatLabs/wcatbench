@@ -82,7 +82,9 @@ def u1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
                     continue
                 checked.add(pair)
                 sa, sb = sets[pair[0]], sets[pair[1]]
-                if len(sa & sb) / max(1, len(sa | sb)) >= rules["near_jaccard"] and not same_family(rows[pair[0]], rows[pair[1]]):
+                if len(sa & sb) / max(1, len(sa | sb)) >= rules["near_jaccard"] and not same_family(
+                    rows[pair[0]], rows[pair[1]]
+                ):
                     near[kind].update(pair)
                     if len(examples) < 10:
                         examples.append(f"{kind}: {rows[pair[0]]['id']} ~ {rows[pair[1]]['id']}")
@@ -90,7 +92,12 @@ def u1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
         total = sum(1 for r in rows if group_of(r) == kind)
         if hit and len(hit) / total > rules["max_near_share"]:
             problems.append(f"near-duplicates in {kind}: {len(hit)} of {total} above {rules['max_near_share']:.0%}")
-    value = {"exact": exact, "near_by_kind": {k: len(v) for k, v in near.items()}, "examples": examples, "exempt": len(data.corpus) - len(rows)}
+    value = {
+        "exact": exact,
+        "near_by_kind": {k: len(v) for k, v in near.items()},
+        "examples": examples,
+        "exempt": len(data.corpus) - len(rows),
+    }
     return write(data, result("U1", not problems, rules, value, len(rows), problems))
 
 
@@ -118,11 +125,20 @@ def internal_ids(data: Round) -> set[str]:
     return {i for i in ids if len(i) >= 4}
 
 
+TOKEN = re.compile(r"[A-Za-z0-9_-]{4,}")
+PART = re.compile(r"[A-Za-z0-9]{4,}")
+
+
+def tokens(blob: str) -> set[str]:
+    """Whole tokens ("u-message-12", "f_01") and the parts between separators, so an id glued into a name
+    ("budget-84d01f3b1e") is found too."""
+    return set(TOKEN.findall(blob)) | set(PART.findall(blob))
+
+
 def t2(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
     data = load(size_dir, sealed_dir)
     ids = internal_ids(data)
     problems = []
-    token = re.compile(r"[A-Za-z0-9_-]{4,}")
     for record in data.corpus:
         visible = [str(record.get("text") or ""), str(record.get("author") or ""), str(record.get("source") or "")]
         visible += _strings(record.get("metadata") or {})
@@ -130,7 +146,7 @@ def t2(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
         found = MARKER.search(blob)
         if found:
             problems.append(f"{record['id']}: generator marker {found.group(0)!r}")
-        hit = sorted(set(token.findall(blob)) & ids)
+        hit = sorted(tokens(blob) & ids)
         if hit:
             problems.append(f"{record['id']}: internal id in a visible field")
     native = data.root / "native" / data.size
@@ -139,12 +155,12 @@ def t2(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
         for path in native.rglob("*"):
             files += 1
             rel = str(path.relative_to(native))
-            if MARKER.search(rel) or set(token.findall(rel)) & ids:
+            if MARKER.search(rel) or tokens(rel) & ids:
                 problems.append(f"native path {rel}: generator id in the name")
             # The ceiling row mounts native/<size> whole, so every text file there is visible.
             if path.is_file() and path.suffix.lower() in TEXT_FILES and path.stat().st_size <= 50_000_000:
                 body = path.read_text(errors="ignore")
-                if MARKER.search(body) or set(token.findall(body)) & ids:
+                if MARKER.search(body) or tokens(body) & ids:
                     problems.append(f"native file {rel}: generator id in its content")
     value = {"internal_ids": len(ids), "native_files": files}
     return write(data, result("T2", not problems, 0, value, len(data.corpus), problems))

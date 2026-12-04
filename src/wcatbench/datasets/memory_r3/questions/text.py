@@ -10,21 +10,24 @@ from datetime import date
 from functools import cache
 from typing import Any
 
-import Stemmer
+import Stemmer  # type: ignore[import-not-found]  # PyStemmer ships no type stubs
 
 K1 = 1.2
 B = 0.75
 WORD = re.compile(r"[a-z0-9]+(?:'[a-z]+)?")
 
 STOP = frozenset(
-    """a about above after again against all am an and any are as at be because been before being below between both
-    but by can could did do does doing down during each few for from further had has have having he her here hers
-    herself him himself his how i if in into is it its itself just me more most my myself no nor not now of off on
-    once only or other our ours ourselves out over own same she should so some such than that the their theirs them
-    themselves then there these they this those through to too under until up very was we were what when where which
-    while who whom why will with would you your yours yourself yourselves i'm i've i'd i'll you're you've it's that's
-    there's what's let's don't doesn't didn't can't won't isn't aren't wasn't weren't shouldn't couldn't wouldn't
-    also ok okay yeah yes oh just got get""".split()
+    WORD.findall(
+        "a about above after again against all also am an and any are aren't as at be because been before "
+        "being below between both but by can can't could couldn't did didn't do does doesn't doing don't down "
+        "during each few for from further get got had has have having he her here hers herself him himself "
+        "his how i i'd i'll i'm i've if in into is isn't it it's its itself just let's me more most my myself "
+        "no nor not now of off oh ok okay on once only or other our ours ourselves out over own same she "
+        "should shouldn't so some such than that that's the their theirs them themselves then there there's "
+        "these they this those through to too under until up very was wasn't we were weren't what what's when "
+        "where which while who whom why will with won't would wouldn't yeah yes you you're you've your yours "
+        "yourself yourselves"
+    )
 )
 
 MONTHS = [
@@ -73,7 +76,7 @@ def stemmer() -> Stemmer.Stemmer:
 
 def norm(text: str) -> str:
     """Lowercase, curly quotes straight, and digit-group commas removed, so "£4,200" and "4200" compare equal."""
-    text = text.lower().replace("’", "'").replace(" ", " ")
+    text = text.lower().replace("’", "'").replace(" ", " ")  # noqa: RUF001  # a curly quote and a no-break space, on purpose
     return re.sub(r"(?<=\d),(?=\d{3}\b)", "", text)
 
 
@@ -170,7 +173,7 @@ def _forms_one(kind: str, item: Any, names: dict[str, list[str]]) -> list[str]:
     if item is None or item == "":
         return []
     if kind == "money":
-        amount = item.get("amount") if isinstance(item, dict) else item
+        amount: Any = item.get("amount") if isinstance(item, dict) else item
         try:
             return money_forms(float(amount))
         except (TypeError, ValueError):

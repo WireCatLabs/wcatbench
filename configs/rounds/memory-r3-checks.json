@@ -38,7 +38,7 @@
       "WhatsApp groups": 48, "WhatsApp 1:1": 36, "Telegram large group or channel": 36, "Telegram dialog": 9,
       "calendar": 27, "documents": 72, "notes": 27, "tasks": 27, "meeting transcripts": 36, "call log": 9, "payments": 36
     },
-    "shapes": {"contradiction": 48, "document version": 52},
+    "shapes": {"contradiction": 48, "version": 52},
     "min_version_chains": 10,
     "max_keys_per_chain": 6,
     "why": "§4.4 supply table; contradiction 4 x 12, version 52 over 10 chains"

@@ -81,7 +81,9 @@ def write(data: Round, out: dict[str, Any]) -> dict[str, Any]:
             out["problems"] = [p for p in out["problems"] if p not in hidden]
             out["heldout_problems (details sealed)"] = len(hidden)
     data.checks_dir.mkdir(parents=True, exist_ok=True)
-    (data.checks_dir / f"{out['id']}.json").write_text(json.dumps(out, ensure_ascii=False, indent=1, default=str) + "\n")
+    (data.checks_dir / f"{out['id']}.json").write_text(
+        json.dumps(out, ensure_ascii=False, indent=1, default=str) + "\n"
+    )
     return out
 
 

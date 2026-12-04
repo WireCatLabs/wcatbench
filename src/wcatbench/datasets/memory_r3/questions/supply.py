@@ -47,8 +47,9 @@ def supply_table(
         for statement in statements:
             unit = units[statement["unit"]]
             found.update(supply_row(unit))
-            if fact.get("shape") == "document version":
-                chains[str(unit.get("container") or unit.get("version_chain") or unit["unit"])].add(fact["fact"])
+            if fact.get("shape") == "version" and unit.get("kind") == "document":
+                # A version chain is one document unit whose slots are the versions (memory_r3/specs.py).
+                chains[str(unit["unit"])].add(fact["fact"])
         rows.update(found)
     problems = [
         f"{row}: {rows.get(row, 0)} key-eligible facts, need {need}"
@@ -60,12 +61,18 @@ def supply_table(
         for shape, need in rules["shapes"].items()
         if shapes.get(shape, 0) < need
     ]
-    if shapes.get("document version") and len(chains) < rules["min_version_chains"]:
+    if shapes.get("version") and len(chains) < rules["min_version_chains"]:
         problems.append(f"version facts sit in {len(chains)} chains, need {rules['min_version_chains']}")
+    crowded = {c: len(f) for c, f in chains.items() if len(f) > rules["max_keys_per_chain"]}
+    problems += [f"chain {c}: {n} version facts, at most {rules['max_keys_per_chain']}" for c, n in crowded.items()]
     return {
         "id": "Q1",
         "pass": not problems,
-        "threshold": {"rows": rules["rows"], "shapes": rules["shapes"], "min_version_chains": rules["min_version_chains"]},
+        "threshold": {
+            "rows": rules["rows"],
+            "shapes": rules["shapes"],
+            "min_version_chains": rules["min_version_chains"],
+        },
         "value": {
             "rows": dict(rows),
             "shapes": dict(shapes),

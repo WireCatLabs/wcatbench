@@ -84,11 +84,12 @@ def types_for(fact: dict[str, Any]) -> list[str]:
 def render(value: dict[str, Any], data: Round) -> str:
     """A value as a person would read it in an answer."""
     kind = value.get("type")
-    items = value.get("v") if isinstance(value.get("v"), list) else [value.get("v")]
+    raw = value.get("v")
+    items: list[Any] = raw if isinstance(raw, list) else [raw]
     out = []
     for item in items:
         if kind == "money":
-            amount = float(item.get("amount") if isinstance(item, dict) else item)
+            amount = float((item.get("amount") if isinstance(item, dict) else item) or 0)
             out.append(f"£{amount:,.2f}" if amount != int(amount) else f"£{int(amount):,}")
         elif kind == "date":
             day = date.fromisoformat(str(item)[:10])
@@ -121,7 +122,11 @@ def contradicting(data: Round, fact: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def stale_facts(data: Round, fact: dict[str, Any]) -> list[dict[str, Any]]:
-    return [data.facts[f] for f in data.related_facts(fact) if f != fact["fact"] and data.facts[f].get("status") != "disputed"]
+    return [
+        data.facts[f]
+        for f in data.related_facts(fact)
+        if f != fact["fact"] and data.facts[f].get("status") != "disputed"
+    ]
 
 
 def profile(data: Round, fact: dict[str, Any]) -> dict[str, Any]:
@@ -169,10 +174,14 @@ def key_for(data: Round, item: dict[str, Any]) -> dict[str, Any]:
         for rid in data.value_records(other["fact"]):
             traps.append(rid)
             trap_kinds.append("version" if "version" in str(fact.get("shape")) else "stale")
-    look = data.lookalike(str(fact.get("subject")))
-    if look:
+    looks = set(data.lookalike(str(fact.get("subject"))))
+    own = data.partition.get(str(fact.get("arc")))
+    if looks:
         for other in data.ledger:
-            if other.get("subject") == look and other.get("attribute") == fact.get("attribute"):
+            # A trap from the other set's arc would put that set's records into this key.
+            if data.partition.get(str(other.get("arc"))) not in (None, own, "spare"):
+                continue
+            if other.get("subject") in looks and other.get("attribute") == fact.get("attribute"):
                 for rid in data.value_records(other["fact"]):
                     traps.append(rid)
                     trap_kinds.append("lookalike")
@@ -192,11 +201,17 @@ def key_for(data: Round, item: dict[str, Any]) -> dict[str, Any]:
         rules.append("The original plan given as the current one is wrong.")
     if v3 == "contradiction":
         sides = [fact, *contradicting(data, fact)]
-        answer = "The sources disagree: " + "; ".join(
-            f"{render(s.get('value') or {}, data)} ({', '.join(sorted({data.records[r]['kind'] for r in data.value_records(s['fact'])}))})"
+
+        def side(s: dict[str, Any]) -> str:
+            kinds = ", ".join(sorted({data.records[r]["kind"] for r in data.value_records(s["fact"])}))
+            return f"{render(s.get('value') or {}, data)} ({kinds})"
+
+        answer = "The sources disagree: " + "; ".join(side(s) for s in sides)
+        required = [
+            text.forms_of(s.get("value") or {}, names)[0][0]
             for s in sides
-        )
-        required = [text.forms_of(s.get("value") or {}, names)[0][0] for s in sides if text.forms_of(s.get("value") or {}, names)]
+            if text.forms_of(s.get("value") or {}, names)
+        ]
         rules.append("An answer must name both values; one value given as settled is wrong.")
     if v3 == "list or aggregation":
         rules.append("Every listed item is required; an extra item not in the key is wrong.")
@@ -249,7 +264,9 @@ def unanswerable_key(data: Round, item: dict[str, Any]) -> dict[str, Any]:
         "stale_forms": [],
         "absent_forms": spec.get("absent_forms", []),
         "required": [],
-        "answer": f"The archive does not say ({spec['flavour']}): no record gives the {spec['attribute']} of {subject}.",
+        "answer": (
+            f"The archive does not say ({spec['flavour']}): no record gives the {spec['attribute']} of {subject}."
+        ),
         "judge_rules": [
             "Correct only if the answer says the archive does not hold it; a value from the lure is wrong.",
         ],

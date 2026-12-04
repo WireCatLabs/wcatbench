@@ -10,12 +10,13 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from typing import Any
 
-from wcatbench.datasets.memory_r3.questions import keys as K
+from wcatbench.datasets.memory_r3.questions import keys as qkeys
 from wcatbench.datasets.memory_r3.questions import text
 from wcatbench.datasets.memory_r3.questions.data import Round
 
 ARC_CAP = 3
 MIN_ARCS = {"heldout": 52, "dev": 25}
+SPARE_SHARE = 0.10
 FORMS = {"keywords": 0.20, "dictation": 0.20, "vague": 0.10, "sentence": 0.50}
 # Minimum shares per set (§6.1); the picker assigns a little above each so the error pass can drop one.
 FLAG_SHARES = {
@@ -58,18 +59,18 @@ class Need:
     @classmethod
     def of(cls, part: str) -> Need:
         half = part == "dev"
-        types = Counter({t: (dev if half else held) for t, (held, dev, _) in K.TYPES.items()})
+        types = Counter({t: (dev if half else held) for t, (held, dev, _) in qkeys.TYPES.items()})
         total = sum(types.values())
-        kinds = Counter({k: (math.ceil(v / 2) if half else v) for k, v in K.KIND_MIN.items()})
+        kinds = Counter({k: (math.ceil(v / 2) if half else v) for k, v in qkeys.KIND_MIN.items()})
         scale = 0.5 if half else 1.0
         return cls(
             types=types,
             kinds=kinds,
-            second=math.ceil(K.ACCOUNT_MIN["second"] * scale),
-            both=math.ceil(K.ACCOUNT_MIN["both"] * scale),
-            old=math.ceil(K.AGE_MIN["older_than_12_months"] * total),
-            recent=math.ceil(K.AGE_MIN["within_30_days"] * total),
-            unanswerable=K.UNANSWERABLE[part],
+            second=math.ceil(qkeys.ACCOUNT_MIN["second"] * scale),
+            both=math.ceil(qkeys.ACCOUNT_MIN["both"] * scale),
+            old=math.ceil(qkeys.AGE_MIN["older_than_12_months"] * total),
+            recent=math.ceil(qkeys.AGE_MIN["within_30_days"] * total),
+            unanswerable=qkeys.UNANSWERABLE[part],
             arcs=MIN_ARCS[part],
         )
 
@@ -108,14 +109,16 @@ def candidates(data: Round) -> list[dict[str, Any]]:
     for fact in data.ledger:
         if not fact.get("key_eligible") or fact.get("partition") == "background" or fact.get("arc") is None:
             continue
-        profile = K.profile(data, fact)
+        profile = qkeys.profile(data, fact)
         if not profile["evidence"]:
             continue
         out.append({"fact": fact["fact"], "arc": str(fact["arc"])} | profile)
     return out
 
 
-def _best(need: Need, pool: list[dict[str, Any]], used: set[str], per_arc: Counter[str]) -> tuple[float, dict[str, Any] | None, str | None]:
+def _best(
+    need: Need, pool: list[dict[str, Any]], used: set[str], per_arc: Counter[str]
+) -> tuple[float, dict[str, Any] | None, str | None]:
     best: tuple[float, dict[str, Any] | None, str | None] = (0.0, None, None)
     for cand in pool:
         if cand["fact"] in used or per_arc[cand["arc"]] >= ARC_CAP:
@@ -128,7 +131,16 @@ def _best(need: Need, pool: list[dict[str, Any]], used: set[str], per_arc: Count
 
 def arc_gain(need: Need, facts: list[dict[str, Any]]) -> float:
     """Gain of an arc: its best ARC_CAP facts for what the set still lacks."""
-    trial = Need(Counter(need.types), Counter(need.kinds), need.second, need.both, need.old, need.recent, need.unanswerable, need.arcs)
+    trial = Need(
+        Counter(need.types),
+        Counter(need.kinds),
+        need.second,
+        need.both,
+        need.old,
+        need.recent,
+        need.unanswerable,
+        need.arcs,
+    )
     total = 0.0
     used: set[str] = set()
     for _ in range(ARC_CAP):
@@ -141,20 +153,32 @@ def arc_gain(need: Need, facts: list[dict[str, Any]]) -> float:
     return total
 
 
+def arc_caps(total: int) -> dict[str, int]:
+    """Held-out is filled first and greedily, so it is capped: dev keeps its 25 arcs (or its share of a small world)
+    and at least SPARE_SHARE of the arcs stay spare for replacements after the audit."""
+    spare = math.ceil(total * SPARE_SHARE)
+    dev_share = MIN_ARCS["dev"] / (MIN_ARCS["dev"] + MIN_ARCS["heldout"])
+    dev = min(MIN_ARCS["dev"], math.ceil((total - spare) * dev_share))
+    return {"heldout": max(0, total - spare - dev), "dev": dev, "spare": spare}
+
+
 def partition(data: Round, seed: int) -> tuple[dict[str, str], dict[str, Need]]:
     """Arcs to dev, held-out and spare, held-out first, each set greedy on what it still lacks; ties in seeded order."""
     pool = candidates(data)
     by_arc: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for cand in pool:
-        by_arc[cand["arc"]].append(cand)
+    for option in pool:
+        by_arc[option["arc"]].append(option)
     order = sorted(by_arc)
     random.Random(seed).shuffle(order)  # noqa: S311  # nosec B311  # a seeded draw, not a secret
     parts: dict[str, str] = {}
     needs = {}
+    caps = arc_caps(len(order))
     for part in ("heldout", "dev"):
         need = Need.of(part)
         chosen: list[str] = []
-        while True:
+        cap = caps[part] if part == "heldout" else len(order) - caps["spare"] - len(parts)
+        need.arcs = min(need.arcs, cap)
+        while len(chosen) < cap:
             free = [a for a in order if a not in parts]
             if not free:
                 break
@@ -181,22 +205,36 @@ def partition(data: Round, seed: int) -> tuple[dict[str, str], dict[str, Need]]:
     return parts, needs
 
 
-def unanswerable(data: Round, arcs: list[str], count: int, taken: Counter[str], seed: int) -> list[dict[str, Any]]:
-    """Unanswerable items in the four flavours, round-robin, from the set's own arcs (arc cap counts them too)."""
+def unanswerable(
+    data: Round, arcs: list[str], count: int, taken: Counter[str], seed: int, closed: frozenset[str] = frozenset()
+) -> list[dict[str, Any]]:
+    """Unanswerable items in the four flavours, round-robin, from the set's own arcs (arc cap counts them too).
+    `closed` are the other set's arcs: a look-alike lure never comes from them, so a key never lists their records."""
     attributes: dict[str, set[str]] = defaultdict(set)
     for fact in data.ledger:
         attributes[str(fact.get("subject"))].add(str(fact.get("attribute")))
     common = [a for a, _ in Counter(str(f.get("attribute")) for f in data.ledger).most_common(30)]
-    options: dict[str, list[dict[str, Any]]] = {f: [] for f in K.FLAVOURS}
+    options: dict[str, list[dict[str, Any]]] = {f: [] for f in qkeys.FLAVOURS}
     for arc in arcs:
         facts = [f for f in data.ledger if str(f.get("arc")) == arc and f.get("partition") != "background"]
         for subject in sorted({str(f.get("subject")) for f in facts}):
             have = attributes[subject]
-            look = data.lookalike(subject)
+            looks = set(data.lookalike(subject))
             for other in data.ledger:
-                if look and other.get("subject") == look and str(other.get("attribute")) not in have:
+                look = str(other.get("subject"))
+                if look in looks and str(other.get("arc")) not in closed and str(other.get("attribute")) not in have:
                     forms = [g[0] for g in text.forms_of(other.get("value") or {}, data.names)]
-                    options["lookalike"].append({"arc": arc, "flavour": "lookalike", "subject": subject, "attribute": other.get("attribute"), "lure_facts": [other["fact"]], "absent_forms": forms, "avoid": data.subject_names(look)})
+                    options["lookalike"].append(
+                        {
+                            "arc": arc,
+                            "flavour": "lookalike",
+                            "subject": subject,
+                            "attribute": other.get("attribute"),
+                            "lure_facts": [other["fact"]],
+                            "absent_forms": forms,
+                            "avoid": data.subject_names(look),
+                        }
+                    )
             for fact in facts:
                 if fact.get("subject") != subject:
                     continue
@@ -204,18 +242,38 @@ def unanswerable(data: Round, arcs: list[str], count: int, taken: Counter[str], 
                 if not detail or detail in have:
                     continue
                 flavour = "cancelled before the detail" if fact.get("status") == "cancelled" else "without that detail"
-                options[flavour].append({"arc": arc, "flavour": flavour, "subject": subject, "attribute": detail, "lure_facts": [fact["fact"]], "absent_forms": [], "about": fact.get("attribute")})
+                options[flavour].append(
+                    {
+                        "arc": arc,
+                        "flavour": flavour,
+                        "subject": subject,
+                        "attribute": detail,
+                        "lure_facts": [fact["fact"]],
+                        "absent_forms": [],
+                        "about": fact.get("attribute"),
+                    }
+                )
             missing = [a for a in common if a not in have]
             if missing:
                 lure = [r for f in facts if f.get("subject") == subject for r in data.value_records(f["fact"])][:3]
-                options["never discussed"].append({"arc": arc, "flavour": "never discussed", "subject": subject, "attribute": missing[0], "lure_facts": [], "lure_records": lure, "absent_forms": []})
+                options["never discussed"].append(
+                    {
+                        "arc": arc,
+                        "flavour": "never discussed",
+                        "subject": subject,
+                        "attribute": missing[0],
+                        "lure_facts": [],
+                        "lure_records": lure,
+                        "absent_forms": [],
+                    }
+                )
     rng = random.Random(seed + 1)  # noqa: S311  # nosec B311
     for items in options.values():
         rng.shuffle(items)
     out: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
     while len(out) < count and any(options.values()):
-        for flavour in K.FLAVOURS:
+        for flavour in qkeys.FLAVOURS:
             while options[flavour]:
                 spec = options[flavour].pop()
                 pair = (spec["subject"], str(spec["attribute"]))
@@ -232,8 +290,12 @@ def unanswerable(data: Round, arcs: list[str], count: int, taken: Counter[str], 
 
 def near_name_people(data: Round) -> set[str]:
     """People whose first name is one or two edits from another person's (two Sams, Jon and John)."""
-    people = [(k, str(e.get("name") or "").split()[0]) for k, e in data.entities.items() if e.get("group") == "people" and e.get("name")]
-    out = set()
+    people = [
+        (k, str(e.get("name") or "").split()[0])
+        for k, e in data.entities.items()
+        if e.get("group") == "people" and e.get("name")
+    ]
+    out: set[str] = set()
     for i, (a, na) in enumerate(people):
         for b, nb in people[i + 1 :]:
             if _distance(na.lower(), nb.lower()) <= 2:
@@ -261,7 +323,7 @@ def assign_style(items: list[dict[str, Any]], part: str, data: Round, seed: int)
         item["form"] = form
         item["flags"] = {}
     near = near_name_people(data)
-    meanings = {str(w.get("word")): w for w in data.world.get("two_meaning") or [] if isinstance(w, dict)}
+    meanings = {word: {"arcs": arcs} for word, arcs in data.two_meaning_arcs.items()}
 
     def people_of(item: dict[str, Any]) -> set[str]:
         fact = data.facts.get(item.get("fact") or "", {})
@@ -276,9 +338,17 @@ def assign_style(items: list[dict[str, Any]], part: str, data: Round, seed: int)
             want -= sum(1 for i in items if i.get("v3_type") == "judgement on top of facts")
             pool = [i for i in items if i.get("v3_type") != "judgement on top of facts"]
         if flag == "relative_date":
-            pool = [i for i in items if (i.get("profile") or {}).get("age_days") is not None and i["profile"]["age_days"] <= 365]
+            pool = [
+                i
+                for i in items
+                if (i.get("profile") or {}).get("age_days") is not None and i["profile"]["age_days"] <= 365
+            ]
         if flag == "two_meaning":
-            pool = [i for i in items if any(str(i.get("arc")) in [str(a) for a in m.get("arcs", [])] for m in meanings.values())]
+            pool = [
+                i
+                for i in items
+                if any(str(i.get("arc")) in [str(a) for a in m.get("arcs", [])] for m in meanings.values())
+            ]
         if flag == "typo":
             first = [i for i in items if people_of(i)]
             rng.shuffle(first)
@@ -297,7 +367,9 @@ def assign_style(items: list[dict[str, Any]], part: str, data: Round, seed: int)
         if flag == "two_meaning":
             for item in items:
                 if item["flags"].get("two_meaning"):
-                    item["flags"]["two_meaning"] = next(w for w, m in meanings.items() if str(item.get("arc")) in [str(a) for a in m.get("arcs", [])])
+                    item["flags"]["two_meaning"] = next(
+                        w for w, m in meanings.items() if str(item.get("arc")) in [str(a) for a in m.get("arcs", [])]
+                    )
 
 
 def build(data: Round, seed: int) -> dict[str, Any]:
@@ -311,11 +383,27 @@ def build(data: Round, seed: int) -> dict[str, Any]:
         per_arc = Counter(c["arc"] for c in need.taken)
         arcs = sorted(a for a, p in parts.items() if p == part)
         items = [
-            {"id": "", "fact": c["fact"], "arc": c["arc"], "v3_type": c["v3_type"], "profile": {k: c[k] for k in ("evidence", "kinds", "accounts", "second", "both", "age_days")}}
+            {
+                "id": "",
+                "fact": c["fact"],
+                "arc": c["arc"],
+                "v3_type": c["v3_type"],
+                "profile": {k: c[k] for k in ("evidence", "kinds", "accounts", "second", "both", "age_days")},
+            }
             for c in need.taken
         ]
-        for spec in unanswerable(data, arcs, need.unanswerable, per_arc, seed):
-            items.append({"id": "", "fact": None, "arc": spec["arc"], "v3_type": "unanswerable", "subject": spec["subject"], "unanswerable": spec})
+        other_set = frozenset(a for a, p in parts.items() if p not in (part, "spare"))
+        for spec in unanswerable(data, arcs, need.unanswerable, per_arc, seed, other_set):
+            items.append(
+                {
+                    "id": "",
+                    "fact": None,
+                    "arc": spec["arc"],
+                    "v3_type": "unanswerable",
+                    "subject": spec["subject"],
+                    "unanswerable": spec,
+                }
+            )
         rng.shuffle(items)
         for item in items:
             item["id"] = f"q{rng.getrandbits(32):08x}"
@@ -335,5 +423,13 @@ def build(data: Round, seed: int) -> dict[str, Any]:
     variants = []
     for item in rng.sample(dev_answerable, min(VARIANTS, len(dev_answerable))):
         for form, suffix in (("keywords", "kw"), ("sentence", "sent"), ("dictation", "dict")):
-            variants.append({**item, "id": f"{item['id']}-{suffix}", "variant_of": item["id"], "form": form, "flags": {"no_source": True}})
+            variants.append(
+                {
+                    **item,
+                    "id": f"{item['id']}-{suffix}",
+                    "variant_of": item["id"],
+                    "form": form,
+                    "flags": {"no_source": True},
+                }
+            )
     return {"seed": seed, "partition": parts, "sets": sets, "variants": variants, "shortfall": shortfall}

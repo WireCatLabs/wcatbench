@@ -24,7 +24,8 @@ AS_OF = datetime(2026, 11, 30, 9, 30, tzinfo=LONDON)
 SPAN_START = datetime(2024, 12, 1, tzinfo=LONDON)
 # Roles that carry the fact's value; `asks` is the question half of a Q&A and holds no value.
 VALUE_ROLES = frozenset({"states", "implies", "answers", "corrects", "confirms", "contradicts"})
-SHAPES_WITH_TRAP = frozenset({"correction", "cancellation", "contradiction", "document version"})
+# The ledger's shape names (memory_r3/world.py SHAPES): "version" is §4.3's "document version".
+SHAPES_WITH_TRAP = frozenset({"correction", "cancellation", "contradiction", "version"})
 
 
 def read_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -151,6 +152,26 @@ class Round:
         return out
 
     @cached_property
+    def owner(self) -> dict[str, Any]:
+        """world.json names the owner by person id ("owner"); an older shape inlines the person."""
+        owner = self.world.get("owner")
+        if isinstance(owner, dict):
+            return owner
+        return self.entities.get(str(owner or "owner"), {})
+
+    @cached_property
+    def two_meaning_arcs(self) -> dict[str, list[str]]:
+        """Each planted two-meaning word (§4.1) to the arcs of the projects it means something in."""
+        arcs_of: dict[str, list[str]] = defaultdict(list)
+        for arc in self.world.get("arcs") or []:
+            arcs_of[str(arc.get("matter"))].append(str(arc.get("id")))
+        out: dict[str, list[str]] = {}
+        for word in self.world.get("two_meaning_words") or []:
+            projects = [str((word.get(side) or {}).get("project")) for side in ("work", "private")]
+            out[str(word.get("word"))] = sorted({a for p in projects for a in arcs_of.get(p, [])})
+        return out
+
+    @cached_property
     def names(self) -> dict[str, list[str]]:
         out: dict[str, list[str]] = {}
         for key, item in self.entities.items():
@@ -161,10 +182,23 @@ class Round:
     def subject_names(self, subject: str) -> list[str]:
         return self.names.get(subject) or [subject.replace("_", " ")]
 
-    def lookalike(self, subject: str) -> str | None:
+    def lookalike(self, subject: str) -> list[str]:
+        """Subjects of the subject's look-alike (§4.1). Look-alikes are set on projects: a subject belongs to an arc,
+        the arc to a project (`matter`), and the look-alike project's arcs hold the look-alike subjects."""
         item = self.entities.get(subject) or {}
-        value = item.get("lookalike_of") or item.get("lookalike")
-        return str(value) if value else None
+        direct = item.get("lookalike_of") or item.get("lookalike")
+        if direct:
+            return [str(direct)]
+        arc = self.arcs.get(str(item.get("arc"))) or {}
+        project = self.entities.get(str(arc.get("matter"))) or {}
+        other = project.get("lookalike_of")
+        if not other:
+            return []
+        return [str(s) for a in self.arcs.values() if a.get("matter") == other for s in a.get("subjects") or []]
+
+    @cached_property
+    def arcs(self) -> dict[str, dict[str, Any]]:
+        return {str(a.get("id")): a for a in self.world.get("arcs") or []}
 
     @cached_property
     def person_names(self) -> set[str]:

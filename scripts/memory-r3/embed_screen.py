@@ -47,7 +47,9 @@ def main(model: Path, source: Path, target: Path) -> None:
     tokenizer.enable_padding()
     options = ort.SessionOptions()
     options.intra_op_num_threads = 2
-    session = ort.InferenceSession(str(model / "onnx" / "model_quantized.onnx"), options, providers=["CPUExecutionProvider"])
+    session = ort.InferenceSession(
+        str(model / "onnx" / "model_quantized.onnx"), options, providers=["CPUExecutionProvider"]
+    )
     qids, pids = list(request["queries"]), list(request["passages"])
     queries = embed(session, tokenizer, [f"query: {request['queries'][q]}" for q in qids])
     passages = embed(session, tokenizer, [f"passage: {request['passages'][p]}" for p in pids])
@@ -56,7 +58,9 @@ def main(model: Path, source: Path, target: Path) -> None:
         scores = queries @ passages.T
         for row, qid in enumerate(qids):
             order = np.argsort(-scores[row])[: request["top_k"]]
-            result[qid] = [[pids[i], round(float(scores[row, i]), 4)] for i in order if scores[row, i] >= request["threshold"]]
+            result[qid] = [
+                [pids[i], round(float(scores[row, i]), 4)] for i in order if scores[row, i] >= request["threshold"]
+            ]
     target.write_text(json.dumps(result))
 
 

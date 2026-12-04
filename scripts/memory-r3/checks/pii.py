@@ -46,9 +46,19 @@ def lists() -> dict[str, Any]:
 def _lists(folder: str, dictionary: str) -> dict[str, Any]:
     root = Path(folder)
     names = json.loads((root / "names.json").read_text()) if (root / "names.json").exists() else {}
-    famous = json.loads((root / "famous-people.json").read_text())["names"] if (root / "famous-people.json").exists() else []
-    brands = json.loads((root / "brands.json").read_text()) if (root / "brands.json").exists() else {"names": [], "common_word": []}
-    words = {w.strip().lower() for w in Path(dictionary).read_text(errors="ignore").splitlines()} if Path(dictionary).exists() else set()
+    famous = (
+        json.loads((root / "famous-people.json").read_text())["names"] if (root / "famous-people.json").exists() else []
+    )
+    brands = (
+        json.loads((root / "brands.json").read_text())
+        if (root / "brands.json").exists()
+        else {"names": [], "common_word": []}
+    )
+    words = (
+        {w.strip().lower() for w in Path(dictionary).read_text(errors="ignore").splitlines()}
+        if Path(dictionary).exists()
+        else set()
+    )
     first, last = set(names.get("first") or []), set(names.get("last") or [])
     common = set(brands.get("common_word") or [])
     # A one-word brand that is also a pool name ("Tate", "Lloyd") names a person far more often than the brand.
@@ -97,7 +107,14 @@ def find(text: str, index: dict[str, list[tuple[str, ...]]], common: set[str] | 
 
 def record_text(record: dict[str, Any]) -> str:
     meta = record.get("metadata") or {}
-    return "\n".join([str(record.get("text") or ""), str(record.get("author") or ""), str(record.get("source") or ""), json.dumps(meta, ensure_ascii=False)])
+    return "\n".join(
+        [
+            str(record.get("text") or ""),
+            str(record.get("author") or ""),
+            str(record.get("source") or ""),
+            json.dumps(meta, ensure_ascii=False),
+        ]
+    )
 
 
 def _texts(data: Round) -> list[tuple[str, str]]:
@@ -127,7 +144,18 @@ def pii1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
             problems.append(f"world person {person.get('id')}: name not from the pool")
     skipped = None if pool["first"] else "names.json missing: pool test not run"
     value = {"lists": pool["sizes"], "surnames_outside_pool": outside}
-    return write(data, result("PII-1", not problems, {"famous": 0, "outside_pool": 0}, value, len(data.corpus), problems, report_only=skipped))
+    return write(
+        data,
+        result(
+            "PII-1",
+            not problems,
+            {"famous": 0, "outside_pool": 0},
+            value,
+            len(data.corpus),
+            problems,
+            report_only=skipped,
+        ),
+    )
 
 
 def phone_allowed(digits: str) -> bool:
@@ -159,7 +187,9 @@ def scan_ids(text: str, ids: dict[str, list[str]], sort_ok: re.Pattern[str]) -> 
         if not phone_allowed(digits):
             hits.append("UK phone outside Ofcom's drama ranges")
     for match in US_PHONE.finditer(text):
-        if not any(s <= match.start() < e for s, e in phones) and not US_FICTIONAL.search(re.sub(r"[()]", "", match.group(0))):
+        if not any(s <= match.start() < e for s, e in phones) and not US_FICTIONAL.search(
+            re.sub(r"[()]", "", match.group(0))
+        ):
             hits.append("US phone outside 555-0100..0199")
     for match in DIGITS.finditer(text):
         digits = re.sub(r"\D", "", match.group(0))

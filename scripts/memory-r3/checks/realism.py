@@ -6,6 +6,7 @@ R8 payments, R9 call log and transcripts. A check with fewer than `min_n` record
 
 from __future__ import annotations
 
+import itertools
 import math
 import re
 import statistics
@@ -20,7 +21,9 @@ from .common import band, config, load, quantile, result, share, write
 
 MEDIA = re.compile(r"<media omitted>|<attached:|\[(photo|video|file|sticker|voice|image|gif|document)\b", re.I)
 QUOTED = re.compile(r"^\s*>|^on .{4,80} wrote:\s*$", re.I | re.M)
-SIGN_OFF = re.compile(r"^(best|thanks|thank you|cheers|kind regards|regards|many thanks|speak soon|ta)\b[^\n]{0,20}$", re.I | re.M)
+SIGN_OFF = re.compile(
+    r"^(best|thanks|thank you|cheers|kind regards|regards|many thanks|speak soon|ta)\b[^\n]{0,20}$", re.I | re.M
+)
 FILLERS = re.compile(r"\b(um+|uh+|erm+|er|hmm+|you know|i mean|sort of|kind of|like)\b", re.I)
 
 
@@ -28,7 +31,9 @@ def _rules() -> dict[str, Any]:
     return dict(config()["R"])
 
 
-def _finish(data: Round, check: str, ok_items: list[tuple[str, bool, Any, Any]], n: int, extra: dict[str, Any]) -> dict[str, Any]:
+def _finish(
+    data: Round, check: str, ok_items: list[tuple[str, bool, Any, Any]], n: int, extra: dict[str, Any]
+) -> dict[str, Any]:
     """`ok_items`: (name, inside the band, value, band). Fewer than min_n records → report-only."""
     rules = _rules()
     problems = [f"{name}: {value} outside {limit}" for name, ok, value, limit in ok_items if not ok]
@@ -72,7 +77,12 @@ def r1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
     burst = round(sum(n >= 2 for n in runs) / len(runs), 3) if runs else None
     items = [
         ("length_p50", band(quantile(lengths, 0.5), rules["length_p50"]), quantile(lengths, 0.5), rules["length_p50"]),
-        ("length_p75", band(quantile(lengths, 0.75), rules["length_p75"]), quantile(lengths, 0.75), rules["length_p75"]),
+        (
+            "length_p75",
+            band(quantile(lengths, 0.75), rules["length_p75"]),
+            quantile(lengths, 0.75),
+            rules["length_p75"],
+        ),
         ("length_p90", band(quantile(lengths, 0.9), rules["length_p90"]), quantile(lengths, 0.9), rules["length_p90"]),
     ]
     short = share(texts, lambda t: len(t.strip()) < rules["short_chars"])
@@ -136,7 +146,10 @@ def r3(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
         ("weekend_share_work", band(weekend, rules["weekend_share_work"]), weekend, rules["weekend_share_work"]),
         ("night_share", band(night, rules["night_share"]), night, rules["night_share"]),
     ]
-    extra = {"human_by_hour": dict(sorted(hours.items())), "weekday_counts": dict(Counter(t.strftime("%a") for t in human))}
+    extra = {
+        "human_by_hour": dict(sorted(hours.items())),
+        "weekday_counts": dict(Counter(t.strftime("%a") for t in human)),
+    }
     return _finish(data, "R3", items, len(human), extra)
 
 
@@ -169,7 +182,7 @@ def r4(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
     for texts in by_sender.values():
         if len(texts) < 2:
             continue
-        pairs = list(zip(texts, texts[1:], strict=False))[:10]
+        pairs = list(itertools.pairwise(texts))[:10]
         values = []
         for a, b in pairs:
             sa, sb = _shingles(a), _shingles(b)
@@ -182,7 +195,12 @@ def r4(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
         ("senders", len(by_sender) >= rules["min_senders"], len(by_sender), f">= {rules['min_senders']}"),
         ("one_off_senders", one_off >= rules["min_one_off"], one_off, f">= {rules['min_one_off']}"),
         ("zipf_s", band(s, rules["zipf_s"]), s, rules["zipf_s"]),
-        ("median_within_sender_jaccard", jaccard is not None and jaccard >= rules["median_jaccard"], jaccard, f">= {rules['median_jaccard']}"),
+        (
+            "median_within_sender_jaccard",
+            jaccard is not None and jaccard >= rules["median_jaccard"],
+            jaccard,
+            f">= {rules['median_jaccard']}",
+        ),
     ]
     return _finish(data, "R4", items, len(rows), {})
 
@@ -204,10 +222,25 @@ def r5(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
     median = quantile(sizes, 0.5)
     items = [
         ("thread_median", band(median, rules["thread_median"]), median, rules["thread_median"]),
-        ("thread_max", (max(sizes) if sizes else 0) <= rules["thread_max"], max(sizes) if sizes else None, f"<= {rules['thread_max']}"),
+        (
+            "thread_max",
+            (max(sizes) if sizes else 0) <= rules["thread_max"],
+            max(sizes) if sizes else None,
+            f"<= {rules['thread_max']}",
+        ),
         ("cc_share", band(cc, rules["cc_share"]), cc, rules["cc_share"]),
-        ("quoted_share_of_replies", band(quoted, rules["quoted_share_of_replies"]), quoted, rules["quoted_share_of_replies"]),
-        ("forward_attach_share", band(forwards, rules["forward_attach_share"]), forwards, rules["forward_attach_share"]),
+        (
+            "quoted_share_of_replies",
+            band(quoted, rules["quoted_share_of_replies"]),
+            quoted,
+            rules["quoted_share_of_replies"],
+        ),
+        (
+            "forward_attach_share",
+            band(forwards, rules["forward_attach_share"]),
+            forwards,
+            rules["forward_attach_share"],
+        ),
         ("signature_share", band(signature, rules["signature_share"]), signature, rules["signature_share"]),
     ]
     return _finish(data, "R5", items, len(rows), {"threads": len(threads), "replies": len(replies)})
@@ -252,7 +285,11 @@ def r6(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
     quarter = share(timed, lambda r: when(r).minute in (0, 15, 30, 45))
     weights = {r["id"]: instances(r) for r in rows if _meta(r).get("status", "").lower() != "cancelled"}
     total = sum(weights.values())
-    recurring = round(sum(w for rid, w in weights.items() if _meta(data.records[rid]).get("rrule")) / total, 3) if total else None
+    recurring = (
+        round(sum(w for rid, w in weights.items() if _meta(data.records[rid]).get("rrule")) / total, 3)
+        if total
+        else None
+    )
     meetings = [r for r in timed if _meta(r).get("attendees")]
     one_to_one_weight = sum(weights.get(r["id"], 0) for r in meetings if len(_meta(r).get("attendees") or []) == 2)
     meeting_weight = sum(weights.get(r["id"], 0) for r in meetings)
@@ -264,7 +301,12 @@ def r6(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
         "exdate": any(_meta(r).get("exdate") for r in rows),
     }
     items = [
-        ("quarter_hour_share", quarter is not None and quarter >= rules["quarter_hour_share"], quarter, f">= {rules['quarter_hour_share']}"),
+        (
+            "quarter_hour_share",
+            quarter is not None and quarter >= rules["quarter_hour_share"],
+            quarter,
+            f">= {rules['quarter_hour_share']}",
+        ),
         ("recurring_share", band(recurring, rules["recurring_share"]), recurring, rules["recurring_share"]),
         ("one_to_one_share", band(one_to_one, rules["one_to_one_share"]), one_to_one, rules["one_to_one_share"]),
     ] + [(f"has_{name}", present[name], present[name], True) for name in rules["need"]]
@@ -289,7 +331,9 @@ def r7(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
         items.append((f"format.{fmt}", band(value, limit), value, limit))
     chains = Counter(str(_meta(r).get("version_chain")) for r in rows if _meta(r).get("version_chain"))
     good = sum(rules["chain_len"][0] <= n <= rules["chain_len"][1] for n in chains.values())
-    items.append(("version_chains", good >= rules["chains"], good, f">= {rules['chains']} chains of {rules['chain_len']}"))
+    items.append(
+        ("version_chains", good >= rules["chains"], good, f">= {rules['chains']} chains of {rules['chain_len']}")
+    )
     copies = sum(bool(_meta(r).get("copy_of")) for r in rows)
     items.append(("near_duplicate_copies", copies >= rules["copies"], copies, f">= {rules['copies']}"))
     return _finish(data, "R7", items, len(rows), {"formats": dict(formats)})
@@ -299,14 +343,21 @@ def r8(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
     data = load(size_dir, sealed_dir)
     rules = _rules()["R8_payments"]
     rows = [r for r in data.corpus if r["kind"] == "payment"]
-    card = share(rows, lambda r: "card" in str(r.get("sub") or r.get("account") or "") or _meta(r).get("payment_type") == "card")
+    card = share(
+        rows, lambda r: "card" in str(r.get("sub") or r.get("account") or "") or _meta(r).get("payment_type") == "card"
+    )
     spending = [r for r in rows if _meta(r).get("direction", "out") == "out"]
     merchants = Counter(str(_meta(r).get("counterparty") or "") for r in spending)
     top = round(merchants.most_common(1)[0][1] / len(spending), 3) if spending else None
     types = {str(_meta(r).get("payment_type") or "") for r in rows}
     items = [
         ("card_share", band(card, rules["card_share"]), card, rules["card_share"]),
-        ("top_merchant_share", top is not None and top <= rules["top_merchant_max"], top, f"<= {rules['top_merchant_max']}"),
+        (
+            "top_merchant_share",
+            top is not None and top <= rules["top_merchant_max"],
+            top,
+            f"<= {rules['top_merchant_max']}",
+        ),
         ("merchants", len(merchants) >= rules["min_merchants"], len(merchants), f">= {rules['min_merchants']}"),
     ] + [(f"has_{t}", t in types, t in types, True) for t in rules["need"]]
     return _finish(data, "R8", items, len(rows), {"payment_types": sorted(types)})
@@ -329,10 +380,24 @@ def r9(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
         ("missed_share", band(missed, rules["missed_share"]), missed, rules["missed_share"]),
     ]
     for sub, rate in rates.items():
-        items.append((f"fillers_per_100.{sub}", rate is not None and rate >= rules["fillers_per_100_words"], rate, f">= {rules['fillers_per_100_words']}"))
+        items.append(
+            (
+                f"fillers_per_100.{sub}",
+                rate is not None and rate >= rules["fillers_per_100_words"],
+                rate,
+                f">= {rules['fillers_per_100_words']}",
+            )
+        )
     if all(rates.values()):
         ratio = round(float(rates["zoom"] or 0) / float(rates["phone-recorder"] or 1), 2)
-        items.append(("filler_ratio_zoom_to_phone", band(ratio, rules["filler_ratio_between_subs"]), ratio, rules["filler_ratio_between_subs"]))
+        items.append(
+            (
+                "filler_ratio_zoom_to_phone",
+                band(ratio, rules["filler_ratio_between_subs"]),
+                ratio,
+                rules["filler_ratio_between_subs"],
+            )
+        )
     transcripts = sum(r["kind"] == "transcript" for r in data.corpus)
     return _finish(data, "R9", items, len(calls) + transcripts, {"calls": len(calls), "transcripts": transcripts})
 

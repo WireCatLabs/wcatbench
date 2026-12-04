@@ -32,8 +32,10 @@ def v1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
         for record in small.corpus:
             big = data.records.get(record["id"])
             native = (record.get("metadata") or {}).get("native")
-            if big is None or any(big.get(k) != record.get(k) for k in SAME) or (
-                (big.get("metadata") or {}).get("native") != native
+            if (
+                big is None
+                or any(big.get(k) != record.get(k) for k in SAME)
+                or ((big.get("metadata") or {}).get("native") != native)
             ):
                 diff += 1
                 if diff <= 20:
@@ -69,4 +71,6 @@ def v2(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
     ok = total >= need
     report = "pilot: 5 % of 1x, the size floor is for the full set" if data.pilot else None
     problems = [] if ok else [f"{total:,} tokens, need {need:,}"]
-    return write(data, result("V2", ok, need, {"tokens": total, "by_kind": dict(by_kind)}, len(data.corpus), problems, report))
+    return write(
+        data, result("V2", ok, need, {"tokens": total, "by_kind": dict(by_kind)}, len(data.corpus), problems, report)
+    )

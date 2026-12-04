@@ -61,7 +61,11 @@ def snippets(data: Round, bm25: text.Bm25, key: dict[str, Any]) -> tuple[list[di
     query = text.stems(str(key.get("text") or ""))
     ranked = [rid for rid, _ in bm25.ranked(query, TOP)]
     subject = str(key.get("subject") or "")
-    same = [rid for rid, tags in data.tags_by_record.items() if rid in data.records and any(data.facts.get(f, {}).get("subject") == subject for f, _ in tags)]
+    same = [
+        rid
+        for rid, tags in data.tags_by_record.items()
+        if rid in data.records and any(data.facts.get(f, {}).get("subject") == subject for f, _ in tags)
+    ]
     order = list(dict.fromkeys([*ranked, *same]))
     terms = [*text.words(str(key.get("text") or "")), *key.get("value_forms", []), *key.get("absent_forms", [])]
     terms = [t for t in terms if len(t) >= 3 and t not in text.STOP]
@@ -69,7 +73,14 @@ def snippets(data: Round, bm25: text.Bm25, key: dict[str, Any]) -> tuple[list[di
     out, used = [], 0
     for rid in order:
         record = data.records[rid]
-        piece = {"record": rid, "kind": record["kind"], "time": record["timestamp"], "from": record.get("author"), "where": record.get("source"), "text": snippet(record, terms)}
+        piece = {
+            "record": rid,
+            "kind": record["kind"],
+            "time": record["timestamp"],
+            "from": record.get("author"),
+            "where": record.get("source"),
+            "text": snippet(record, terms),
+        }
         cost = len(encoding.encode(json.dumps(piece, ensure_ascii=False), disallowed_special=()))
         if used + cost > CAP_TOKENS:
             continue

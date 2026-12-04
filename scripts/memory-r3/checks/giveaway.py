@@ -44,7 +44,11 @@ def _numeric(data: Round, records: list[dict[str, Any]]) -> dict[str, np.ndarray
         "date_recency": np.array([[(AS_OF - t).days / 730, float((AS_OF - t).days <= 30)] for t in times]),
         "thread": np.array(
             [
-                [math.log1p(threads[str(r.get("thread"))]), float(bool(r.get("reply_to"))), math.log1p(position[r["id"]])]
+                [
+                    math.log1p(threads[str(r.get("thread"))]),
+                    float(bool(r.get("reply_to"))),
+                    math.log1p(position[r["id"]]),
+                ]
                 for r in records
             ]
         ),
@@ -76,7 +80,9 @@ def _matrix(data: Round, records: list[dict[str, Any]], families: list[str]) -> 
             parts.append(sparse.csr_matrix(OneHotEncoder().fit_transform([[group_of(r)] for r in records])))
         elif family == "style":
             texts = [str(r.get("text") or "") for r in records]
-            vectorizer = TfidfVectorizer(analyzer="char_wb", ngram_range=(2, 4), min_df=2, sublinear_tf=True, max_features=50000)
+            vectorizer = TfidfVectorizer(
+                analyzer="char_wb", ngram_range=(2, 4), min_df=2, sublinear_tf=True, max_features=50000
+            )
             parts.append(vectorizer.fit_transform(texts))
         else:
             parts.append(sparse.csr_matrix(numeric[family]))
@@ -106,11 +112,26 @@ def gv1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
         )
     value["by_kind"] = by_kind
     gated = {"all": value["all"]} | {f"kind {k}": v for k, v in by_kind.items()}
-    problems = [f"{name}: AUC {auc} above {rules['max_auc']}" for name, auc in gated.items() if isinstance(auc, float) and auc > rules["max_auc"]]
+    problems = [
+        f"{name}: AUC {auc} above {rules['max_auc']}"
+        for name, auc in gated.items()
+        if isinstance(auc, float) and auc > rules["max_auc"]
+    ]
     untested = [name for name, auc in gated.items() if isinstance(auc, str)]
     value["not tested (too few)"] = untested
     report = "no group had enough records to test" if all(isinstance(a, str) for a in gated.values()) else None
-    return write(data, result("GV-1", not problems, {"max_auc": rules["max_auc"], "folds": "StratifiedGroupKFold by unit"}, value, int(y.sum()), problems, report))
+    return write(
+        data,
+        result(
+            "GV-1",
+            not problems,
+            {"max_auc": rules["max_auc"], "folds": "StratifiedGroupKFold by unit"},
+            value,
+            int(y.sum()),
+            problems,
+            report,
+        ),
+    )
 
 
 def critical_d(n: int, m: int, alpha: float) -> float:

@@ -24,7 +24,9 @@ DATA = Path("/home/leemour/.cache/wcat-bench2/data/v3")
 def load_checks() -> ModuleType:
     """This folder's `checks` package under the name `r3checks`: v2's own package is `checks`, and v2 modules
     import it by that name."""
-    spec = importlib.util.spec_from_file_location("r3checks", HERE / "checks" / "__init__.py", submodule_search_locations=[str(HERE / "checks")])
+    spec = importlib.util.spec_from_file_location(
+        "r3checks", HERE / "checks" / "__init__.py", submodule_search_locations=[str(HERE / "checks")]
+    )
     if spec is None or spec.loader is None:
         raise ImportError("r3checks")
     module = importlib.util.module_from_spec(spec)
@@ -36,7 +38,10 @@ def load_checks() -> ModuleType:
 
 def registry(embed: bool) -> dict[str, object]:
     load_checks()
-    m = {name: importlib.import_module(f"r3checks.{name}") for name in ("volume", "realism", "giveaway", "answers", "nesting", "gates", "pii", "unique")}
+    m = {
+        name: importlib.import_module(f"r3checks.{name}")
+        for name in ("volume", "realism", "giveaway", "answers", "nesting", "gates", "pii", "unique")
+    }
     checks: dict[str, object] = {
         "V1": m["volume"].v1,
         "V2": m["volume"].v2,
@@ -83,10 +88,20 @@ def main() -> int:
             out = checks[name](size_dir, sealed)  # type: ignore[operator]
         except Exception as error:  # noqa: BLE001  # one broken check must not hide the others
             out = {"id": name, "pass": False, "problems": [f"crashed: {type(error).__name__}: {error}"], "n": 0}
-        state = "SKIP" if out.get("skipped") else "INFO" if out.get("report_only") else "PASS" if out["pass"] else "FAIL"
+        state = (
+            "SKIP" if out.get("skipped") else "INFO" if out.get("report_only") else "PASS" if out["pass"] else "FAIL"
+        )
         count = out.get("problem_count", len(out.get("problems") or []))
         print(f"{state:4}  {name:6} n={out.get('n')} problems={count} ({time.monotonic() - started:.1f} s)", flush=True)
-        rows.append({"id": name, "state": state, "n": out.get("n"), "problems": count, "note": out.get("skipped") or out.get("report_only")})
+        rows.append(
+            {
+                "id": name,
+                "state": state,
+                "n": out.get("n"),
+                "problems": count,
+                "note": out.get("skipped") or out.get("report_only"),
+            }
+        )
     folder = root / "checks" / args.size
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "summary.json").write_text(json.dumps(rows, indent=1) + "\n")

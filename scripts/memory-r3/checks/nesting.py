@@ -30,7 +30,9 @@ CHANGE_WORDS = re.compile(
 
 def added(data: Round) -> list[dict[str, Any]]:
     small = data.root / "corpus" / "1x" / "corpus.jsonl"
-    old = {json.loads(line)["id"] for line in small.read_text().splitlines() if line.strip()} if small.exists() else set()
+    old = (
+        {json.loads(line)["id"] for line in small.read_text().splitlines() if line.strip()} if small.exists() else set()
+    )
     return [r for r in data.corpus if r["id"] not in old]
 
 
@@ -40,16 +42,29 @@ def _need_10x(data: Round, check: str) -> dict[str, Any] | None:
     return None
 
 
-def embedding_screen(queries: dict[str, str], passages: dict[str, str], rules: dict[str, Any]) -> dict[str, list[list[Any]]]:
+def embedding_screen(
+    queries: dict[str, str], passages: dict[str, str], rules: dict[str, Any]
+) -> dict[str, list[list[Any]]]:
     """Runs embed_screen.py inside bubblewrap with no network namespace route, so the model cannot send anything."""
     bwrap = shutil.which("bwrap")
     if not bwrap:
         raise RuntimeError("bwrap is not installed: the embedding screen runs only with the network cut off")
     with tempfile.TemporaryDirectory(prefix="r3-embed-") as tmp:
         folder = Path(tmp)
-        (folder / "in.json").write_text(json.dumps({"queries": queries, "passages": passages, "threshold": rules["embedding_threshold"], "top_k": rules["embedding_top_k"]}))
+        (folder / "in.json").write_text(
+            json.dumps(
+                {
+                    "queries": queries,
+                    "passages": passages,
+                    "threshold": rules["embedding_threshold"],
+                    "top_k": rules["embedding_top_k"],
+                }
+            )
+        )
+        # A fresh tmpfs over the sandbox's /tmp, not a path this process writes to.
         argv = [
-            bwrap, "--unshare-net", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
+            bwrap, "--unshare-net", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
+            "--tmpfs", "/tmp",  # noqa: S108
             "--bind", str(folder), str(folder),
             sys.executable, "-I", str(REPO / "scripts" / "memory-r3" / "embed_screen.py"),
             rules["model"], str(folder / "in.json"), str(folder / "out.json"),
@@ -85,14 +100,22 @@ def n1(size_dir: Path, sealed_dir: Path, embed: bool = True) -> dict[str, Any]:
                 strong = [f for f in forms if not text.weak(f)]
                 for rid in near - allowed:
                     if strong and index.holds(rid, strong):
-                        problems.append(f"{rid}: added record holds {forms[0]!r} with subject {subject} ({fact['fact']})")
+                        problems.append(
+                            f"{rid}: added record holds {forms[0]!r} with subject {subject} ({fact['fact']})"
+                        )
         for rid in near - allowed:
             if attribute and attribute <= data.stems_of(data.records[rid]):
                 candidates.append({"fact": fact["fact"], "record": rid, "screen": "alias+attribute"})
     embedded = "off"
     if embed and keys and new:
         queries = {
-            f["fact"]: " ".join([data.subject_names(str(f.get("subject")))[0], str(f.get("attribute") or "").replace("_", " "), " / ".join(x[0] for x in data.value_forms(f))])
+            f["fact"]: " ".join(
+                [
+                    data.subject_names(str(f.get("subject")))[0],
+                    str(f.get("attribute") or "").replace("_", " "),
+                    " / ".join(x[0] for x in data.value_forms(f)),
+                ]
+            )
             for f in keys
         }
         passages = {r["id"]: visible_text(r)[:2000] for r in new}
@@ -109,8 +132,23 @@ def n1(size_dir: Path, sealed_dir: Path, embed: bool = True) -> dict[str, Any]:
             problems.append(f"{row['record']}: the auditor found it states {row['fact']}")
     data.checks_dir.mkdir(parents=True, exist_ok=True)
     (data.checks_dir / "N1-candidates.json").write_text(json.dumps(candidates, indent=1))
-    value = {"added_records": len(new), "candidates_for_audit": len(candidates), "audited": sum(1 for c in candidates if c["audit"]), "embedding": embedded}
-    return write(data, result("N1", not problems, {"tags": 0, "alias+value": 0, "audited yes": 0, "embedding": rules}, value, len(new), problems))
+    value = {
+        "added_records": len(new),
+        "candidates_for_audit": len(candidates),
+        "audited": sum(1 for c in candidates if c["audit"]),
+        "embedding": embedded,
+    }
+    return write(
+        data,
+        result(
+            "N1",
+            not problems,
+            {"tags": 0, "alias+value": 0, "audited yes": 0, "embedding": rules},
+            value,
+            len(new),
+            problems,
+        ),
+    )
 
 
 def n2(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
@@ -128,11 +166,15 @@ def n2(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
         links = links if isinstance(links, list) else [links] if links else []
         statements = [s for s in fact.get("statements") or [] if s.get("unit") in data.units]
         only_new = statements and all("1x" not in (data.units[s["unit"]].get("sizes") or []) for s in statements)
-        if only_new and (set(links) & key_ids or fact.get("status") in ("cancelled", "disputed") and fact["fact"] in key_ids):
+        if only_new and (
+            set(links) & key_ids or (fact.get("status") in ("cancelled", "disputed") and fact["fact"] in key_ids)
+        ):
             problems.append(f"{fact['fact']}: a correction or cancellation stated only in added units")
     for rid in new_ids:
         for fid, role in data.tags_by_record.get(rid, []):
-            if role in ("corrects", "contradicts") and (fid in key_ids or set(data.related_facts(data.facts.get(fid, {"fact": fid}))) & key_ids):
+            if role in ("corrects", "contradicts") and (
+                fid in key_ids or set(data.related_facts(data.facts.get(fid, {"fact": fid}))) & key_ids
+            ):
                 problems.append(f"{rid}: added record {role} {fid}")
     for fact in keys:
         for rid in index.mentioning(str(fact.get("subject"))) & new_ids:
@@ -149,7 +191,9 @@ def n3(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
         for slot in unit.get("slots") or []:
             if slot.get("time") and datetime.fromisoformat(slot["time"]) > AS_OF:
                 problems.append(f"{unit['unit']}/{slot.get('slot')}: planned after the as-of date")
-    return write(data, result("N3", not problems, AS_OF.isoformat(), {"records": len(data.corpus)}, len(data.corpus), problems))
+    return write(
+        data, result("N3", not problems, AS_OF.isoformat(), {"records": len(data.corpus)}, len(data.corpus), problems)
+    )
 
 
 def n4(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:

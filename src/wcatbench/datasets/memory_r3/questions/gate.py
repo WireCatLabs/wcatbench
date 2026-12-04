@@ -61,7 +61,9 @@ def verdict(rows: dict[str, dict[str, Any]], rules: dict[str, Any]) -> dict[str,
     if post["top5"] > rules["max_top5"]:
         problems.append(f"top 5 for {post['top5']:.0%}, above {rules['max_top5']:.0%}")
     if pre["top5"] > rules["max_top5"]:
-        problems.append(f"before the error pass, top 5 for {pre['top5']:.0%}: the error pass alone cannot pass the gate")
+        problems.append(
+            f"before the error pass, top 5 for {pre['top5']:.0%}: the error pass alone cannot pass the gate"
+        )
     if post["rare_overlap"] > rules["max_rare_overlap"]:
         problems.append(f"rare-stem overlap in {post['rare_overlap']:.0%}, above {rules['max_rare_overlap']:.0%}")
     out["problems"] = problems
