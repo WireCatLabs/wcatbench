@@ -95,6 +95,11 @@ def search_command(kind: str, probe: Known) -> list[str]:
             f"zepctl graph search {query} --user {{user}} --scope episodes --limit 10 -o json",
             f"zepctl graph search {marker} --user {{user}} --scope episodes -o json",
         ],
+        "zep-context": [
+            f"zep search_graph {query} --scope edges --limit 10",
+            "zep list_episodes --limit 1",
+            f"zep search_graph {marker} --scope episodes",
+        ],
         "graphiti": [
             f"graphiti facts {query} --limit 10",
             f"graphiti nodes {query} --limit 3",
@@ -354,7 +359,7 @@ def row_checks(round_: R2Round, name: str, into: Path, probe: Known) -> dict[str
         checks = text_store_checks(outputs, probe, graphiti_.root_for(round_.size), time.monotonic() - started)
     elif row.kind == "supermemory":
         checks = text_store_checks(outputs, probe, sm_.root_for(round_.size), time.monotonic() - started)
-    elif row.kind == "zep":
+    elif row.kind in ("zep", "zep-context"):
         checks = text_store_checks(outputs, probe, zep_.root_for(round_.size), time.monotonic() - started)
     elif row.kind == "memory-bank":
         checks = bank_checks(outputs, round_.stores / "memory-bank")

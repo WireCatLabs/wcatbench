@@ -85,6 +85,7 @@ RIVAL_SKILLS = {
     "hindsight": RIVALS / "skills" / "hindsight-self-hosted",
     "mempalace": RIVALS / "skills" / "mempalace",
     "basic-memory": RIVALS / "skills" / "memory-continue",
+    "zep-context": RIVALS / "skills" / "zep-context",
 }
 # Memory Bank's curated bank (memory_r2_memory_bank): mounted read-only at /work/memory-bank, AGENTS.md copied in.
 BANK_INSIDE = "/work/memory-bank"
@@ -125,6 +126,13 @@ TOOL_SENTENCE = {
     # zepctl reads a user graph by the uuid Zep assigned at build time; the hash covers the template with `{user}`.
     "supermemory": f"Мои {KINDS_LIST} — в Supermemory (команда `supermemory`).",
     "zep": f"Мои {KINDS_LIST} — в памяти Zep (команда `zepctl`, мой пользователь `{{user}}`).",
+    # Zep's skill names its Context MCP tools, which its read CLI runs as `zep search_graph`; the sentence lists the
+    # five an MCP client would show for a read-only connection with no shared graphs (AM-23).
+    "zep-context": (
+        f"Мои {KINDS_LIST} — в памяти Zep (команда `zep`). Инструменты Zep Context вызываются как `zep <инструмент>`, "
+        "доступны только эти: `search_graph`, `get_user_summary`, `get_node_neighbors`, `get_subgraph`, "
+        "`list_episodes`."
+    ),
     "memory-bank": (
         f"Мои {KINDS_LIST} — в Memory Bank: папка `memory-bank/`, как с ней работать, сказано в `AGENTS.md`."
     ),
@@ -157,6 +165,8 @@ ROWS = {
     "graphiti-a": Row("graphiti-a", "graphiti", ranked=False),
     # zepctl is Zep's own CLI; Zep ships no skill for it (AM-16).
     "zep-a": Row("zep-a", "zep", ranked=False),
+    # Zep's agent path is its Context MCP Server with the zep-context skill; the CLI mirrors its read tools (AM-23).
+    "zep-b": Row("zep-b", "zep-context", skill=True, ranked=False),
     # The CLI is Supermemory's own; its skills are for its MCP and plugins (AM-15).
     "supermemory-a": Row("supermemory-a", "supermemory", ranked=False),
     # The bank's own instructions are AGENTS.md in the work folder, which Hermes loads as project context.
@@ -170,6 +180,7 @@ RELAYED = {
     "basic-memory": "bm",
     "graphiti": "graphiti",
     "zep": "zepctl",
+    "zep-context": "zep",
     "supermemory": "supermemory",
 }
 # wcat's store is also read by its own code: a direct `node /opt/wcat/...` run is a memory read like `wcat`.
@@ -186,6 +197,7 @@ VIEWS = {
     "basic-memory": MemoryView(roots=(RELAY_INSIDE, *SPILL, *SCRATCH)),
     "graphiti": MemoryView(roots=(RELAY_INSIDE, *SPILL, *SCRATCH)),
     "zep": MemoryView(roots=(RELAY_INSIDE, *SPILL, *SCRATCH)),
+    "zep-context": MemoryView(roots=(RELAY_INSIDE, *SPILL, *SCRATCH)),
     "supermemory": MemoryView(roots=(RELAY_INSIDE, *SPILL, *SCRATCH)),
     "memory-bank": MemoryView(
         roots=(BANK_INSIDE, "/work/AGENTS.md", *SPILL, *SCRATCH),
@@ -268,6 +280,7 @@ def install_tools() -> list[str]:
             "bm": f"{RELAY_INSIDE}/bm",
             "graphiti": f"{RELAY_INSIDE}/graphiti",
             "zepctl": f"{RELAY_INSIDE}/zepctl",
+            "zep": f"{RELAY_INSIDE}/zep",
             "supermemory": f"{RELAY_INSIDE}/supermemory",
         },
     )

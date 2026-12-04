@@ -4,6 +4,12 @@
 
 ### Added
 
+- **Zep reads memory the way Zep tells agents to.** The zep-b row gives the agent `zep`, a small read-only CLI with
+  the read tools of Zep's Context MCP Server (`search_graph`, `get_user_summary`, `get_node_neighbors`,
+  `get_subgraph`, `list_episodes`) and Zep's own zep-context skill. The server itself needs a sign-in through an
+  identity provider, so the CLI calls the same API with the zep-cloud SDK. zep-a gave the agent zepctl, Zep's admin
+  CLI, and measured how fast it learned that CLI instead of Zep's memory.
+
 - **Setup gates: a contestant whose setup is broken is never scored.** Before any session, each row's store is read
   as it is stored (not what the build sent) and must hold at least 90% of the answerable keys' values and a sane
   amount of text against the corpus. A full stage also needs a pilot whose automatic checks passed (not every answer

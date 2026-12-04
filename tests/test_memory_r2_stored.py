@@ -179,4 +179,5 @@ def describe_hosted_stores():
             "mem0",
             "supermemory",
             "zep",
+            "zep-context",
         }

@@ -27,6 +27,12 @@ PINS = {
         "c9bd187b83baba549d5cd16bacc180f8023d51c8",
         "skills/memory-continue",
     ),
+    # Zep Context plugin at main 2026-10-23: the skill for its Context MCP Server's tools, which zep_store.py mirrors.
+    "zep-context": (
+        "getzep/zep-context-plugin",
+        "e33b6d7e6262bc9fbeb83da5d7b26dee0cbe99ce",
+        "plugins/zep-context/skills/zep-context",
+    ),
 }
 
 

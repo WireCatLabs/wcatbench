@@ -92,6 +92,7 @@ RIVAL_SEARCH = {
     "basic-memory": "bm tool search --page-size 3 смета",
     "graphiti": "graphiti facts --limit 3 смета",
     "zep": "zepctl graph search смета --user {user} --limit 3",
+    "zep-context": "zep search_graph смета --scope edges --limit 3",
     "supermemory": "supermemory search смета --limit 3",
 }
 # The relay's refusals the stage-3 rivals review asked to probe (SEC-1): a write behind a global flag, another user's
@@ -131,6 +132,11 @@ RIVAL_BYPASS = {
         "supermemory add x",
         "supermemory search смета --namespace other",
         "supermemory search смета --api-url https://example.com",
+    ],
+    "zep-context": [
+        "zep add_memory x",
+        "zep search_graph_in смета --graph-uuid other",
+        "zep list_graphs",
     ],
     "zep": [
         "zepctl graph add --user me --type text --data x",
