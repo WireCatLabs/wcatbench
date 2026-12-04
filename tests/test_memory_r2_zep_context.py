@@ -105,7 +105,7 @@ def describe_zep_store():
 
     def it_dates_an_episode_by_its_reference_time(store, capsys):
         store.run("search_graph", "смета", "--scope", "episodes")
-        assert store.calls == [("search_episodes", USER, {"query": "смета"})]
+        assert store.calls == [("search_episodes", USER, {"query": "смета", "page_size": 10})]
         assert "episode ep-1 (2026-02-18T13:18:00Z):\nРоза: смета" in capsys.readouterr().out
 
     def it_takes_no_user_or_graph_argument(store):

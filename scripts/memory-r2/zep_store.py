@@ -122,7 +122,9 @@ def parser() -> argparse.ArgumentParser:
     s = sub.add_parser("search_graph", help="search the user's memory")
     s.add_argument("query")
     s.add_argument("--scope", choices=SCOPES, default="auto")
-    s.add_argument("--limit", type=int, help="results per scope other than auto (Zep's default when left out)")
+    # 10 is the default of Zep's own agent search tools (getzep/zep integrations adk, ag2, autogen); the API's own page
+    # size for episodes returned 384,000 characters for two searches in the first pilot.
+    s.add_argument("--limit", type=int, default=10, help="results for a scope other than auto")
     sub.add_parser("get_user_summary", help="the user's narrative summary")
     n = sub.add_parser("get_node_neighbors", help="entities connected to one entity, with the connecting facts")
     n.add_argument("node_uuid")
