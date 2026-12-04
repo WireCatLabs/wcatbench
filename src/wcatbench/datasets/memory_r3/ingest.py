@@ -10,6 +10,7 @@ EXPECTED and reported apart: they are not failures of the export, and never work
 from __future__ import annotations
 
 import json
+import mailbox
 import os
 import re
 import shutil
@@ -18,6 +19,7 @@ import zipfile
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from email.utils import parseaddr
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -30,7 +32,7 @@ from wcatbench.datasets.memory_r3.export.whatsapp import is_iphone
 from wcatbench.datasets.memory_r3.runner import Profile
 
 # Reader engines (unpdf) installed once online; any pin can use them, so a new pin needs no folder of its own.
-ENGINES = Path(os.environ.get("WCATBENCH_R3_ENGINES", "/home/leemour/.cache/wcat-bench2/tools/wcat-3.10.21-engines"))
+ENGINES = Path(os.environ.get("WCATBENCH_R3_ENGINES", "/home/leemour/.cache/wcat-bench2/tools/wcat-3.10.24-engines"))
 TEXT_FLOOR = 0.98
 # Pre-registered differences (WireCat as it ships, tracked apart): checked, counted and reported, never a failure.
 EXPECTED = {
@@ -41,7 +43,10 @@ EXPECTED = {
     "search-skips-cancelled": "known limit: wcat word search skips cancelled events (found here by store row)",
     "zoom-minute": "DEV-Z: a .vtt name holds HH:MM, so the store's start is the spec start floored to the minute",
     "whatsapp-minute": "Android export lines hold HH:MM only: the store's time is the spec time floored to the minute",
-    "payment-search-time": "wcat search shows a transaction's import time, not its statement date (WireCat finding)",
+    "payment-search-time": "pins 3.10.21/3.10.23 only: search shows a transaction's import time; "
+    "since cli-core 3.12.10 it shows the statement date at 12:00 UTC",
+    "slack-search-all": "DEV-S2, pins 3.10.21/3.10.23 only: `wcat search all` leaves Slack out; "
+    "in since cli-core 3.12.10",
     "call-no-text": "DEV-C: a call has no text; I1 counts it, the text check skips it",
     "calendar-all-day": "an all-day event (DATE, no zone) is stored at midnight in the machine's zone, not London's",
 }
@@ -231,6 +236,9 @@ def reported_count(item: dict[str, Any]) -> Any:
     return messages.get("new", messages.get("messages")) if isinstance(messages, dict) else None
 
 
+MEDIA_ROW = re.compile(r"\s*‎?(?:<Media omitted>|<attached: )")
+
+
 def match(inputs: Inputs, stored: dict[tuple[str, ...], Row]) -> list[dict[str, Any]]:
     """One line per corpus record: its stored row (or none), the time and text comparison, and any expected
     difference that explains a miss."""
@@ -260,6 +268,16 @@ def match(inputs: Inputs, stored: dict[tuple[str, ...], Row]) -> list[dict[str, 
                 for k, r in whatsapp[key[1]]
                 if k not in used and r.at == want and (record.get("text") or "").strip() in (r.text or "")
             ]
+            # An empty (media-only) text is contained in every row: take the exact text first, then a media row for
+            # a media record, then the shortest, so it never takes a same-minute row that a worded record needs.
+            text = (record.get("text") or "").strip()
+            candidates.sort(
+                key=lambda c: (
+                    (c[1].text or "").strip() != text,
+                    not text and not MEDIA_ROW.match(c[1].text or ""),
+                    len(c[1].text or ""),
+                )
+            )
             found = candidates[0] if candidates else None
             key, row = (found[0], found[1]) if found else (key, None)
             want_ms = want
@@ -532,6 +550,44 @@ def metadata_fields(path: Path) -> list[tuple[str, str, str]]:
     return out
 
 
+DOMAIN = re.compile(r"@([A-Za-z0-9.-]+\.[A-Za-z]{2,})")
+
+
+def on_domain(domain: str, own: str) -> bool:
+    return domain == own or domain.endswith(f".{own}")
+
+
+def mail_header_domains(inputs: Inputs) -> list[dict[str, str]]:
+    """BUG-6: an automated mail (a Gmail category tab) has its Message-ID on its From domain, and no header names the
+    domain of another sender, as a mail written from another sender's template would."""
+    mails = []
+    for path in sorted((inputs.out / "mail").rglob("*.mbox")):
+        box = mailbox.mbox(path, create=False)
+        try:
+            mails += [(str(path.relative_to(inputs.out)), message) for message in box]
+        finally:
+            box.close()
+    automated = [(rel, m) for rel, m in mails if "Category " in str(m.get("X-Gmail-Labels") or "")]
+    owners = {domain_of(str(m.get("Delivered-To") or "")) for _, m in automated}
+    senders = {domain_of(str(m.get("From") or "")) for _, m in automated} - owners
+    problems = []
+    for rel, mail in automated:
+        own = domain_of(str(mail.get("From") or ""))
+        where = f"{rel}!{mail.get('Message-ID')}"
+        if not on_domain(domain_of(str(mail.get("Message-ID") or "")), own):
+            problems.append({"path": where, "id": str(mail.get("Message-ID")), "where": "header.Message-ID"})
+        for name, value in mail.items():
+            for found in {d.lower() for d in DOMAIN.findall(str(value))}:
+                if not on_domain(found, own) and any(on_domain(found, other) for other in senders - {own}):
+                    problems.append({"path": where, "id": found, "where": f"header.{name}"})
+    return problems
+
+
+def domain_of(header: str) -> str:
+    address = parseaddr(header)[1] or header
+    return address.strip("<> ").rsplit("@", 1)[-1].lower()
+
+
 def t2(inputs: Inputs) -> dict[str, Any]:
     """No record id, unit id or world id (person, organisation, chat, sender, arc) in a path, file name, identifier
     or file content a contestant sees. imports.json is the harness's file, never mounted for a contestant."""
@@ -560,6 +616,7 @@ def t2(inputs: Inputs) -> dict[str, Any]:
         for key, value, role in metadata_fields(path):
             if LIBRARY.search(value) or (role == "person" and value and value not in people):
                 problems.append({"path": rel, "id": value, "where": f"metadata.{key}"})
+    problems += mail_header_domains(inputs)
     for record in inputs.records:
         nat = native(record)
         for name in ("message_id", "gmail_id", "thrid", "uid", "ts", "external_id", "key", "chat_id"):

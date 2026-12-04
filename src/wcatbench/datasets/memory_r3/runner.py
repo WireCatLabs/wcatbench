@@ -20,7 +20,8 @@ from typing import Any
 from wcatbench.core.jail import Jail
 from wcatbench.stores.wcat import last_json
 
-TOOLS = Path(os.environ.get("WCATBENCH_R3_TOOLS", "/home/leemour/.cache/wcat-bench2/tools/wcat-3.10.21"))
+# The wcat-b freeze pin. Earlier pins (wcat-3.10.21, wcat-3.10.23) stay installed for history: set the variable.
+TOOLS = Path(os.environ.get("WCATBENCH_R3_TOOLS", "/home/leemour/.cache/wcat-bench2/tools/wcat-3.10.24"))
 NODE_BIN = Path(os.environ.get("WCATBENCH_NODE_BIN", "/home/leemour/.nvm/versions/node/v24.19.0/bin"))
 INSIDE_HOME = "/home/agent"
 INSIDE_NATIVE = "/native"

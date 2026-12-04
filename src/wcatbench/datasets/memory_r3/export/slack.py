@@ -12,9 +12,20 @@ import io
 import json
 import zipfile
 from collections import defaultdict
+from datetime import UTC
 from typing import Any
 
-from wcatbench.datasets.memory_r3.export.common import Entry, Inputs, local, meta, native, rel, set_mtime, write_text
+from wcatbench.datasets.memory_r3.export.common import (
+    Entry,
+    Inputs,
+    exported_at,
+    local,
+    meta,
+    native,
+    rel,
+    set_mtime,
+    write_text,
+)
 
 KINDS = {"channel": "group", "dm": "dialog", "group_dm": "group"}
 
@@ -96,15 +107,22 @@ def build(inputs: Inputs) -> list[Entry]:
                 ["slk", "{profile}", "store", "import", "{path}", "--yes"],
             ),
         ]
-        ceiling = slack_export(records, seed, owner["name"], account_id)
+        stamp = exported_at(newest)
+        ceiling = slack_export(records, seed, owner["name"], account_id, stamp.astimezone(UTC).timetuple()[:6])
         zipped = out / f"{workspace} Slack export.zip"
         zipped.write_bytes(ceiling)
-        set_mtime(zipped, newest)
+        set_mtime(zipped, stamp)
         entries.append(Entry("slack-export", account, None, rel(inputs.out, zipped), [r["id"] for r in records], None))
     return entries
 
 
-def slack_export(records: list[dict[str, Any]], seed: dict[str, Any], owner: str, owner_id: str) -> bytes:
+def slack_export(
+    records: list[dict[str, Any]],
+    seed: dict[str, Any],
+    owner: str,
+    owner_id: str,
+    stamp: tuple[int, ...] = (2026, 11, 30, 9, 18, 0),
+) -> bytes:
     """Slack's workspace export layout; message objects as the export writes them (type, user, text, ts, thread_ts,
     reply_count and replies on a thread's parent)."""
     names = {p["id"]: p["name"] for p in seed["people"]} | {owner_id: owner}
@@ -150,11 +168,18 @@ def slack_export(records: list[dict[str, Any]], seed: dict[str, Any], owner: str
         days[(folder, local(record["timestamp"]).strftime("%Y-%m-%d"))].append(body)
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr("users.json", json.dumps(users, indent=4))
-        archive.writestr("channels.json", json.dumps(lists["channel"], indent=4))
-        archive.writestr("dms.json", json.dumps(lists["dm"], indent=4))
-        archive.writestr("mpims.json", json.dumps(lists["group_dm"], indent=4))
-        archive.writestr("groups.json", "[]")
+
+        def put(name: str, body: str) -> None:
+            # Entries carry the export's time, as Slack's server writes them, never this machine's clock.
+            entry = zipfile.ZipInfo(name, date_time=stamp[:6])  # type: ignore[arg-type]
+            entry.compress_type = zipfile.ZIP_DEFLATED
+            archive.writestr(entry, body)
+
+        put("users.json", json.dumps(users, indent=4))
+        put("channels.json", json.dumps(lists["channel"], indent=4))
+        put("dms.json", json.dumps(lists["dm"], indent=4))
+        put("mpims.json", json.dumps(lists["group_dm"], indent=4))
+        put("groups.json", "[]")
         for (folder, day), bodies in sorted(days.items()):
-            archive.writestr(f"{folder}/{day}.json", json.dumps(bodies, ensure_ascii=False, indent=4))
+            put(f"{folder}/{day}.json", json.dumps(bodies, ensure_ascii=False, indent=4))
     return buffer.getvalue()
