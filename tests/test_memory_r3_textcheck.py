@@ -69,7 +69,8 @@ def test_spoken_forms_follow_the_slot_time() -> None:
     assert write_mod.spoken_forms(date, CTX, background=True)[0] == "late-October"
     assert "half 8" in write_mod.spoken_forms({"type": "time", "v": "20:30"}, CTX)
     assert write_mod.spoken_forms({"type": "money", "v": 812.4}, CTX, background=True)[0] == "around £800"
-    assert write_mod.has_value("see you tomorrow then", date, CTX, "2025-10-20T09:00:00+01:00")
+    assert not write_mod.has_value("see you tomorrow then", date, CTX, "2025-10-20T09:00:00+01:00")
+    assert write_mod.has_value("see you tomorrow then, the 21st", date, CTX, "2025-10-20T09:00:00+01:00")
     assert write_mod.has_value("half 8 at the pool", {"type": "time", "v": "20:30", "weekday": "Tuesday"}, CTX)
 
 
