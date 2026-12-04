@@ -54,6 +54,25 @@ def _meta(record: dict[str, Any]) -> dict[str, Any]:
     return dict(record.get("metadata") or {})
 
 
+def owner_addresses(data: Round) -> set[str]:
+    """The owner's e-mail addresses and names, wherever world.json keeps them."""
+    out: set[str] = set()
+    stack: list[Any] = [data.owner]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            stack += list(item.values())
+        elif isinstance(item, list):
+            stack += item
+        elif isinstance(item, str) and ("@" in item or item == data.owner.get("name")):
+            out.add(item.lower())
+    return out
+
+
+def _guests(record: dict[str, Any], mine: set[str]) -> list[str]:
+    return [a for a in _meta(record).get("attendees") or [] if str(a).lower() not in mine]
+
+
 def _chat_runs(chats: dict[str, list[dict[str, Any]]]) -> list[int]:
     lengths = []
     for rows in chats.values():
@@ -299,8 +318,11 @@ def r6(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
         if total
         else None
     )
-    meetings = [r for r in timed if _meta(r).get("attendees")]
-    one_to_one_weight = sum(weights.get(r["id"], 0) for r in meetings if len(_meta(r).get("attendees") or []) == 2)
+    # Review 3 DEBT-8: corpus attendees leave out the owner (the ICS lists the owner as ORGANIZER), so a one-to-one
+    # meeting has one guest besides the owner.
+    mine = owner_addresses(data)
+    meetings = [r for r in timed if _guests(r, mine)]
+    one_to_one_weight = sum(weights.get(r["id"], 0) for r in meetings if len(_guests(r, mine)) == 1)
     meeting_weight = sum(weights.get(r["id"], 0) for r in meetings)
     one_to_one = round(one_to_one_weight / meeting_weight, 3) if meeting_weight else None
     present = {

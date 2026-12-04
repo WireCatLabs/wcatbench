@@ -51,6 +51,7 @@ def registry(embed: bool) -> dict[str, object]:
         **m["realism"].CHECKS,
         "GV-1": m["giveaway"].gv1,
         "GV-2": m["giveaway"].gv2,
+        "GV-3": m["giveaway"].gv3,
         "A1": m["answers"].a1,
         "A2": m["answers"].a2,
         "A3": m["answers"].a3,

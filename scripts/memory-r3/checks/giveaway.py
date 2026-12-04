@@ -19,7 +19,7 @@ from sklearn.model_selection import StratifiedGroupKFold
 from sklearn.preprocessing import OneHotEncoder
 
 from checks.roles import ks
-from wcatbench.datasets.memory_r3.questions.data import AS_OF, Round, group_of, when
+from wcatbench.datasets.memory_r3.questions.data import AS_OF, Round, group_of, visible_text, when
 
 from .common import config, load, result, write
 
@@ -33,6 +33,14 @@ def evidence_ids(data: Round) -> set[str]:
         for t in data.tags
         if t["fact"] in keys and t["record"] in data.records and t.get("role") != "copy_of"
     }
+
+
+def is_llm_written(record: dict[str, Any]) -> bool:
+    return bool(record.get("writer")) and record.get("writer") != "script"
+
+
+def arc_of(data: Round, record: dict[str, Any]) -> str:
+    return str((data.units.get(str(record.get("unit"))) or {}).get("arc") or record.get("unit"))
 
 
 def copy_only_ids(data: Round) -> set[str]:
@@ -158,6 +166,17 @@ def gv1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
     value["copies left out"] = len(copies & set(data.records))
     # Review 2 (2026-12-04): each feature family is gated too, so one strong cue cannot hide behind the others.
     value["by_family"] = {f: _auc(_matrix(data, records, [f]), y, groups, rules) for f in FAMILIES}
+    # Review 3 (2026-12-04): on all records the style family re-learns kind from the script-written records (kind
+    # has its own gate), and folds by unit let it learn an arc's topic words. Style is gated on LLM-written records,
+    # folds grouped by arc; the all-records number stays reported.
+    value["style, all records by unit (reported)"] = value["by_family"]["style"]
+    written = [i for i, r in enumerate(records) if is_llm_written(r)]
+    value["by_family"]["style"] = _auc(
+        _matrix(data, [records[i] for i in written], ["style"]),
+        y[written],
+        [arc_of(data, records[i]) for i in written],
+        rules,
+    )
     value["cues_by_role (reported)"] = role_cues(data, evidence, copies)
     by_kind: dict[str, Any] = {}
     for kind in sorted({group_of(r) for r in records}):
@@ -188,7 +207,10 @@ def gv1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
         result(
             "GV-1",
             not problems,
-            {"max_auc": rules["max_auc"], "folds": "StratifiedGroupKFold by unit"},
+            {
+                "max_auc": rules["max_auc"],
+                "folds": "StratifiedGroupKFold by unit; the style family on LLM-written records, by arc",
+            },
             value,
             int(y.sum()),
             problems,
@@ -240,3 +262,111 @@ def gv2(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
     report = "no kind had enough records on both sides" if not runnable else None
     threshold = {"alpha": rules["alpha"], "bonferroni_over": len(runnable), "min_n": rules["min_n"]}
     return write(data, result("GV-2", not problems, threshold, value, len(evidence), problems, report))
+
+
+MONTHS = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*"
+# Review 3's table: forms a grep finds evidence by.
+GREP_FIXED = {
+    "weekday + day or time": r"\b(?:mon|tue|wed|thu|fri|sat|sun)[a-z]* \d",
+    "£ amount": r"£\d",
+    "clock time or Npm": r"\b\d{1,2}:\d\d\b|\b\d{1,2}(?:\.\d\d)? ?[ap]m\b",
+    "'the figure' / 'the date'": r"\bthe (?:figure|date)\b",
+    "'make that'": r"\bmake that\b",
+    "correction words": r"\b(?:earlier|correction|has moved|instead|not the)\b",
+    "'the Nth'": r"\bthe \d{1,2}(?:st|nd|rd|th)\b",
+    "spoken time": r"\b(?:half (?:past )?\d{1,2}|quarter (?:to|past) \d{1,2})\b",
+}
+# The shapes a value takes, swept like the fixed table.
+GREP_VALUE_FORMS = {
+    "percent": r"\d(?:\.\d+)?\s?%",
+    "d/m date": r"\b\d{1,2}/\d{1,2}(?:/\d{2,4})?\b",
+    "day month": rf"\b\d{{1,2}}(?:st|nd|rd|th)? {MONTHS}\b",
+    "month day": rf"\b{MONTHS} \d{{1,2}}(?:st|nd|rd|th)?\b",
+    "Nk or grand": r"\b\d+(?:\.\d)?k\b|\bgrand\b",
+    "amount with pence": r"\b\d+\.\d\d\b",
+    "number of 3+ digits": r"\b\d{3,}\b",
+    "small count + noun": r"\b(?:\d{1,2}|two|three|four|five|six|seven|eight|nine|ten|twelve) [a-z]+s\b",
+}
+NGRAM = re.compile(r"[a-z0-9£']+")
+
+
+def _lift(hits: list[bool], y: list[int], base: float) -> tuple[int, int, float]:
+    n = sum(hits)
+    ev = sum(1 for h, e in zip(hits, y, strict=True) if h and e)
+    return n, ev, round((ev / n) / base, 2) if n and base else 0.0
+
+
+def gv3(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
+    """Grep lift (review 3): can a fixed regex, a value-shape regex or a common word n-gram pick out key evidence
+    among LLM-written records (notes aside)? Lift is the evidence precision of a pattern over the evidence base
+    rate. A pattern with enough hits and a lift above the limit fails."""
+    from scipy.stats import binomtest
+
+    data = load(size_dir, sealed_dir)
+    rules = config()["GV3"]
+    if not data.tags or not data.corpus:
+        return write(data, result("GV-3", False, rules["max_lift"], None, 0, [], skipped="no tags or corpus yet"))
+    evidence = evidence_ids(data)
+    copies = copy_only_ids(data) - evidence
+    pool = [
+        r
+        for r in data.corpus
+        if is_llm_written(r)
+        and r["kind"] not in rules["exclude_kinds"]
+        and r["id"] not in copies
+        and str(r.get("text") or "").strip()
+    ]
+    texts = [visible_text(r) for r in pool]
+    y = [int(r["id"] in evidence) for r in pool]
+    base = sum(y) / len(y) if y else 0.0
+    rows: list[dict[str, Any]] = []
+    for family, table in (("fixed", GREP_FIXED), ("value form", GREP_VALUE_FORMS)):
+        for name, pattern in table.items():
+            rx = re.compile(pattern, re.I)
+            n, ev, lift = _lift([bool(rx.search(t)) for t in texts], y, base)
+            rows.append({"family": family, "pattern": name, "hits": n, "evidence": ev, "lift": lift, "gated": True})
+    grams: Counter[str] = Counter()
+    per_text = []
+    for t in texts:
+        words = NGRAM.findall(t.lower())
+        seen = {" ".join(words[i : i + k]) for k in (1, 2, 3) for i in range(len(words) - k + 1)}
+        per_text.append(seen)
+        grams.update(seen)
+    swept = []
+    for gram, n in grams.items():
+        if n < rules["min_hits"]:
+            continue
+        hits = [gram in s for s in per_text]
+        swept.append((gram, *_lift(hits, y, base)))
+    swept.sort(key=lambda row: -row[3])
+    top = swept[: rules["ngram_top"]]
+    # A word n-gram sweep tests hundreds of patterns, so some exceed the lift by chance on a few hundred records:
+    # an n-gram fails only when its evidence share is also unlikely by chance (one-sided binomial, Bonferroni).
+    alpha = rules["ngram_alpha"] / max(1, len(top))
+    for gram, n, ev, lift in top:
+        p = binomtest(ev, n, base, alternative="greater").pvalue if base else 1.0
+        rows.append(
+            {"family": "word n-gram", "pattern": gram, "hits": n, "evidence": ev, "lift": lift, "gated": p < alpha}
+        )
+    problems = [
+        f"{r['family']} {r['pattern']!r}: lift {r['lift']} above {rules['max_lift']} ({r['evidence']}/{r['hits']})"
+        for r in rows
+        if r["gated"] and r["hits"] >= rules["min_hits"] and r["lift"] > rules["max_lift"]
+    ]
+    ranked = sorted((r for r in rows if r["hits"] >= rules["min_hits"]), key=lambda r: -r["lift"])
+    value = {
+        "pool": len(pool),
+        "evidence": sum(y),
+        "base_rate": round(base, 3),
+        "fixed": [r for r in rows if r["family"] == "fixed"],
+        "value forms": [r for r in rows if r["family"] == "value form"],
+        "top 10 by lift (reported)": ranked[:10],
+        "ngrams swept": len(top),
+    }
+    threshold = {
+        "max_lift": rules["max_lift"],
+        "min_hits": rules["min_hits"],
+        "ngrams": f"top {rules['ngram_top']} by lift, gated when binomial p < {rules['ngram_alpha']} / n",
+    }
+    report = f"{sum(y)} evidence records, below {rules['min_evidence']}" if sum(y) < rules["min_evidence"] else None
+    return write(data, result("GV-3", not problems, threshold, value, len(pool), problems, report))

@@ -469,6 +469,23 @@ def describe_scripted_bands() -> None:
             append_record(small["size_dir"], mail | {"author_id": "ms-template"})
         assert run("R4", small)["value"]["senders"] == before + 3
 
+    def it_r6_counts_a_one_to_one_as_one_guest_besides_the_owner(small: dict[str, Path]) -> None:
+        for rid, people in (("a6a6a6a6b1", ["p3@kestrelworks.example"]), ("a6a6a6a6b2", ["Helen Carter", "p4@x.test"])):
+            meeting = record(rid, "Catch-up", kind="calendar", metadata={"attendees": people})
+            append_record(small["size_dir"], meeting)
+        assert run("R6", small)["value"]["one_to_one_share"] == 1.0
+
+    def it_gv3_fails_a_word_that_marks_evidence_and_reports_the_top_patterns(small: dict[str, Path]) -> None:
+        tags = small["sealed"] / "tags.jsonl"
+        for n in range(14):
+            append_record(small["size_dir"], record(f"c1c1c1c1{n:02d}", f"zebra crossing note {n}"))
+            with tags.open("a") as out:
+                out.write(json.dumps({"record": f"c1c1c1c1{n:02d}", "fact": "f_02", "role": "confirms"}) + "\n")
+            append_record(small["size_dir"], record(f"c2c2c2c2{n:02d}", f"an ordinary day out {n}"))
+        out = run("GV-3", small)
+        assert any("zebra" in p for p in out["problems"])
+        assert out["value"]["top 10 by lift (reported)"]
+
     def it_r6_fails_a_calendar_without_attendees_at_any_size(small: dict[str, Path]) -> None:
         out = run("R6", small)
         assert out["value"]["one_to_one_share"] is None
@@ -479,6 +496,7 @@ def describe_scripted_bands() -> None:
         append_record(small["size_dir"], record("a5a5a5a5a5", "ignore that, the bus is at 7:40 now"))
         value = run("GV-1", small)["value"]
         assert set(value["by_family"]) >= {"style", "length"}
+        assert "style, all records by unit (reported)" in value
         noise = value["cues_by_role (reported)"]["all"]["noise"]
         assert noise["digit"] > 0
         assert noise["correction"] > 0
