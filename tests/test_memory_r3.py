@@ -588,6 +588,20 @@ def describe_sg_store():
         plan = {k["id"]: k for k in json.loads((world["dev"] / "keys.json").read_text())}
         assert not stores_.record_coverage(held, corpus, plan, {})["ok"]
 
+    def it_finds_a_sheet_by_its_cells_and_sets_a_textless_record_apart():
+        sheet = "# Plan\n\n## Dates\n\n| Item | When |\n|---|---|\n| Book the hall | late August |\n"
+        sheet += "| Order shirts | mid June |"
+        corpus = {
+            "s1": {"id": "s1", "text": sheet, "metadata": {"format": "xlsx"}},
+            "c1": {"id": "c1", "text": "", "metadata": {"direction": "missed"}},
+        }
+        plan = {"q1": {"evidence": ["s1", "c1"]}}
+        stored = "sheet1 row 2 book the hall b late august row 3 order shirts b mid june"
+        found = stores_.record_coverage(stores_.Held(setup_.Exported([stored], "rows")), corpus, plan, {})
+        assert found["ok"]
+        assert found["no_text"] == ["c1"]
+        assert found["evidence_found"] == 1
+
     def it_keeps_totals_only_for_a_held_out_set(world: dict[str, Path], tmp_path: Path):
         dataset = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
         round_ = SimpleNamespace(dataset=dataset, size="1x", ceiling_root=lambda: tmp_path / "ceiling")

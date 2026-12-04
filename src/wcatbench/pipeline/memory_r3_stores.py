@@ -489,6 +489,27 @@ def record_found(record: str, haystack: str) -> bool:
     return bool(runs) and sum(r in haystack for r in runs) >= min(2, len(runs))
 
 
+TABLE_RULE = re.compile(r"[|\s:-]+")
+
+
+def table_cells(record: str) -> list[str]:
+    """The multi-word cells of a record's Markdown table rows."""
+    cells = []
+    for line in record.splitlines():
+        line = line.strip()
+        if line.startswith("|") and not TABLE_RULE.fullmatch(line):
+            cells += [words(c) for c in line.strip("|").split("|")]
+    return [c for c in cells if len(c.split()) >= 2]
+
+
+def sheet_found(record: str, haystack: str) -> bool:
+    """A spreadsheet record: the corpus holds it as a Markdown table under headings a sheet does not have, and wcat
+    stores each row with column letters between the cells, so six-word runs miss it (pilot, 2026-12-04). It counts
+    when two thirds of its multi-word cells are in the store."""
+    cells = table_cells(record)
+    return bool(cells) and sum(c in haystack for c in cells) >= len(cells) * 2 / 3
+
+
 def records_of(plan: dict[str, dict[str, Any]]) -> tuple[set[str], set[str]]:
     evidence = {str(r) for slot in plan.values() for r in slot.get("evidence") or []}
     traps = {str(r) for slot in plan.values() for r in slot.get("traps") or []}
@@ -507,16 +528,32 @@ def record_coverage(
         method = "the record's add kept at least one memory"
     else:
         haystack = "\n".join(words(i) for i in held.exported.items)
-        found = {r for r in wanted if r in corpus and record_found(str(corpus[r].get("text") or ""), haystack)}
-        method = "three six-word runs of the record's text, two of them in the store"
+
+        def present(rid: str) -> bool:
+            text = str(corpus[rid].get("text") or "")
+            if (corpus[rid].get("metadata") or {}).get("format") == "xlsx":
+                return sheet_found(text, haystack)
+            return record_found(text, haystack)
+
+        found = {r for r in wanted if r in corpus and present(r)}
+        method = (
+            "three six-word runs of the record's text, two of them in the store; a spreadsheet by two thirds of "
+            "its multi-word cells"
+        )
+    # A record with no words (a missed call is metadata only) cannot be found by text: reported apart, not missing.
+    textless = {r for r in wanted if r in corpus and not words(str(corpus[r].get("text") or ""))}
+    if held.units_kept is not None:
+        textless = set()
+    missing = set(wanted) - found - textless
     return {
         "method": method,
         "evidence": len(evidence),
         "evidence_found": len(evidence & found),
         "traps": len(traps),
         "traps_found": len(traps & found),
-        "missing": sorted(set(wanted) - found),
-        "ok": found >= set(wanted) and bool(wanted),
+        "no_text": sorted(textless),
+        "missing": sorted(missing),
+        "ok": not missing and bool(wanted),
     }
 
 
@@ -577,8 +614,9 @@ def oracle(
             units = held_units(output)
             hit = any(unit_of.get(r["id"]) in units for r in records)
         else:
+            # wcat search shows a cut excerpt, so only the record's opening run can be there (pilot, 2026-12-04).
             haystack = words(output)
-            hit = any(record_found(str(r.get("text") or ""), haystack) for r in records)
+            hit = any(run in haystack for r in records for run in shingles(words(str(r.get("text") or ""))))
         rows.append({"question": qid, "query_words": len(query.split()), "hit": hit, "output_chars": len(output)})
     hits = sum(r["hit"] for r in rows)
     return {"queries": rows, "hits": hits, "ok": len(rows) >= 3 and hits >= 2}
