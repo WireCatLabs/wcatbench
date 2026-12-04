@@ -134,6 +134,12 @@ def describe_answers() -> None:
             append_record(small["size_dir"], record(rid, body))
         assert not [p for p in problems("A1", small) if any(rid in p for rid in framed)]
 
+    def it_a1_counts_a_first_name_only_beside_the_subject_and_a_full_name_anywhere(small: dict[str, Path]) -> None:
+        append_record(small["size_dir"], record("a7a7a7a7a7", "the club dinner menu is out. Priya says hi"))
+        assert not [p for p in problems("A1", small) if "a7a7a7a7a7" in p]
+        append_record(small["size_dir"], record("a8a8a8a8a8", "the club dinner menu is out. Priya Shah says hi"))
+        assert any("a8a8a8a8a8" in p for p in problems("A1", small))
+
     def it_a1_counts_a_value_only_beside_a_subject_named_by_scattered_words(small: dict[str, Path]) -> None:
         loose = "piano lessons are off this week. Separately, the open swim at the pool is at 5:15pm"
         weak = "weak_value_hits_outside_evidence (reported)"

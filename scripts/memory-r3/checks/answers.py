@@ -189,12 +189,16 @@ def a1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
         for fid in data.related_facts(fact):
             other = data.facts[fid]
             subject = str(other.get("subject"))
-            loose = (other.get("value") or {}).get("type") in SENTENCE_LEVEL
+            kind = (other.get("value") or {}).get("type")
             for forms in data.value_forms(other):
                 strong = [f for f in forms if not text.weak(f)]
                 for rid in index.mentioning(subject) - allowed:
                     if strong and index.own_holds(rid, strong):
                         firm = index.named(rid, subject)
+                        # Amendment 2026-12-04 (round 10): a first name or nickname alone ("Carter has just
+                        # joked") is someone in the conversation, not the value; it counts only beside the subject.
+                        nickname = kind == "person" and not index.own_holds(rid, forms[:1])
+                        loose = kind in SENTENCE_LEVEL or nickname
                         if (loose or not firm) and not index.same_sentence(rid, subject, strong):
                             weak_hits[fact["fact"]] += 1
                             continue
