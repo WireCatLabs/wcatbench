@@ -153,14 +153,14 @@ def test_bare_noise_needs_many_chatty_noise_slots_without_digits() -> None:
 def test_asides_mark_only_chatty_fact_free_slots() -> None:
     slots = [{"slot": n, "facts": [], "len": 60} for n in range(400)]
     marks = [write_mod.aside({"unit": "u1"}, s) for s in slots]
-    assert 0.2 < marks.count("aside: number") / 400 < 0.35
-    assert 0.08 < marks.count("aside: price") / 400 < 0.2
+    assert 0.25 < marks.count("aside: number") / 400 < 0.4
+    assert 0.18 < marks.count("aside: price") / 400 < 0.3
     assert 0.06 < marks.count("aside: slip") / 400 < 0.18
     assert marks == [write_mod.aside({"unit": "u1"}, s) for s in slots]
     keyed = [{"slot": n, "facts": [{"fact": "f1", "role": "states"}], "len": 60} for n in range(400)]
     checks = [write_mod.aside({"unit": "u1"}, s) for s in keyed]
     assert set(checks) == {"aside: as a check", ""}
-    assert 0.18 < checks.count("aside: as a check") / 400 < 0.32
+    assert 0.07 < checks.count("aside: as a check") / 400 < 0.18
     background = {"slot": 0, "facts": [{"fact": "f1", "role": "background"}], "len": 60}
     assert not write_mod.aside({"unit": "u1"}, background)
     assert not write_mod.aside({"unit": "u1"}, {"slot": 0, "facts": [], "len": 10})

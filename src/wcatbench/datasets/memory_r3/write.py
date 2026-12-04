@@ -56,7 +56,8 @@ people write it, each person in their own voice (given as a voice card). Rules:
   person in this chat would use. Never write a date as weekday + day + month + year or as day + month + year in
   messages, mail or transcripts. Times the same way ("half 8", "8.30", "7pm").
 - Background facts are everyday detail inside an ordinary sentence that fits the chat: a reply, a plan, a moan, a
-  remark ("we were 12 in the end, which was plenty", "parking was £8, daylight robbery"). The value in one of the
+  remark ("it's 12 of us now, which is plenty", "parking is £8 there, daylight robbery"), in whatever tense the
+  chat is in. The value in one of the
   forms offered, stated, not hedged (no "about", "around", "roughly", "mid-"). Never a bare fragment or label line
   ("Colours: 17.", "Photo the stain: 16 pics"). The text after "background:" describes the fact; it is not wording.
 - A list fact is said as a list or as an addition to one ("jacket, vest and the trail shoes", "Byron's on the panel
@@ -73,7 +74,8 @@ people write it, each person in their own voice (given as a voice card). Rules:
   one"). These invented details are never a value from "Do not mention" and never restate a fact of the unit.
 - A fact slot marked "aside: as a check" puts its value as a quick check or in passing, still saying the value
   ("still Sat 12th for the trip, yes?", "jacket, vest and the shoes, that's the list isn't it", "so 7.30 then?").
-- Slots without facts mostly tell rather than ask: news, plans, opinions, small updates. At most one in four is a
+- Slots without facts mostly tell rather than ask: news, plans, opinions, small updates, as often about now and
+  what is coming ("the boiler man is here Thu", "it's £12 a head") as about what happened. At most one in four is a
   question.
 - A text value (a status such as "wound down", a stage, a choice) keeps its own words and tense in the text: "the
   rota's wound down now", never "winding the rota down".
@@ -557,7 +559,8 @@ def slot_line(spec: dict[str, Any], slot: dict[str, Any], ctx: Context) -> str:
     return head + (f" [{'; '.join(bits)}]" if bits else "") + ("; facts: " + " | ".join(facts) if facts else "")
 
 
-ASIDE_MONEY, ASIDE_NUMBER, ASIDE_SLIP, KEY_AS_CHECK = 0.14, 0.4, 0.12, 0.25
+# Round 14: evidence still had "£" 0.25 vs 0.10, a colon time 0.19 vs 0.09 and "?" as a top cue.
+ASIDE_MONEY, ASIDE_NUMBER, ASIDE_SLIP, KEY_AS_CHECK = 0.24, 0.56, 0.12, 0.12
 
 
 def aside(spec: dict[str, Any], slot: dict[str, Any]) -> str:
