@@ -75,6 +75,18 @@ DENSITY = {
     "note": 0.40,
     "task": 0.40,
 }
+# Share of a unit's slots that get a background value. Set from the round-9 pilot so the records that are not
+# evidence carry a digit about as often as evidence does per kind (GV-1 all-kinds 0.71: digits in 0.58 of evidence,
+# 0.37 of the rest): evidence digit share minus the kind's base rate, over a background record's digit rate (~0.85).
+BACKGROUND_SHARE = {
+    "message": 0.50,
+    "mail:human": 0.70,
+    "document": 0.90,
+    "calendar": 0.70,
+    "transcript": 0.60,
+    "note": 0.90,
+    "task": 0.15,
+}
 FAMILIES = {
     "single": ("direct", "implied"),
     "qa": ("qa",),
@@ -985,7 +997,9 @@ class Ledger:
         for spec in self.units:
             if spec["kind"] in ("payment", "call"):
                 continue
-            share = DENSITY.get(f"mail:{spec.get('mail_type')}" if spec["kind"] == "mail" else spec["kind"], 0.3)
+            share = BACKGROUND_SHARE.get(
+                f"mail:{spec.get('mail_type')}" if spec["kind"] == "mail" else spec["kind"], 0.3
+            )
             arc_id = spec["arc"]
             if arc_id is None and spec["kind"] in ("message", "note", "transcript", "document", "mail"):
                 options = by_container.get(spec["container"], [])
@@ -1060,7 +1074,7 @@ class Ledger:
         checks only values with a range); every number carries the range it was drawn from."""
         draw = self.draw
         types, money, count = background_kind(about, domain)
-        kind = draw.choice([*types, "text"]) if types else "text"
+        kind = draw.choice(types) if types and draw.random() < 0.85 else "text"
         if kind == "money":
             low, high = money
             amount = math.exp(draw.uniform(math.log(low), math.log(high)))

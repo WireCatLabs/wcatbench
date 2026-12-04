@@ -46,8 +46,8 @@ people write it, each person in their own voice (given as a voice card). Rules:
   value; answers = give the value in reply; corrects = correct an earlier value to this one; confirms = refer back to
   it or confirm it ("done", "the one Priya sent"), the value may or may not be repeated; implies = make it follow
   without saying it outright; contradicts = state this other value as if sure; background = an everyday thing
-  mentioned loosely. With states, answers, corrects and contradicts, the value appears at least once in that slot, in
-  one of the forms offered for it. Never put a fact's value in a slot that does not carry it.
+  mentioned in passing, with its value. With states, answers, corrects and contradicts, the value appears at least
+  once in that slot, in one of the forms offered for it. Never put a fact's value in a slot that does not carry it.
 - Weave each fact into the conversation in the voice of that chat or thread: give it a reason, a reaction or a
   follow-up, and let the turns around it lead up to it or answer it (a question before, an "ah good" or a next step
   after). A fact slot is never just the value on its own line, and never a value with nothing around it that says
@@ -55,8 +55,8 @@ people write it, each person in their own voice (given as a voice card). Rules:
 - Dates as people write them: pick from the forms offered for the slot ("the 21st", "21/10", "Tue 21st", "Tuesday",
   "tomorrow"), the one this person in this chat would use. Never write a date as weekday + day + month + year or as
   day + month + year in messages, mail or transcripts. Times the same way ("half 8", "8:30", "20:30" in a rota).
-- Background facts are loose: a range or a vague mention ("around £800", "mid-October", "about half 8", "a dozen or
-  so"), never the exact figure pasted in.
+- Background facts are everyday detail said as plainly as any other: use the number in one of the forms offered
+  ("£800", "the 21st", "half 8", "12 of us"), woven in like a key fact, never a value line on its own.
 - "Do not mention" lists things this unit must not state (they are decided elsewhere).
 - Write only the record itself. Never comment on the task, the facts, versions, these rules or the archive.
 - No labels on a fact: never open with "Correction:", "Update:", "Confirmed:", "Quick correction" or "FYI". People
@@ -194,7 +194,7 @@ class Context:
             if fact["value"]["type"] == "text":
                 return f"background: {fact['about']}"
             loose = spoken_forms(fact["value"], self, at, fixed, background=True)
-            return f"background: {fact['about']} (loosely: {' / '.join(loose)})"
+            return f"background: {fact['about']} (say it as one of: {' / '.join(loose)})"
         hint = ""
         for st in fact["statements"]:
             # Hints written before the loose forms existed may carry a full-form date; the writer would copy it.
@@ -340,10 +340,11 @@ def spoken_forms(
     if kind == "date":
         day = datetime.fromisoformat(str(v))
         rel = relative_day(day, at) if at and not fixed else []
-        if background:
-            part = "early" if day.day <= 10 else "mid" if day.day <= 20 else "late"
-            return [*rel[:1], f"{part}-{day:%B}", f"around the {ordinal(day.day)}"]
         th = ordinal(day.day)
+        if background:
+            # As concrete as a key's forms: vague background ("mid-October", "a handful") left other records with
+            # far fewer digits than evidence, and GV-1's style family read evidence off the digits (0.58 vs 0.37).
+            return [f"the {th}", f"{day.day}/{day.month}", *rel[:1]]
         # Key statements keep the day number: "tomorrow" alone is a value A1 and the question keys cannot find.
         return [f"the {th}", f"{day.day}/{day.month}", f"{day:%a} {th}", f"{day.day} {day:%b}"]
     if kind == "time":
@@ -352,8 +353,6 @@ def spoken_forms(
         nxt = (hour + 1) % 12 or 12
         said = {0: f"{twelve} o'clock", 15: f"quarter past {twelve}", 30: f"half {twelve}", 45: f"quarter to {nxt}"}
         on = f"{str(value['weekday'])[:3]} " if value.get("weekday") else ""
-        if background:
-            return [f"{on}around {said.get(minute, f'{twelve}ish')}", f"{on}about {twelve}"]
         forms = [f"{on}{twelve}:{minute:02d}", f"{on}{v}"]
         if minute in said:
             forms.append(on + said[minute])
@@ -364,14 +363,13 @@ def spoken_forms(
         amount = float(v)
         if background:
             nice = round_nice(amount)
-            return [f"around £{nice:,}", f"about {nice / 1000:g}k" if nice >= 1000 else f"£{nice}-ish"]
+            return [f"£{nice:,}", show_value(value, ctx)]
         exact = show_value(value, ctx)
         return [exact, exact.lstrip("£")]
     if kind == "count":
         n = int(v)
         if background:
-            vague = "a handful" if 3 <= n <= 6 else "a dozen or so" if 10 <= n <= 14 else f"about {round_nice(n)}"
-            return [vague, f"{max(n - 2, 0)}-{n + 3}"]
+            return [str(n), f"about {n}"]
         return value_forms(value, ctx)
     return [show_value(value, ctx)]
 

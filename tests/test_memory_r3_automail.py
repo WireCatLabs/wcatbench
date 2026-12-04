@@ -73,10 +73,10 @@ def test_filler_uses_the_sender_vocabulary_and_zero_padded_times() -> None:
     assert re.search(r"at \d\d:\d\d: out for delivery\.$", rec["text"])
 
 
-def test_key_value_goes_into_a_template_with_its_slot_and_names_the_matter() -> None:
+def test_key_value_goes_into_a_template_with_its_slot_and_keeps_the_sender_item() -> None:
     asm = assembler()
     [rec] = asm.auto_mail(spec("ms-org-sunny", [{"fact": "f1", "role": "states"}]))
-    assert rec["text"].startswith("summer camp £240 on ")
+    assert rec["text"].startswith("fruit box £240 on ")
     assert "\n" not in rec["text"]
 
 

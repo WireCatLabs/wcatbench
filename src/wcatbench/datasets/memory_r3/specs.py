@@ -61,7 +61,8 @@ QUOTE_SHARE = {"dm": 0.08, "group": 0.20, "group_dm": 0.20, "large_group": 0.30,
 MEDIA_SHARE = {"dm": 0.12, "group": 0.22, "group_dm": 0.1, "large_group": 0.18, "channel": 0.3, "slack_channel": 0.08}
 SLACK_THREAD_SHARE = 0.25
 # Bots post only in work channels, so the per-channel share is set above R2's 4-14 % of all Slack messages.
-SLACK_BOT_SHARE = 0.14
+# Per channel message; R2's band is 0.04-0.14 over all Slack rows, and the pilot measured 0.15-0.17 at 0.14.
+SLACK_BOT_SHARE = 0.10
 EDIT_SHARE = 0.03
 DOC_FORMATS = {"docx": 0.35, "xlsx": 0.25, "pdf": 0.25, "pptx": 0.05, "md": 0.10}
 HEX = "0123456789abcdef"

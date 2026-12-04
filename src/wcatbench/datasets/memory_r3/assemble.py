@@ -69,6 +69,29 @@ DEFAULTS: dict[str, dict[str, Any]] = {
     "payment": {"payment_type": "card"},
 }
 VERSION_SUFFIX = re.compile(r"[\s_-]*\(?(v\d+(\.\d+)?|version \d+|draft|final)\)?$", re.IGNORECASE)
+SIGN_OFF = re.compile(
+    r"^(best|thanks|thank you|cheers|kind regards|regards|many thanks|speak soon|ta)\b[^\n]{0,20}$", re.I | re.M
+)
+SIGN_OFFS = ("Thanks,", "Best,", "Cheers,", "Many thanks,", "Kind regards,", "Thanks", "Best wishes,", "Speak soon,")
+SPOKEN_FILLERS = ("um, ", "erm, ", "uh, ", "so, um, ", "I mean, ", "you know, ", "er, ")
+FILLER_WORDS = re.compile(r"\b(um+|uh+|erm+|er|hmm+|you know|i mean|sort of|kind of|like)\b", re.I)
+FILLERS_PER_100 = 1.2
+# A count a sender of that kind would print: a clinic books one or two people, an alerting tool counts incidents.
+COUNT_RANGE = {
+    "health": (1, 2),
+    "booking": (1, 6),
+    "invite": (4, 30),
+    "school": (1, 3),
+    "receipt": (1, 6),
+    "delivery": (1, 5),
+    "shipping": (1, 5),
+    "saas_alert": (1, 40),
+    "newsletter": (3, 12),
+    "travel": (1, 4),
+    "hr": (1, 10),
+    "bank": (1, 5),
+    "utility": (1, 3),
+}
 UNIT_FIELDS = ("rrule", "title", "format", "daily", "chain", "domain", "chat_type", "mail_type", "series", "sender")
 # Only for a sender whose G5 vocabulary lacks a list; each sender normally names its own things (BUG-4).
 FILLER = {
@@ -267,6 +290,11 @@ class Assembler:
         for slot in spec["slots"]:
             m = msgs.get(slot["slot"], {})
             body = str(m.get("text", "")).rstrip()
+            rnd = self.draw("sign-off", slot["id"])
+            if body and not SIGN_OFF.search(body[-200:]) and rnd.random() < 0.8:
+                # R5: 0.36 of human mail ended with a sign-off (target >= 0.4); most people sign most mail.
+                first = self.name(slot["author"]).split()[0]
+                body += f"\n\n{rnd.choice(SIGN_OFFS)}\n{first}"
             sent = slot["author"] == "owner"
             if sent and account == "work":
                 body += (
@@ -372,7 +400,7 @@ class Assembler:
             "item": word("item"),
             "place": word("place"),
             "ref": "".join(rnd.choice(string.ascii_uppercase + string.digits) for _ in range(8)),
-            "count": str(rnd.randint(2, 40)),
+            "count": str(rnd.randint(*COUNT_RANGE.get(str(sender.get("category")), (1, 12)))),
             "person": str(rnd.choice(people)["name"]),
             "text": word("text"),
         }
@@ -386,9 +414,8 @@ class Assembler:
             key = SLOT_OF_TYPE.get(fact["value"]["type"], "text")
             fills[key] = show_value(fact["value"], self.ctx)
             wanted.add(key)
-            # Only the organisation itself names the matter; a generic service keeps its own items.
-            if sender["id"].startswith("ms-org-"):
-                fills["item"] = re.sub(r"^the ", "", self.ctx.subject_name(fact["subject"]), flags=re.IGNORECASE)
+        # The item stays the sender's own word: subject names are how the owner speaks of a matter ("Your knee is
+        # booked"), not how a clinic's system words it.
         return fills, wanted
 
     def calendar(self, spec: dict[str, Any], reply: dict[str, Any], writer: str) -> list[dict[str, Any]]:
@@ -524,7 +551,20 @@ class Assembler:
 
     def transcript(self, spec: dict[str, Any], reply: dict[str, Any], writer: str) -> list[dict[str, Any]]:
         slot = spec["slots"][0]
-        text = "\n".join(f"{t['speaker']}: {t['text']}" for t in reply.get("turns", []))
+        turns = [str(t["text"]) for t in reply.get("turns", [])]
+        # R9: the writer gave 0.7 fillers per 100 words against >= 1 in real recognised speech, so some turns open
+        # with one; turns are only prefixed, never cut, so stated values stay intact.
+        rnd = self.draw("fillers", slot["id"])
+        words = sum(len(t.split()) for t in turns)
+        have = sum(len(FILLER_WORDS.findall(t)) for t in turns)
+        order = rnd.sample(range(len(turns)), len(turns))
+        for i in order:
+            if not words or have * 100 / words >= FILLERS_PER_100:
+                break
+            filler = rnd.choice(SPOKEN_FILLERS)
+            turns[i] = filler[0].upper() + filler[1:] + turns[i]
+            have += 1
+        text = "\n".join(f"{t['speaker']}: {said}" for t, said in zip(reply.get("turns", []), turns, strict=True))
         title = str(reply.get("title") or "Call")
         rec = self.base(
             spec, slot, text, self.owner["name"], writer, "Zoom" if spec["sub"] == "zoom" else "Recorder", None
