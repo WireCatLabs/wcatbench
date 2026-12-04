@@ -23,6 +23,7 @@ import json
 import os
 import shutil
 import sqlite3
+import subprocess  # nosec B404
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -47,7 +48,8 @@ from wcatbench.pipeline.memory_r2 import (
     Row,
     relocate_wrappers,
 )
-from wcatbench.pipeline.memory_r2_calls import READERS, SHELLS, MemoryView, install_shims, write_executable
+from wcatbench.pipeline.memory_r2_calls import MemoryView, write_executable
+from wcatbench.pipeline.memory_r3_calls import install_shims
 
 ROOT = r2.ROOT
 DATA = Path(os.environ.get("WCATBENCH_R3_DATA", str(ROOT / "data" / "v3")))
@@ -77,7 +79,6 @@ PROMPT = (
     "{as_of}\n\n{tool}\n\n{question}\n\nAnswer briefly and name the source: who wrote or said it, when and where. "
     "If you did not find it, say so."
 )
-STOP_MESSAGE = "The memory call limit is reached (10). Answer from what you have already found."
 KINDS_LIST = "chats, mail, calls, calendar, documents, notes, payments and tasks"
 TOOL_SENTENCE = {
     "wcat": f"My {KINDS_LIST} are in wcat (command `wcat`).",
@@ -106,7 +107,8 @@ ROWS = {
     "mem0-raw": Row("mem0-raw", "mem0", skill=True),
     "openviking-b": Row("openviking-b", "openviking", skill=True),
     # Memory Bank audit option B: the bank beside its kept sources, compared also with the ceiling.
-    "memory-bank-src": Row("memory-bank-src", "memory-bank-src", skill=True),
+    # No skill: Memory Bank ships its instructions as AGENTS.md and the guide files it names (VIEWS guides).
+    "memory-bank-src": Row("memory-bank-src", "memory-bank-src"),
 }
 MEM0_USER_SUFFIX = {"mem0-default": "-default", "mem0-raw": "-raw"}
 
@@ -123,11 +125,8 @@ VIEWS = {
         relative=("memory-bank", "raw", "AGENTS.md"),
         in_workspace=True,
         guides=BANK_GUIDES,
-        any_guide_reader=True,
     ),
 }
-# Files the ceiling never sees: the import list names record ids, and the Slack seed is WireCat's own format (DEV-S).
-WCAT_ONLY_CLIS = frozenset({"slk"})
 
 
 def prompt_hash() -> str:
@@ -145,11 +144,16 @@ def imports_of(native: Path) -> list[dict[str, Any]]:
 
 
 def wcat_only(native: Path) -> set[str]:
-    """Paths (relative to native/<size>) only wcat reads: the import list and the WireCat Slack seeds."""
+    """Paths (relative to native/<size>) only wcat reads: the import list, and every imported file whose records a
+    user-format twin (an entry with no command) also holds. Those are WireCat's own formats made from that twin (the
+    Slack seed beside the Slack export, the transaction and event templates beside the bank statement and call log),
+    not files a user's apps export."""
+    entries = imports_of(native)
+    in_twins = {str(r) for e in entries if not e.get("command") for r in e.get("records") or []}
     out = {"imports.json"}
-    for entry in imports_of(native):
-        command = entry.get("command") or []
-        if command and command[0] in WCAT_ONLY_CLIS and entry.get("path"):
+    for entry in entries:
+        records = {str(r) for r in entry.get("records") or []}
+        if entry.get("command") and entry.get("path") and records and records <= in_twins:
             out.add(str(entry["path"]))
     return out
 
@@ -225,11 +229,11 @@ def header(record: dict[str, Any]) -> str:
     where = str(record.get("source") or "")
     who = str(record.get("author") or "")
     if kind == "mail":
-        lines = [f"{when} · email \"{meta.get('subject') or ''}\"", f"From: {who}", f"To: {meta.get('to') or ''}"]
+        lines = [f'{when} · email "{meta.get("subject") or ""}"', f"From: {who}", f"To: {meta.get('to') or ''}"]
         if meta.get("cc"):
             lines.append(f"Cc: {meta['cc']}")
         return "\n".join(lines)
-    label = {"message": f"{sub or 'chat'} \"{where}\""}.get(kind, f"{kind} \"{where}\"" if where else kind)
+    label = {"message": f'{sub or "chat"} "{where}"'}.get(kind, f'{kind} "{where}"' if where else kind)
     return f"{when} · {label} · {who}" if who else f"{when} · {label}"
 
 
@@ -268,9 +272,9 @@ def units(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
                         "date": first["timestamp"][:10],
                         "kind": first["kind"],
                         "source": str(first.get("source") or "")[:200],
-                        "authors": ", ".join(dict.fromkeys(str(r.get("author") or "") for r in part if r.get("author")))[
-                            :200
-                        ],
+                        "authors": ", ".join(
+                            dict.fromkeys(str(r.get("author") or "") for r in part if r.get("author"))
+                        )[:200],
                     },
                 }
             )
@@ -363,11 +367,10 @@ class R3Round(R2Round):
             "mem0": f"{RELAY_INSIDE}/mem0",
             "ov": f"{RELAY_INSIDE}/ov",
         }
-        if (PYX / "bin" / "python3").exists():
-            real |= {"python3": f"{PYX_INSIDE}/bin/python3", "python": f"{PYX_INSIDE}/bin/python3"}
-        install_shims(
-            self.SHIM_DIR, "/opt/wcat/node_modules/.bin", real=real, stop=STOP_MESSAGE, guide_readers=READERS | SHELLS
-        )
+        if not (PYX / "bin" / "python3").exists():
+            raise PermanentError(f"no python venv at {PYX}: run `round.py tools` first (the ceiling needs it)")
+        real |= {"python3": f"{PYX_INSIDE}/bin/python3", "python": f"{PYX_INSIDE}/bin/python3"}
+        install_shims(self.SHIM_DIR, "/opt/wcat/node_modules/.bin", real)
         write_executable(self.SHIM_DIR / "hermes", r2.HERMES_LAUNCHER)
 
     def tool_sentence(self, row: Row) -> str:
@@ -390,7 +393,7 @@ class R3Round(R2Round):
         return ((self.PREFIX, "/opt/wcat"), (WCAT_BIN, "/opt/wcat/node_modules/.bin"))
 
     def row_mounts(self, row: Row) -> tuple[tuple[Path, str], ...]:
-        common = ((PYX, PYX_INSIDE),) if PYX.exists() else ()
+        common = ((PYX, PYX_INSIDE),)
         if row.kind == "archive":
             return (*common, (self.ceiling_root(), ARCHIVE_INSIDE))
         if row.kind == "memory-bank-src":
@@ -457,11 +460,57 @@ class R3Round(R2Round):
             with transcript(trial) as home:
                 result["r3"] = self.counter(row, qid, home / "state.db", result)
             result["prompt_version"] = PROMPT_VERSION
+            # Round 2 checked for wcat's skill in every row; each row is checked for its own (HAR-17).
+            result["own_skill"] = own_skill(row)
+            result["skill_in_index"] = bool(result["own_skill"]) and result["own_skill"] in result.get(
+                "skills_index", []
+            )
             (trial / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2))
         if (trial / "hermes-home-after").exists():
             result["pruned"] = prune(trial)
             (trial / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2))
         return result
+
+
+def own_skill(row: Row) -> str:
+    """The skill name a row ships with, as Hermes lists it (its folder name); empty for a row without one."""
+    if not row.skill:
+        return ""
+    return "wcat" if row.kind == "wcat" else r2.RIVAL_SKILLS[row.kind].name
+
+
+def skill_problems(results: list[dict[str, Any]]) -> list[str]:
+    """Every session of a row with a skill had that skill in Hermes' index; no row without one had wcat's."""
+    out = []
+    for r in results:
+        row = ROWS[r["row"]]
+        if row.skill and not r.get("skill_in_index"):
+            out.append(f"{r['row']}/{r['question']}: its skill {own_skill(row)} is not in the Hermes skill index")
+        if not row.skill and "wcat" in (r.get("skills_index") or []):
+            out.append(f"{r['row']}/{r['question']}: wcat's skill is in the index of a row without it")
+    return out
+
+
+# Every row's python: the ceiling reads .docx and .xlsx with these (DESIGN 3, REV-7); one venv keeps rows equal.
+PYX_PACKAGES = (
+    "python-docx==1.2.0",
+    "openpyxl==3.1.5",
+    "lxml==6.2.1",
+    "et-xmlfile==2.0.0",
+    "typing-extensions==4.16.0",
+)
+
+
+def build_pyx(into: Path = PYX, python: str = "/usr/bin/python3") -> dict[str, Any]:
+    """A venv on the system python (the jail mounts /usr) with pinned packages; the one step with network."""
+    if not (into / "bin" / "python3").exists():
+        subprocess.run(["uv", "venv", "--python", python, str(into)], check=True, capture_output=True)  # noqa: S603, S607  # nosec
+    subprocess.run(  # noqa: S603  # nosec B603
+        ["uv", "pip", "install", "--python", str(into / "bin" / "python3"), *PYX_PACKAGES],  # noqa: S607
+        check=True,
+        capture_output=True,
+    )
+    return {"venv": str(into), "packages": list(PYX_PACKAGES)}
 
 
 def relocated_bin(prefix: Path, into: Path) -> Path:
@@ -473,7 +522,7 @@ def relocated_bin(prefix: Path, into: Path) -> Path:
         if entry.is_symlink():
             if target.is_symlink() or target.exists():
                 target.unlink()
-            target.symlink_to(os.readlink(entry))
+            target.symlink_to(entry.readlink())
         elif entry.is_file():
             write_executable(target, entry.read_text(errors="replace"))
     relocate_wrappers(into, prefix)

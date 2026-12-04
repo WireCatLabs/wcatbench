@@ -1,5 +1,6 @@
 """Round 3 steps on one size (configs/rounds/memory-r3.yml). Each step skips what it already finished.
 
+  uv run python -I scripts/memory-r3/round.py tools    --size 1x
   uv run python -I scripts/memory-r3/round.py view     --size 1x --set dev
   uv run python -I scripts/memory-r3/round.py build    --size 1x [--pilot]
   uv run python -I scripts/memory-r3/round.py sg-store --size 1x --set dev --rows wcat-b,ceiling
@@ -56,7 +57,7 @@ def view_of(args: argparse.Namespace) -> Path:
 
 
 def heldout(args: argparse.Namespace) -> bool:
-    return args.set == "heldout"
+    return bool(args.set == "heldout")
 
 
 def agent() -> HermesAgent:
@@ -166,7 +167,9 @@ def stage(args: argparse.Namespace, agent_: Any = None, judge: Any = None) -> in
     stored = sg_store(args, round_, rows, folder / "sg-store")
     blocked += [f"SG-store: {row}" for row, r in stored["rows"].items() if not r["passed"]]
     if blocked:
-        (folder / "BLOCKED.md").write_text("# Stage blocked before any session\n\n" + "".join(f"- {b}\n" for b in blocked))
+        (folder / "BLOCKED.md").write_text(
+            "# Stage blocked before any session\n\n" + "".join(f"- {b}\n" for b in blocked)
+        )
         print("\n".join(blocked))
         return 2
     try:
@@ -180,15 +183,20 @@ def stage(args: argparse.Namespace, agent_: Any = None, judge: Any = None) -> in
     (folder / "blind-map.json").write_text(json.dumps(mapping, ensure_ascii=False, indent=1))
     raw = (judge or judge3.judge_all)(sheets, folder / "verdicts")
     verdicts = {
-        name: {(mapping[v["question"]][v["letter"]], v["question"]): v for v in items if v["letter"] in mapping[v["question"]]}
+        name: {
+            (mapping[v["question"]][v["letter"]], v["question"]): v
+            for v in items
+            if v["letter"] in mapping[v["question"]]
+        }
         for name, items in raw.items()
     }
-    answerable = {q for q in questions if bank.slot(q).get("answerable", True)}
+    answerable = {q for q in questions if bank.answerable(q)}
     scored = report3.outcomes([verdicts], [report3.third_reads(folder / "third-reads.jsonl")])
-    tables = {
+    tables: dict[str, Any] = {
         "splits": report3.split_scores(results, scored, answerable, rows, wrong=report3.confidently_wrong([verdicts])),
         "judge_splits": len(report3.splits(verdicts)),
         "sg_store": stored,
+        "skills": r3.skill_problems(results),
     }
     config = setup_.GateConfig.load(GATES)
     if len(questions) <= config.pilot_questions:
@@ -197,10 +205,18 @@ def stage(args: argparse.Namespace, agent_: Any = None, judge: Any = None) -> in
             with r3.transcript(round_.trial(r3.ROWS[r["row"]], r["question"])) as home:
                 replies[(r["row"], r["question"])] = "\n".join(r3.tool_outputs(home / "state.db"))
         waived = {row: config.waiver(row, "pilot") for row in rows if config.waiver(row, "pilot")}
-        pilot = setup_.pilot_record(folder, str(round_.dataset), results, verdicts, replies, answerable, config.bounds, waived)
+        pilot = setup_.pilot_record(
+            folder, str(round_.dataset), results, verdicts, replies, answerable, config.bounds, waived
+        )
+        for row, record in pilot["rows"].items():
+            missing = [p for p in tables["skills"] if p.startswith(f"{row}/")]
+            record["checks"].append({"name": "the row's own skill in the index", "ok": not missing, "detail": missing})
+            record["passed"] = bool(record.get("waived")) or all(c["ok"] for c in record["checks"])
         (folder / "pilot.json").write_text(json.dumps(pilot, ensure_ascii=False, indent=1))
         tables["pilot"] = pilot
-        print(f"pilot {pilot['run']}: a fresh reviewer writes {folder / 'PILOT-REVIEW.md'} (reviewer, run id, GO per row)")
+        print(
+            f"pilot {pilot['run']}: a fresh reviewer writes {folder / 'PILOT-REVIEW.md'} (reviewer, run id, GO per row)"
+        )
     (folder / "tables.json").write_text(json.dumps(tables, ensure_ascii=False, indent=1, default=str))
     print(folder / "tables.json")
     return 0
@@ -211,6 +227,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "step",
         choices=[
+            "tools",
             "view",
             "build",
             "sg-store",
@@ -229,7 +246,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--questions", default="")
     parser.add_argument("--name", default="pilot", help="stage: the run's folder name")
     args = parser.parse_args(argv)
-    if args.step == "view":
+    if args.step == "tools":
+        print(json.dumps(r3.build_pyx(), indent=1))
+    elif args.step == "view":
         print(r3.dataset_view(corpus_of(args.size), questions_of(args.set), view_of(args)))
     elif args.step == "build":
         print(json.dumps(round_of(args).build(), ensure_ascii=False)[:2000])

@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from zoneinfo import ZoneInfo
 
 from wcatbench.pipeline import memory_r2_archive as archive
@@ -501,10 +501,10 @@ def parse_reply(text: str) -> dict[str, Any]:
 
 
 def claude_judge(
-    sheet: dict[str, Any], model: str = CLAUDE_MODEL, timeout: int = 900, text: Path = JUDGE_TEXT
+    sheet: dict[str, Any], model: str = CLAUDE_MODEL, timeout: int = 900, judge_text: Path = JUDGE_TEXT
 ) -> dict[str, Any]:
     cwd = empty_dir("claude")
-    argv = ["claude", *CLAUDE_FLAGS, "--model", model, "--system-prompt", text.read_text()]
+    argv = ["claude", *CLAUDE_FLAGS, "--model", model, "--system-prompt", judge_text.read_text()]
     started = time.monotonic()
     done = subprocess.run(  # noqa: S603  # nosec B603
         argv,
@@ -540,13 +540,17 @@ def claude_judge(
 
 
 def gpt_judge(
-    sheet: dict[str, Any], model: str = GPT_MODEL, effort: str = "medium", timeout: int = 900, text: Path = JUDGE_TEXT
+    sheet: dict[str, Any],
+    model: str = GPT_MODEL,
+    effort: str = "medium",
+    timeout: int = 900,
+    judge_text: Path = JUDGE_TEXT,
 ) -> dict[str, Any]:
     cwd = empty_dir("codex")
     out = cwd.parent / f"{cwd.name}.last.txt"
     argv = [*CODEX_CMD, *CODEX_FLAGS, "-C", str(cwd), "-m", model, "-c", f'model_reasoning_effort="{effort}"']
     argv += ["-o", str(out), "-"]
-    prompt = text.read_text() + "\n\n## Sheet\n\n" + json.dumps(sheet, ensure_ascii=False, indent=1)
+    prompt = judge_text.read_text() + "\n\n## Sheet\n\n" + json.dumps(sheet, ensure_ascii=False, indent=1)
     started = time.monotonic()
     done = subprocess.run(  # noqa: S603  # nosec B603
         argv, input=prompt, capture_output=True, text=True, cwd=cwd, timeout=timeout, check=False
@@ -585,17 +589,17 @@ def judge_all(
     into: Path,
     judges: tuple[str, ...] = ("claude", "gpt"),
     workers: int = JUDGE_WORKERS,
-    text: Path = JUDGE_TEXT,
+    judge_text: Path = JUDGE_TEXT,
 ) -> dict[str, list[dict[str, Any]]]:
     """Each judge over every sheet, `workers` calls at a time per judge; a verdict file per judge and sheet, so a
-    restart skips what is done. `text` is the round's frozen judge text."""
+    restart skips what is done. `judge_text` is the round's frozen judge text."""
     todo = []
     for name in judges:
         (into / name).mkdir(parents=True, exist_ok=True)
         todo += [(name, sheet) for sheet in sheets if not (into / name / f"{sheet['question']}.json").exists()]
     pools = {name: ThreadPoolExecutor(max_workers=workers) for name in judges}
     try:
-        futures = [pools[name].submit(judge_one, name, sheet, into / name, BACKOFF, text) for name, sheet in todo]
+        futures = [pools[name].submit(judge_one, name, sheet, into / name, BACKOFF, judge_text) for name, sheet in todo]
         for future in as_completed(futures):
             future.result()
     finally:
@@ -612,10 +616,10 @@ def judge_all(
 
 
 def judge_one(
-    name: str, sheet: dict[str, Any], folder: Path, waits: tuple[int, ...] = BACKOFF, text: Path = JUDGE_TEXT
+    name: str, sheet: dict[str, Any], folder: Path, waits: tuple[int, ...] = BACKOFF, judge_text: Path = JUDGE_TEXT
 ) -> None:
     """One judge call; a refusal for a limit waits and retries, then stops the stage."""
-    call = JUDGES[name] if text == JUDGE_TEXT else partial(JUDGES[name], text=text)
+    call = JUDGES[name] if judge_text == JUDGE_TEXT else partial(cast(Any, JUDGES[name]), judge_text=judge_text)
     for wait in (*waits, None):
         try:
             reply = call(sheet)

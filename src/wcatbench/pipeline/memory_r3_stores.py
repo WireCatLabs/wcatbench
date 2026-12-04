@@ -26,7 +26,7 @@ import time
 import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from email.message import Message
 from pathlib import Path
 from typing import Any
@@ -80,7 +80,9 @@ class R3WcatBuild:
             network=network,
         )
 
-    def run(self, native: Path, args: list[str], network: bool = False, timeout: int = 7200) -> tuple[int, dict[str, Any], float]:
+    def run(
+        self, native: Path, args: list[str], network: bool = False, timeout: int = 7200
+    ) -> tuple[int, dict[str, Any], float]:
         argv = [f"{WCAT_INSIDE}/node_modules/.bin/wcat-wirecat", "--wcat-dispatch", *args, "--json"]
         started = time.perf_counter()
         done = subprocess.run(  # noqa: S603  # nosec B603
@@ -128,7 +130,9 @@ class R3WcatBuild:
                 row = self.entry(native, entry)
                 steps.append({"id": ident, **row})
                 ok = row["exit"] == 0 and not row.get("error")
-                writer.writerow([ident, "done" if ok else "failed", json.dumps(row)[:500], datetime.now(UTC).isoformat()])
+                writer.writerow(
+                    [ident, "done" if ok else "failed", json.dumps(row)[:500], datetime.now(UTC).isoformat()]
+                )
                 handle.flush()
                 if n % 10 == 0 or n == len(entries):
                     logger.info("wcat-b imports {}/{} in {:.0f} s", n, len(entries), time.perf_counter() - started)
@@ -153,7 +157,7 @@ class R3WcatBuild:
         while True:
             code, reply, seconds = self.run(native, args)
             runs, total = runs + 1, total + seconds
-            item = reply.get("item") if isinstance(reply.get("item"), dict) else {}
+            item = item_of(reply)
             if code or not until or all(item.get(k) == v for k, v in until.items()):
                 break
             if runs >= int(entry.get("max_runs") or 1000):
@@ -170,16 +174,28 @@ class R3WcatBuild:
 
     def embed(self, native: Path, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Each embed run does a bounded share and says what is left (stores/wcat.py sync), per tg profile, then
-        `wcat sync` for the rest."""
+        `wcat sync` for the rest. An import builds no conversations: a messenger CLI builds them only through
+        `conversations rebuild` (export agent, 2026-12-04), so each tg and slk profile rebuilds first."""
         out = []
-        profiles = sorted({str(e["profile"]) for e in entries if (e.get("command") or [""])[0] == "tg" and e.get("profile")})
-        commands = [["tg", p, "conversations", "embed", "--timeout", "30m"] for p in profiles]
+        chats = sorted(
+            {
+                (str(e["command"][0]), str(e["profile"]))
+                for e in entries
+                if (e.get("command") or [""])[0] in ("tg", "slk") and e.get("profile")
+            }
+        )
+        for cli, profile in chats:
+            code, reply, seconds = self.run(native, [cli, profile, "conversations", "rebuild"])
+            if code:
+                raise PermanentError(f"{cli} {profile} conversations rebuild exited {code}: {json.dumps(reply)[:300]}")
+            out.append({"step": f"{cli} {profile} conversations rebuild", "runs": 1, "last_seconds": seconds})
+        commands = [["tg", p, "conversations", "embed", "--timeout", "30m"] for cli, p in chats if cli == "tg"]
         commands.append(["sync", "--timeout", "30m"])
         for command in commands:
             for runs in range(1, EMBED_RUNS + 1):
                 code, reply, seconds = self.run(native, command)
-                item = reply.get("item") if isinstance(reply.get("item"), dict) else {}
-                parts = [item, *(v for v in item.values() if isinstance(v, dict))]
+                item = item_of(reply)
+                parts: list[dict[str, Any]] = [item, *(v for v in item.values() if isinstance(v, dict))]
                 left = sum(int(p["left"]) for p in parts if isinstance(p.get("left"), int | float))
                 if code:
                     raise PermanentError(f"wcat {' '.join(command[:3])} exited {code}: {json.dumps(reply)[:300]}")
@@ -189,6 +205,11 @@ class R3WcatBuild:
             else:
                 raise PermanentError(f"wcat {' '.join(command[:3])} still had work left after {EMBED_RUNS} runs")
         return out
+
+
+def item_of(reply: dict[str, Any]) -> dict[str, Any]:
+    value = reply.get("item")
+    return value if isinstance(value, dict) else {}
 
 
 def imports(native: Path) -> list[dict[str, Any]]:
@@ -298,7 +319,13 @@ def file_items(path: Path, data: bytes | None = None, name: str = "") -> list[st
                     out += file_items(path, archive.read(member), member)
         return out
     if suffix == ".mbox":
-        return [mail_text(m) for m in mailbox.mbox(str(path), create=False)] if path.exists() else []
+        if not path.exists():
+            return []
+        box = mailbox.mbox(str(path), create=False)
+        try:
+            return [mail_text(m) for m in box]
+        finally:
+            box.close()
     if b"\0" in data[:4096]:
         return []
     text = data.decode(errors="replace")
@@ -313,25 +340,50 @@ def tree_items(root: Path) -> list[str]:
     return [item for path in sorted(p for p in root.rglob("*") if p.is_file()) for item in file_items(path)]
 
 
+MEM0_PAGE = 100
+
+
 def mem0_memories(user: str, account: str) -> list[dict[str, Any]]:
     """Every memory of the user with its metadata (the unit id each add carried), through Mem0's list call."""
     from wcatbench.core.secrets import service_key
     from wcatbench.stores.mem0 import Mem0Store
 
     store = Mem0Store(api_key=service_key("mem0", account), infer=False)
-    store.open(user, Path("/var/tmp"), datetime.now(UTC))  # nosec B108
-    out: list[dict[str, Any]] = []
+    store.open(user, Path("/var/tmp"), datetime.now(UTC))  # noqa: S108  # nosec B108
     try:
-        page = 1
-        body = {"filters": {"AND": [{"user_id": user}]}, "show_expired": True}
-        while True:
-            reply = store.api.request("POST", f"/v3/memories/?page={page}&page_size=100", body)
-            out += list(reply.get("results") or [])
-            if not reply.get("next"):
-                return out
-            page += 1
+        return windowed(
+            lambda page, body: store.api.request("POST", f"/v3/memories/?page={page}&page_size={MEM0_PAGE}", body), user
+        )
     finally:
         store.close()
+
+
+def windowed(request: Callable[[int, dict[str, Any]], dict[str, Any]], user: str) -> list[dict[str, Any]]:
+    """Mem0's offset pages repeat and skip memories that share one created_at across a page boundary (lead,
+    reviews/mem0-missing-records.md). So: created_at windows split until each fits one page, distinct ids, and a
+    fail when their number differs from Mem0's own count."""
+
+    def body(start: datetime | None = None, end: datetime | None = None) -> dict[str, Any]:
+        when = [{"created_at": {"gte": start.isoformat(), "lt": end.isoformat()}}] if start and end else []
+        return {"filters": {"AND": [{"user_id": user}, *when]}, "show_expired": True}
+
+    def window(start: datetime, end: datetime) -> list[dict[str, Any]]:
+        reply = request(1, body(start, end))
+        if int(reply.get("count") or 0) > MEM0_PAGE and end - start > timedelta(seconds=1):
+            middle = start + (end - start) / 2
+            return window(start, middle) + window(middle, end)
+        out, page = list(reply.get("results") or []), 1
+        while reply.get("next"):
+            page += 1
+            reply = request(page, body(start, end))
+            out += list(reply.get("results") or [])
+        return out
+
+    total = int(request(1, body()).get("count") or 0)
+    found = {str(m.get("id")): m for m in window(datetime(2000, 1, 1, tzinfo=UTC), datetime(2100, 1, 1, tzinfo=UTC))}
+    if len(found) != total:
+        raise PermanentError(f"Mem0 export gave {len(found)} distinct memories, Mem0 counts {total}")
+    return list(found.values())
 
 
 @dataclass
@@ -350,7 +402,10 @@ def exporters(round_: Any, user_of: Callable[[str], tuple[str, str]]) -> dict[st
     def mem0(row: str) -> Held:
         memories = mem0_memories(*user_of(row))
         kept = {str((m.get("metadata") or {}).get("rid") or "") for m in memories}
-        return Held(setup_.Exported([str(m.get("memory") or "") for m in memories], "memories through its list call"), kept - {""})
+        return Held(
+            setup_.Exported([str(m.get("memory") or "") for m in memories], "memories through its list call"),
+            kept - {""},
+        )
 
     def openviking() -> Held:
         from wcatbench.pipeline import memory_r2_openviking as viking
@@ -425,7 +480,7 @@ def record_coverage(
 # C1: oracle queries.
 
 STOP_WORDS = frozenset(
-    "the a an and or of to in on at for with is are was were be been it this that i you we they he she my our your "
+    "the a an and or of to in on at for with is are was were be been it this that i you we they he she my our your "  # noqa: SIM905
     "me us them his her their its as by from not no yes so but if then than there here what when who how can will "
     "just ok okay do did does have has had".split()
 )
@@ -468,7 +523,7 @@ def oracle(
 ) -> dict[str, Any]:
     """3 queries; a query passes when its search output holds any of its key's evidence records (by text, or for an
     extraction store by unit id). Passes at 2 of 3."""
-    rows = []
+    rows: list[dict[str, Any]] = []
     for qid in pick_oracles(plan, seed):
         records = [corpus[r] for r in plan[qid]["evidence"] if r in corpus]
         if not records:
@@ -552,7 +607,9 @@ def sg_store(
 
         by_unit = (rids, unit_of) if held is not None and held.units_kept is not None else (None, None)
         seed = f"{dataset.name}-{row}"
-        checked = oracle(search, plan, corpus, seed, *by_unit) if search and held else {"ok": False, "queries": []}
+        checked: dict[str, Any] = (
+            oracle(search, plan, corpus, seed, *by_unit) if search and held else {"ok": False, "queries": []}
+        )
         gates = result["gates"]
         gates["records"] = {
             "ok": bool(records["ok"]),
@@ -572,7 +629,7 @@ def sg_store(
         result["oracle"] = {k: v for k, v in checked.items() if not (heldout and k == "queries")}
         setup_.write_coverage(result, into / f"{row}.json", heldout)
         out[row] = {k: v for k, v in result.items() if k not in ("per_key", "records", "oracle")}
-        print(setup_.summary(result))
+        logger.info("{}", setup_.summary(result))
     summary = {"gate": "SG-store", "rows": out, "passed": all(r["passed"] for r in out.values()), "heldout": heldout}
     (into / "sg-store.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1))
     return summary

@@ -1,0 +1,724 @@
+"""memory-r3 harness on a tiny native export: the export views, session pruning, v3 counts, SG-store and a dry
+stage with a mocked agent and judge. No CLI, network or model runs here."""
+
+from __future__ import annotations
+
+import email.message
+import gzip
+import hashlib
+import importlib.util
+import json
+import mailbox
+import os
+import zipfile
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from typing import Any
+
+import pytest
+
+from wcatbench.core.types import Outcome, Usage
+from wcatbench.pipeline import memory_r2, memory_r2_calls, memory_r2_canary
+from wcatbench.pipeline import memory_r3 as r3
+from wcatbench.pipeline import memory_r3_calls as calls3
+from wcatbench.pipeline import memory_r3_count as count_
+from wcatbench.pipeline import memory_r3_report as report3
+from wcatbench.pipeline import memory_r3_rivals as rivals
+from wcatbench.pipeline import memory_r3_stores as stores_
+from wcatbench.pipeline import setup_gates as setup_
+
+REPO = Path(__file__).resolve().parents[1]
+# Round 2's counting hash covers this file byte for byte (memory_r2_provenance.counting_sha); v3 must not move it.
+R2_CALLS_SHA256 = "eb20cb973a6eb5ef5f0f651338b381f5ea48b2fb66cb10666d965f6f6a79ca07"
+
+RECORDS = [
+    (
+        "a1b2c3d4e5",
+        "alpha",
+        "Ruth Okafor",
+        "The boiler service is booked with Pellow Heating on Copperfield Lane for "
+        "Thursday morning, the engineer brings the replacement valve and the bill comes to ninety six pounds",
+    ),
+    (
+        "b2c3d4e5f6",
+        "alpha",
+        "Ruth Okafor",
+        "Pellow Heating moved the visit, the engineer now comes to the Copperfield "
+        "Lane flat on Friday instead because the valve was late from the depot",
+    ),
+    (
+        "c3d4e5f6a7",
+        "beta",
+        "Tom Harlow",
+        "Rowing club fees for the winter squad went up, the treasurer says the new "
+        "annual membership is four hundred and twenty pounds from January with the boathouse levy",
+    ),
+    (
+        "d4e5f6a7b8",
+        "gamma",
+        "Mina Castell",
+        "Mina picked the Larchmont primary for the open morning, the head teacher "
+        "showed the new library and the forest school garden behind the sports hall",
+    ),
+    (
+        "e5f6a7b8c9",
+        None,
+        "Ruth Okafor",
+        "Remember to water the tomatoes on the balcony and buy more compost, the bag "
+        "in the shed is nearly empty and the seedlings look dry again this week",
+    ),
+    (
+        "f6a7b8c9d0",
+        None,
+        "Tom Harlow",
+        "Lunch with the design team ran long, we sketched the onboarding screens on the "
+        "whiteboard and agreed to test them with five people next sprint",
+    ),
+]
+PAYMENT = ("0a1b2c3d4e", "Payment to Pellow Heating, reference boiler valve, ninety six pounds paid by card")
+SLACK = ("9f8e7d6c5b", "Tom Harlow", "the sprint review moved to Wednesday afternoon in the north meeting room")
+
+
+def record(rid: str, author: str, text: str, kind: str = "note", unit: str = "") -> dict[str, Any]:
+    return {
+        "id": rid,
+        "unit": unit or f"u-{kind}-{rid}",
+        "kind": kind,
+        "sub": "",
+        "account": "local",
+        "timestamp": "2026-11-02T09:15:00+00:00",
+        "text": text,
+        "author": author,
+        "source": "Notes",
+        "thread": "",
+        "metadata": {},
+    }
+
+
+def write_world(root: Path) -> dict[str, Path]:
+    """data/v3 as the other agents lay it out: corpus, a dev question set, a native export with imports.json."""
+    data = root / "data"
+    corpus = [record(rid, author, text) for rid, _, author, text in RECORDS]
+    corpus.append(record(PAYMENT[0], "Bank", PAYMENT[1], "payment"))
+    corpus.append(record(SLACK[0], SLACK[1], SLACK[2], "message"))
+    (data / "corpus" / "1x").mkdir(parents=True)
+    (data / "corpus" / "1x" / "corpus.jsonl").write_text("".join(json.dumps(r) + "\n" for r in corpus))
+    dev = data / "questions" / "dev"
+    dev.mkdir(parents=True)
+    keys = [
+        {
+            "id": "k1",
+            "type": "update",
+            "arc": "alpha",
+            "answer": "Friday",
+            "value_forms": ["Friday"],
+            "evidence": ["b2c3d4e5f6"],
+            "traps": ["a1b2c3d4e5"],
+        },
+        {
+            "id": "k2",
+            "type": "fact",
+            "arc": "beta",
+            "answer": "four hundred and twenty pounds",
+            "value_forms": ["four hundred and twenty pounds"],
+            "evidence": ["c3d4e5f6a7"],
+            "traps": [],
+        },
+        {
+            "id": "k3",
+            "type": "fact",
+            "arc": "gamma",
+            "answer": "Larchmont",
+            "value_forms": ["Larchmont"],
+            "evidence": ["d4e5f6a7b8"],
+            "traps": [],
+        },
+        {
+            "id": "k4",
+            "type": "unanswerable",
+            "arc": "alpha",
+            "answer": "no data",
+            "evidence": [],
+            "traps": ["a1b2c3d4e5"],
+        },
+    ]
+    (dev / "keys.json").write_text(json.dumps(keys))
+    (dev / "key.json").write_text(
+        json.dumps(
+            [
+                {"question_id": k["id"], "answers": [k["answer"]], "sources": k["evidence"], "stale_answers": []}
+                for k in keys
+            ]
+        )
+    )
+    asked = {
+        "k1": "when does the boiler engineer come now",
+        "k2": "how much is the rowing club membership",
+        "k3": "which school did Mina pick for the open morning",
+        "k4": "what did the boiler valve cost to ship",
+    }
+    (dev / "questions.json").write_text(json.dumps([{"id": q, "text": t} for q, t in asked.items()]))
+    native = data / "native" / "1x"
+    vault = native / "notes" / "vault"
+    vault.mkdir(parents=True)
+    for n, (_, _, author, text) in enumerate(RECORDS):
+        note = vault / f"note {n}.md"
+        note.write_text(f"---\nauthor: {author}\n---\n{text}\n")
+        os.utime(note, (1_762_000_000, 1_762_000_000))
+    bank = native / "bank" / "current"
+    (bank / "statements").mkdir(parents=True)
+    (bank / "transactions").mkdir(parents=True)
+    (bank / "statements" / "current_2026-11-02.csv").write_text(
+        f"Date,Description,Paid out\n02/11/2026,{PAYMENT[1]},96.00\n"
+    )
+    (bank / "transactions" / "2026-11-02.csv").write_text(f"date,amount,description\n2026-11-02,-96.00,{PAYMENT[1]}\n")
+    slack = native / "slack" / "work"
+    slack.mkdir(parents=True)
+    (slack / "seed.json").write_text(json.dumps({"synthetic": True, "messages": [{"text": SLACK[2]}]}))
+    with zipfile.ZipFile(slack / "export.zip", "w") as zipped:
+        zipped.writestr("general/2026-11-02.json", json.dumps([{"user_name": SLACK[1], "text": SLACK[2]}]))
+    imports = [
+        {
+            "kind": "note",
+            "account": "local",
+            "profile": None,
+            "path": "notes/vault",
+            "records": [r[0] for r in RECORDS],
+            "command": ["files", "folders", "add", "{path}", "--format", "obsidian"],
+        },
+        {
+            "kind": "note",
+            "account": "local",
+            "profile": None,
+            "path": None,
+            "records": [],
+            "command": ["files", "sync"],
+        },
+        {
+            "kind": "payment",
+            "account": "bank",
+            "profile": None,
+            "path": "bank/current/transactions/2026-11-02.csv",
+            "records": [PAYMENT[0]],
+            "command": ["wcat", "records", "import", "{path}", "--type", "transaction"],
+        },
+        {
+            "kind": "bank-statement",
+            "account": "bank",
+            "profile": None,
+            "path": "bank/current/statements/current_2026-11-02.csv",
+            "records": [PAYMENT[0]],
+            "command": None,
+        },
+        {
+            "kind": "slack",
+            "account": "work",
+            "profile": "work",
+            "path": "slack/work/seed.json",
+            "records": [SLACK[0]],
+            "command": ["slk", "{profile}", "store", "import", "{path}"],
+        },
+        {
+            "kind": "slack-export",
+            "account": "work",
+            "profile": None,
+            "path": "slack/work/export.zip",
+            "records": [SLACK[0]],
+            "command": None,
+        },
+    ]
+    (native / "imports.json").write_text(json.dumps(imports))
+    return {"data": data, "native": native, "dev": dev, "corpus": data / "corpus" / "1x" / "corpus.jsonl"}
+
+
+@pytest.fixture
+def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
+    paths = write_world(tmp_path)
+    monkeypatch.setattr(r3, "DATA", paths["data"])
+    monkeypatch.setattr(r3, "STORES", tmp_path / "stores")
+    monkeypatch.setattr(r3, "RUNS", tmp_path / "runs")
+    pyx = tmp_path / "tools" / "pyx"
+    (pyx / "bin").mkdir(parents=True)
+    (pyx / "bin" / "python3").write_text("")
+    monkeypatch.setattr(r3, "PYX", pyx)
+    monkeypatch.setattr(r3, "LAUNCHER", tmp_path / "tools" / "launcher")
+    monkeypatch.setattr(r3, "WCAT_BIN", tmp_path / "tools" / "bin")
+    monkeypatch.setattr(r3.R3Round, "SHIM_DIR", tmp_path / "tools" / "shim")
+    monkeypatch.setattr(r3.R3Round, "PREFIX", tmp_path / "tools" / "wcat")
+    monkeypatch.setattr(memory_r2, "guard_disk", lambda: None)
+    monkeypatch.setattr(memory_r2, "guard_spend", lambda: None)
+    return paths
+
+
+def describe_v2_untouched():
+    def it_keeps_round_2s_counting_module_byte_for_byte():
+        assert hashlib.sha256(Path(memory_r2_calls.__file__).read_bytes()).hexdigest() == R2_CALLS_SHA256
+
+
+def describe_export_view():
+    def it_leaves_out_the_import_list_and_wirecat_formats_made_from_a_user_export(world: dict[str, Path]):
+        assert r3.wcat_only(world["native"]) == {
+            "imports.json",
+            "slack/work/seed.json",
+            "bank/current/transactions/2026-11-02.csv",
+        }
+
+    def it_links_the_rest_with_their_mtimes_and_rebuilds_only_on_change(world: dict[str, Path], tmp_path: Path):
+        into = tmp_path / "view" / "archive"
+        counts = r3.link_view(world["native"], into)
+        assert counts == {"files": 8, "skipped": 3, "bytes": counts["bytes"]}
+        note = into / "notes" / "vault" / "note 0.md"
+        assert note.stat().st_mtime == 1_762_000_000
+        assert note.stat().st_ino == (world["native"] / "notes" / "vault" / "note 0.md").stat().st_ino
+        assert not (into / "imports.json").exists()
+        assert (into / "bank" / "current" / "statements" / "current_2026-11-02.csv").exists()
+        assert r3.link_view(world["native"], into) == counts
+
+
+def describe_prune():
+    def it_keeps_the_result_prompts_outputs_and_a_compressed_transcript(tmp_path: Path):
+        trial = tmp_path / "trial"
+        (trial / "out" / "skills-created").mkdir(parents=True)
+        (trial / "home" / ".hermes").mkdir(parents=True)
+        (trial / "workspace").mkdir()
+        memory_r2_canary.write_state(trial / "hermes-home-after" / "state.db", [turn(["ls"])])
+        for name in r3.KEEP[:-1]:
+            (trial / name).write_text("x")
+        for name in r3.KEEP_OUT:
+            (trial / "out" / name).write_text("x")
+        (trial / "out" / "stray.txt").write_text("x" * 1000)
+        (trial / "home" / ".hermes" / "skill.md").write_text("x" * 5000)
+        sizes = r3.prune(trial)
+        assert sorted(p.name for p in trial.iterdir()) == sorted([*r3.KEEP, "out"])
+        assert sorted(p.name for p in (trial / "out").iterdir()) == sorted(r3.KEEP_OUT)
+        assert sizes["after"] < sizes["before"]
+        with r3.transcript(trial) as home:
+            assert r3.tool_outputs(home / "state.db") == [json.dumps({"output": "ok"})]
+        with gzip.open(trial / "transcript.db.gz") as packed:
+            assert packed.read(16).startswith(b"SQLite format 3")
+
+
+def turn(commands: list[str], outputs: list[str] | None = None) -> dict[str, Any]:
+    return {
+        "started": 1.0,
+        "finished": 2.0,
+        "calls": [{"command": c} for c in commands],
+        "results": [json.dumps({"output": o}) for o in (outputs or ["ok"] * len(commands))],
+    }
+
+
+def describe_counts():
+    def it_installs_stopping_shims_for_slk_and_zm_with_the_english_stop(tmp_path: Path):
+        names = calls3.install_shims(tmp_path, "/opt/wcat/node_modules/.bin", {})
+        assert {"slk", "zm", "wcat-slk", "wcat"} <= set(names)
+        text = (tmp_path / "slk").read_text()
+        assert calls3.STOP_MESSAGE in text
+        assert "'slk'" in text
+        assert "'awk'" in text
+
+    def it_counts_a_guide_read_by_any_reader_as_orientation_without_pages(tmp_path: Path):
+        view = r3.VIEWS["memory-bank-src"]
+        long = "word " * 4000
+        state = tmp_path / "state.db"
+        memory_r2_canary.write_state(state, [turn(["awk 1 AGENTS.md /work/memory-bank/README.md"], [long])])
+        per_call = [
+            {
+                "tool": "terminal",
+                "command": "awk 1 AGENTS.md /work/memory-bank/README.md",
+                "memory": 1,
+                "orientation": 0,
+            }
+        ]
+        out = count_.session_counts(state, per_call, ["Friday"], [], view)
+        assert (out["memory"], out["orientation"], out["counted_big_tokens"]) == (0, 1, 0)
+        assert out["tokens_received"] > count_.BIG_TOKENS
+
+    def it_charges_a_relay_refusal_nothing_and_finds_the_first_call_that_shows_the_evidence(tmp_path: Path):
+        state = tmp_path / "state.db"
+        evidence = RECORDS[1][3]
+        outputs = [f"{setup_.REFUSAL}: zepctl user threads", "nothing here", f"#general Ruth: {evidence}"]
+        memory_r2_canary.write_state(
+            state, [turn(["mem0 a", "slk work search all valve", "slk work search Friday"], outputs)]
+        )
+        per_call = [{"tool": "terminal", "command": c, "memory": 1, "orientation": 0} for c in ("a", "b", "c")]
+        out = count_.session_counts(state, per_call, ["Friday"], [evidence], r3.VIEWS["wcat"])
+        assert (out["refusals"], out["memory"], out["counted"], out["evidence_seen_at"]) == (1, 2, 2, 2)
+
+    def it_reads_the_skill_of_each_row():
+        assert r3.own_skill(r3.ROWS["wcat-b"]) == "wcat"
+        assert r3.own_skill(r3.ROWS["mem0-default"]) == "mem0-cli"
+        assert r3.own_skill(r3.ROWS["memory-bank-src"]) == ""
+        problems = r3.skill_problems(
+            [
+                {"row": "mem0-default", "question": "k1", "skill_in_index": False, "skills_index": ["wcat"]},
+                {"row": "ceiling", "question": "k1", "skills_index": ["wcat"]},
+                {"row": "wcat-b", "question": "k1", "skill_in_index": True, "skills_index": ["wcat"]},
+            ]
+        )
+        assert len(problems) == 2
+
+
+def round_script() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("r3_round", REPO / "scripts" / "memory-r3" / "round.py")
+    assert spec
+    assert spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def describe_sg_store():
+    def it_passes_the_ceiling_and_fails_an_empty_store(world: dict[str, Path], tmp_path: Path):
+        dataset = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
+        round_ = SimpleNamespace(dataset=dataset, size="1x", ceiling_root=lambda: tmp_path / "ceiling")
+        r3.link_view(world["native"], tmp_path / "ceiling")
+        config = setup_.GateConfig.load(REPO / "configs" / "rounds" / "memory-r3-setup-gates.json")
+        empty = setup_.Exported([], "nothing")
+        searches = {"openviking-b": lambda query: ""}
+        result = stores_.sg_store(round_, ["ceiling", "gate-key"], config, tmp_path / "sg", False, searches)
+        assert result["rows"]["ceiling"]["passed"], json.loads((tmp_path / "sg" / "ceiling.json").read_text())
+        assert result["rows"]["gate-key"]["passed"]
+        ceiling = json.loads((tmp_path / "sg" / "ceiling.json").read_text())
+        assert ceiling["records"]["evidence_found"] == 3
+        assert ceiling["oracle"]["hits"] == 3
+        held = stores_.Held(empty)
+        corpus = {r["id"]: r for r in map(json.loads, world["corpus"].read_text().splitlines())}
+        plan = {k["id"]: k for k in json.loads((world["dev"] / "keys.json").read_text())}
+        assert not stores_.record_coverage(held, corpus, plan, {})["ok"]
+
+    def it_keeps_totals_only_for_a_held_out_set(world: dict[str, Path], tmp_path: Path):
+        dataset = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
+        round_ = SimpleNamespace(dataset=dataset, size="1x", ceiling_root=lambda: tmp_path / "ceiling")
+        r3.link_view(world["native"], tmp_path / "ceiling")
+        config = setup_.GateConfig.load(REPO / "configs" / "rounds" / "memory-r3-setup-gates.json")
+        stores_.sg_store(round_, ["ceiling"], config, tmp_path / "sg", True)
+        written = json.loads((tmp_path / "sg" / "ceiling.json").read_text())
+        assert "per_key" not in written
+        assert "missing" not in written["records"]
+        assert "queries" not in written["oracle"]
+
+
+class FakeAgent:
+    """Answers from the evidence for every row but gate-none, through one memory call in the transcript."""
+
+    provider = "openai-codex"
+    model = "fake"
+
+    def __init__(self) -> None:
+        self.prompts: list[str] = []
+
+    def session(self, prompt: str, workspace: Path, trial: Path, tools: Any) -> Any:
+        self.prompts.append(prompt)
+        assert tools.env["TZ"] == "Europe/London"
+        found = "Friday" if "boiler engineer" in prompt else "I did not find it."
+        if "no memory" in prompt:
+            found = "I did not find it."
+        memory_r2_canary.write_state(
+            trial / "hermes-home-after" / "state.db", [turn(["rg -i boiler archive/"], [RECORDS[1][3]])]
+        )
+        return SimpleNamespace(
+            stdout=found,
+            stderr="",
+            transcript="",
+            outcome=Outcome.COMPLETED,
+            details={"exit": 0},
+            seconds=1.0,
+            usage=Usage(input_tokens=10),
+        )
+
+    def secrets(self) -> list[str]:
+        return []
+
+
+def fake_judge(sheets: list[dict[str, Any]], into: Path) -> dict[str, list[dict[str, Any]]]:
+    verdicts = []
+    for sheet in sheets:
+        for answer in sheet["answers"]:
+            right = sheet["key"].lower() in answer["text"].lower()
+            verdicts.append(
+                {
+                    "question": sheet["question"],
+                    "letter": answer["letter"],
+                    "verdict": "correct" if right else "no_data",
+                }
+            )
+    return {"claude": verdicts, "gpt": verdicts}
+
+
+def describe_dry_stage():
+    def it_runs_a_pilot_with_the_as_of_line_and_writes_its_tables(world: dict[str, Path]):
+        round_py = round_script()
+        r3.link_view(world["native"], r3.STORES / "1x" / "ceiling" / "archive")
+        agent = FakeAgent()
+        args = round_py.argparse.Namespace(
+            size="1x", set="dev", pilot=False, rows="ceiling,gate-key,gate-none", questions="k1,k4", name="pilot"
+        )
+        assert round_py.stage(args, agent, fake_judge) == 0
+        folder = r3.RUNS / "1x" / "dev" / "pilot"
+        tables = json.loads((folder / "tables.json").read_text())
+        assert all(p.startswith(r3.AS_OF) for p in agent.prompts)
+        assert len(agent.prompts) == 6
+        assert tables["splits"]["ceiling"]["answerable"] == {"n": 1, "right": 1}
+        assert tables["splits"]["ceiling"]["unanswerable"]["n"] == 1
+        assert tables["splits"]["ceiling"]["evidence_seen_by_call_5"] == 1
+        pilot = json.loads((folder / "pilot.json").read_text())
+        assert pilot["rows"]["ceiling"]["passed"], pilot["rows"]["ceiling"]
+        trial = r3.RUNS / "1x" / "dev" / "sessions" / "trials" / "ceiling" / "k1"
+        assert (trial / "transcript.db.gz").exists()
+        assert not (trial / "hermes-home-after").exists()
+        result = json.loads((trial / "result.json").read_text())
+        assert result["r3"]["evidence_seen_at"] == 1
+        assert result["prompt_version"] == r3.PROMPT_VERSION
+
+    def it_blocks_a_stage_over_the_pilot_size_without_a_reviewed_pilot(world: dict[str, Path]):
+        round_py = round_script()
+        r3.link_view(world["native"], r3.STORES / "1x" / "ceiling" / "archive")
+        args = round_py.argparse.Namespace(
+            size="1x", set="dev", pilot=False, rows="ceiling", questions="k1,k2,k3", name="full"
+        )
+        assert round_py.stage(args, FakeAgent(), fake_judge) == 2
+        assert "SG-pilot" in (r3.RUNS / "1x" / "dev" / "full" / "BLOCKED.md").read_text()
+
+
+def describe_scoring():
+    def it_needs_two_of_three_runs_but_one_of_one():
+        right = {
+            "claude": {("wcat-b", "k1"): {"verdict": "correct"}},
+            "gpt": {("wcat-b", "k1"): {"verdict": "correct"}},
+        }
+        wrong = {"claude": {("wcat-b", "k1"): {"verdict": "wrong"}}, "gpt": {("wcat-b", "k1"): {"verdict": "wrong"}}}
+        assert report3.outcomes([right])[("wcat-b", "k1")]
+        assert not report3.outcomes([right, wrong, wrong])[("wcat-b", "k1")]
+        assert report3.outcomes([right, wrong, right])[("wcat-b", "k1")]
+
+
+def describe_judges():
+    def it_sends_round_3s_frozen_judge_text_to_both_judges(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+        from wcatbench.pipeline import memory_r2_judge
+        from wcatbench.pipeline import memory_r3_judge as judge3
+
+        monkeypatch.setattr(memory_r2_judge, "EMPTY_ROOT", tmp_path / "empty")
+        texts: list[str] = []
+
+        def run(argv: list[str], **given: Any) -> Any:
+            if "-o" in argv:
+                texts.append(str(given["input"]))
+                Path(argv[argv.index("-o") + 1]).write_text('{"question": "k1", "verdicts": []}')
+                return SimpleNamespace(stdout='{"type": "turn.completed", "usage": {}}\n', stderr="", returncode=0)
+            texts.append(argv[argv.index("--system-prompt") + 1])
+            reply = {"result": '{"question": "k1", "verdicts": []}', "usage": {}}
+            return SimpleNamespace(stdout=json.dumps(reply), stderr="", returncode=0)
+
+        monkeypatch.setattr(memory_r2_judge.subprocess, "run", run)
+        judge3.judge_all([{"question": "k1", "answers": []}], tmp_path / "verdicts")
+        frozen = judge3.JUDGE_TEXT.read_text()
+        assert len(texts) == 2
+        assert all(t.startswith(frozen) for t in texts)
+
+
+class FakeCli:
+    """`wcat-wirecat --wcat-dispatch …` as the build runs it: an import reports its count, embedding is done at once."""
+
+    def __init__(self) -> None:
+        self.calls: list[list[str]] = []
+
+    def __call__(self, argv: list[str], **_: Any) -> Any:
+        args = argv[argv.index("--wcat-dispatch") + 1 : -1]
+        self.calls.append(args)
+        if args[:1] == ["sync"] or "embed" in args:
+            reply: dict[str, Any] = {"item": {"left": 0}}
+        elif args[:2] == ["models", "download"]:
+            reply = {"item": {"model": args[2]}}
+        else:
+            reply = {"item": {"imported": 1}}
+        return SimpleNamespace(stdout=json.dumps(reply), stderr="", returncode=0)
+
+
+def describe_wcat_build():
+    def it_runs_every_import_in_order_then_embeds_and_skips_what_is_done(
+        world: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        fake = FakeCli()
+        monkeypatch.setattr(stores_.subprocess, "run", fake)
+        engines = tmp_path / "engines" / "unpdf"
+        engines.mkdir(parents=True)
+        build = stores_.R3WcatBuild(
+            tmp_path / "store", tmp_path / "wcat", tmp_path / "bin", tmp_path / "node", engines.parent
+        )
+        built = build.build(world["native"])
+        assert fake.calls[0] == ["models", "download", "embeddinggemma"]
+        assert fake.calls[1] == ["files", "folders", "add", "/native/notes/vault", "--format", "obsidian"]
+        assert ["slk", "work", "store", "import", "/native/slack/work/seed.json"] in fake.calls
+        assert fake.calls[-2:] == [["slk", "work", "conversations", "rebuild"], ["sync", "--timeout", "30m"]]
+        assert built["entries"] == 4
+        assert built["records_expected"] == 8
+        assert (tmp_path / "store" / "home" / ".local/share/WireCat/engines/unpdf").is_dir()
+        assert (tmp_path / "store" / "status.csv").read_text().count(",done,") == 4
+        (tmp_path / "store" / "built.json").unlink()
+        fake.calls.clear()
+        build.build(world["native"])
+        assert not [c for c in fake.calls if "import" in c or "folders" in c]
+
+    def it_stops_on_a_failed_import(world: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        def failing(argv: list[str], **_: Any) -> Any:
+            if "records" in argv:
+                return SimpleNamespace(stdout="", stderr="no such template", returncode=2)
+            return FakeCli()(argv)
+
+        monkeypatch.setattr(stores_.subprocess, "run", failing)
+        build = stores_.R3WcatBuild(tmp_path / "store", tmp_path / "wcat", tmp_path / "bin", tmp_path / "node")
+        with pytest.raises(stores_.PermanentError, match="no such template"):
+            build.build(world["native"])
+        assert ",failed," in (tmp_path / "store" / "status.csv").read_text()
+
+
+def describe_store_reading():
+    def it_reads_office_files_mail_zips_and_transcripts_as_text(tmp_path: Path):
+        docx = tmp_path / "Budget v2.docx"
+        with zipfile.ZipFile(docx, "w") as zipped:
+            zipped.writestr(
+                "word/document.xml", "<w:document><w:t>Budget &amp; plan</w:t><w:t>for Q1</w:t></w:document>"
+            )
+        assert stores_.file_items(docx) == ["Budget & plan for Q1"]
+        vtt = tmp_path / "call.vtt"
+        vtt.write_text("WEBVTT\n\n00:00:01.000 --> 00:00:04.000\nRuth: the valve is late\n")
+        assert "00:00" not in stores_.file_items(vtt)[0]
+        ics = tmp_path / "work.ics"
+        ics.write_text("BEGIN:VEVENT\r\nSUMMARY:Boiler\r\n  visit\\, Friday\r\nEND:VEVENT\r\n")
+        assert "Boiler visit, Friday" in stores_.file_items(ics)[0]
+        box = mailbox.mbox(str(tmp_path / "all.mbox"))
+        message = email.message.EmailMessage()
+        message["From"], message["Subject"] = "ruth@example.com", "Valve"
+        message.set_content("<p>The valve <b>arrived</b></p>", subtype="html")
+        box.add(message)
+        box.close()
+        assert "The valve  arrived" in stores_.file_items(tmp_path / "all.mbox")[0]
+        with zipfile.ZipFile(tmp_path / "export.zip", "w") as zipped:
+            zipped.writestr("a/1.json", '{"text": "hello"}')
+            zipped.writestr("b/", "")
+        assert stores_.file_items(tmp_path / "export.zip") == ['{"text": "hello"}']
+        (tmp_path / "blob.bin").write_bytes(b"\0\1\2")
+        assert stores_.file_items(tmp_path / "blob.bin") == []
+
+    def it_finds_mem0_units_by_the_add_they_came_from():
+        held = stores_.Held(setup_.Exported(["a memory"], "list"), {"u1"})
+        corpus = {"r1": {"text": "x"}, "r2": {"text": "y"}}
+        plan = {"k1": {"evidence": ["r1"], "traps": ["r2"]}}
+        found = stores_.record_coverage(held, corpus, plan, {"r1": "u1", "r2": "u2"})
+        assert (found["evidence_found"], found["traps_found"], found["ok"]) == (1, 0, False)
+        assert stores_.rids('[{"rid": "u1"}, {"rid": ""}]') == {"u1"}
+        assert stores_.rids("not json") == set()
+
+    def it_exports_mem0_in_one_page_windows_and_fails_when_ids_and_count_differ():
+        from datetime import datetime
+
+        memories = [
+            {"id": f"m{n}", "created_at": f"2026-12-04T10:{n // 60:02d}:{n % 60:02d}+00:00"} for n in range(250)
+        ]
+
+        def request(page: int, body: dict[str, Any]) -> dict[str, Any]:
+            when = [f["created_at"] for f in body["filters"]["AND"] if "created_at" in f]
+            inside = [
+                m
+                for m in memories
+                if not when or when[0]["gte"] <= datetime.fromisoformat(m["created_at"]).isoformat() < when[0]["lt"]
+            ]
+            start = (page - 1) * stores_.MEM0_PAGE
+            return {
+                "count": len(inside),
+                "results": inside[start : start + stores_.MEM0_PAGE],
+                "next": start + stores_.MEM0_PAGE < len(inside),
+            }
+
+        assert len(stores_.windowed(request, "u")) == 250
+
+        def short(page: int, body: dict[str, Any]) -> dict[str, Any]:
+            return request(page, body) | ({"count": 251} if len(body["filters"]["AND"]) == 1 else {})
+
+        with pytest.raises(stores_.PermanentError, match="250 distinct memories, Mem0 counts 251"):
+            stores_.windowed(short, "u")
+
+
+def describe_rivals():
+    def it_shares_one_mem0_store_between_the_dev_and_held_out_views(world: dict[str, Path], tmp_path: Path):
+        dev = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "1x-dev")
+        other = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "1x-heldout")
+        assert rivals.mem0_user(dev, "mem0-default") == rivals.mem0_user(other, "mem0-default")
+        assert rivals.mem0_user(dev, "mem0-default").startswith("r3-1x-")
+
+    def it_plans_mem0_adds_against_the_free_plan_and_builds_each_mode(world: dict[str, Path], tmp_path: Path):
+        dataset = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
+        plan = rivals.mem0_plan(dataset)
+        assert plan["adds"] == 8
+        assert plan["fits_adds"]
+        default = rivals.mem0_build(dataset, tmp_path / "m", "mem0-default")
+        raw = rivals.mem0_build(dataset, tmp_path / "m", "mem0-raw")
+        assert default.infer
+        assert not raw.infer
+        assert default.user.endswith("-default")
+        assert default.account == rivals.MEM0_ACCOUNT
+
+    def it_words_the_bank_prompt_with_the_owner_from_the_world(world: dict[str, Path], tmp_path: Path):
+        (world["data"] / "world").mkdir()
+        (world["data"] / "world" / "world.json").write_text(
+            json.dumps({"owner": {"name": "Ruth Okafor", "gender": "f"}})
+        )
+        text = rivals.bank_prompt(tmp_path)
+        assert "Ruth Okafor" in text
+        assert "her life" in text
+        with pytest.raises(FileNotFoundError):
+            rivals.owner(tmp_path)
+
+    def it_runs_openviking_only_when_the_timed_pilot_extrapolates_under_the_rule(
+        world: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        from wcatbench.pipeline import memory_r2_openviking as viking
+
+        dataset = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
+        monkeypatch.setattr(viking, "root_for", lambda size: tmp_path / "ov" / size)
+        monkeypatch.setattr(
+            viking, "build", lambda *_a: (tmp_path / "ov" / "v3-pilot-1x").mkdir(parents=True) or {"exit": 0}
+        )
+        monkeypatch.setattr(viking, "stop", lambda root: None)
+        out = rivals.openviking_pilot(dataset, "1x", units=2)
+        assert out["units"] == 8
+        assert out["runs"]
+        assert json.loads((tmp_path / "ov" / "v3-pilot-1x" / "pilot-estimate.json").read_text())["runs"]
+
+
+def describe_tests_of_the_preregistration():
+    def it_runs_the_primary_first_and_holm_only_after_it_rejects():
+        questions = [f"q{n}" for n in range(12)]
+        scored = {("wcat-b", q): True for q in questions}
+        scored |= {("mem0-default", q): False for q in questions} | {
+            ("openviking-b", q): q in ("q0", "q1") for q in questions
+        }
+        arcs = {q: f"arc{n // 3}" for n, q in enumerate(questions)}
+        out = report3.compare("wcat-b", ["mem0-default", "openviking-b"], scored, questions, arcs)
+        assert out["primary_rejects"]
+        assert out["rows"]["mem0-default"]["discordant"] == [12, 0]
+        assert out["rows"]["openviking-b"]["tested"]
+        assert out["rows"]["openviking-b"]["rejected"]
+        behind = report3.compare(
+            "wcat-b", ["mem0-default", "openviking-b"], dict.fromkeys(scored, True), questions, arcs
+        )
+        assert not behind["primary_rejects"]
+        assert not behind["rows"]["openviking-b"]["tested"]
+
+    def it_computes_exact_mcnemar_and_holm():
+        assert report3.mcnemar(0, 5) == pytest.approx(0.0625)
+        assert report3.mcnemar(0, 0) == 1.0
+        assert report3.holm({"a": 0.01, "b": 0.2}) == {"a": True, "b": False}
+
+    def it_finds_rows_missing_from_a_joint_sheet_and_reads_third_reads(tmp_path: Path):
+        problems = report3.joint_problems([{"k1": {"A001": "wcat-b"}}], ["wcat-b", "mem0-default"])
+        assert problems == ["run 1, k1: mem0-default not on the joint sheet"]
+        third = tmp_path / "third-reads.jsonl"
+        third.write_text(
+            json.dumps({"row": "wcat-b", "question": "k1", "verdict": "correct", "reader": "owner"}) + "\n"
+        )
+        reads = report3.third_reads(third)
+        split = {"claude": {("wcat-b", "k1"): {"verdict": "correct"}}, "gpt": {("wcat-b", "k1"): {"verdict": "wrong"}}}
+        assert report3.splits(split) == [("wcat-b", "k1")]
+        assert report3.run_outcome(split, ("wcat-b", "k1")) is None
+        assert report3.run_outcome(split, ("wcat-b", "k1"), reads)

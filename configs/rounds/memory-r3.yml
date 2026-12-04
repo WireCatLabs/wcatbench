@@ -64,7 +64,11 @@ amendments:
 contestant:
   wcat:
     package: "@wirecat/wirecat@3.10.21"
-    frozen_from: the 1x store build (the lead's freeze; latest on npm at that moment)
+    frozen_from: >-
+      the 1x store build (the lead's freeze; latest on npm at that moment). 3.10.21 is a placeholder: on 2026-12-04
+      npm has 3.10.22 with cli-core 3.12.5; the brief prefers the first release that depends on cli-core 3.12.8 or
+      later (fixes BUG-5). WCATBENCH_R3_WCAT_VERSION selects the install; the lead fills the number here at the
+      freeze.
     tools: {tg-cli: 0.144.3, mail-cli: 0.43.3, files-cli: 0.6.6, whatsapp-cli: 0.55.2, slack-cli: 0.8.1, zoom-cli: 0.86.7}
     install: ~/.cache/wcat-bench2/tools/wcat-3.10.21 (shared with the export agent, never rewritten); the harness
       mounts relocated copies of its .bin wrappers (tools/r3/wcat-3.10.21-bin) over /opt/wcat/node_modules/.bin
@@ -125,12 +129,14 @@ rows:
     counting: >-
       A read of its guide files (AGENTS.md, memory-bank/README.md, dna/README.md, flows/routing.md) by any reader is
       orientation and adds no pages in the big-output form, as a Hermes skill page (audit DEBT-1)
+    skill: none; Memory Bank ships its instructions as AGENTS.md and the guide files it names
     compared_with: the rivals (Holm) and, descriptively, the ceiling
     gate: SG-store on the bank plus the raw files it can reach
     ranked: true
   ceiling:
-    memory: native/<size> read-only in archive/ (hard links, mtimes kept), without imports.json and the WireCat
-      Slack seed; grep, rg, jq, pdftotext and python with python-docx and openpyxl
+    memory: native/<size> read-only in archive/ (hard links, mtimes kept), without imports.json and without the
+      WireCat-format files made from a user export (memory_r3.wcat_only: the Slack seed, the transaction and event
+      templates; their user-format twins stay); grep, rg, jq, pdftotext and python with python-docx and openpyxl
     label: "ceiling, not a tool people use"
     ranked: never
     note: binary documents are not readable by grep alone (DESIGN 3)
@@ -149,7 +155,9 @@ allowed_differences:
     turn cap, as-of line) is the same text for every row
 
 budget:
-  memory_call: as round 2 (memory_r2_calls), with slk and zm as memory CLIs
+  memory_call: >-
+    as round 2 (memory_r2_calls, unchanged, so round 2's counting hash holds), with v3's differences in
+    memory_r3_calls: slk and zm are memory CLIs (shims log and stop them), and a guide-only read is orientation
   free_orientation: 4
   hard_stop: 10
   relay_refusal: counts 0 (HAR-8), as the shim's own stop refusal does
@@ -220,10 +228,17 @@ estimates:
 
 mem0_budget:
   plan_source: >-
-    mem0.ai/pricing, read 2026-12-04: Free plan, "Free tier with 10K memories"; "First 30 days: 10,000 adds and 1,000
-    retrievals a month, model calls on us"; with your own LLM key, "50,000 adds and 10,000 retrievals a month"; model
-    calls move to your own key after 30 days; usage past the limits is billed by usage with a cap you set.
-    docs.mem0.ai/platform/features/byok: with a BYOK key Mem0 runs extraction on that key's model.
+    Read again 2026-12-04 (r3-harness). mem0.ai/pricing: "First 30 days: 10,000 adds and 1,000 retrievals a month,
+    model calls on us"; "With your own LLM key: 50,000 adds and 10,000 retrievals a month"; "Usage-based billing past
+    your limits, with a monthly cap you set". docs.mem0.ai/platform/pricing: the 30 days start at sign-up; after them
+    without a key "your memories stay, and searches keep working up to 1,000 a month" and new adds return an error;
+    a call past a monthly limit returns an error until the next month. Neither page states a limit on stored
+    memories (round 2 saw 15,122 stored in one org, so none is enforced at 10,000), nor what counts as a retrieval
+    (search only, or also get and list): SG-store's list call (one per 100 memories) is budgeted as retrievals to be
+    safe. docs.mem0.ai/platform/features/byok: without a key adds run on "Mem0's default model" (not named).
+  window: >-
+    The new org's 30 days start at its sign-up. Build it only when the 1x corpus is frozen; the 10x build must also
+    fall inside those 30 days, or it needs an LLM key (a paid API, not allowed this round) or a second new org.
   current_org: >-
     Over its memory count in round 2 (15,122 of 10,000 on 2026-12-01), BYOK set to an OpenRouter model (round 2
     AM-19) and project custom instructions set. Not Mem0's default model, and the BYOK provider is not on the
@@ -232,12 +247,13 @@ mem0_budget:
   adds_1x: >-
     about 2,400 adds (one per v3 unit; estimate from DESIGN 1.3: about 1,040 automated-mail threads, 150 human
     threads, 430 chat-days, 70 calendar units, 150 call-log days, 290 statement days, 250 documents, transcripts,
-    notes and tasks). Exact count: `round.py mem0-plan` on the real corpus. Under 10,000 adds; memories under 10,000
-    unless extraction keeps over 4 per add (round 2's pilots kept 0.05 to 0.2 per add).
-  adds_10x: about 17,000 adds, over one org's 10,000 in its first 30 days
+    notes and tasks). Exact count: `round.py mem0-plan` on the real corpus. mem0-raw, if it runs, adds the same
+    2,400 again in the same org (another user): 4,800 of 10,000.
+  adds_10x: about 17,000 adds, over one org's 10,000 a month; split over two calendar months or a second org
   reads_1x: >-
-    SG-store oracle 3, pilot about 10, dev about 290 (70 x 4.1), held-out about 1,900 (462 x 4.1): about 2,200 reads,
-    over a new org's 1,000 a month
+    SG-store about 3 oracle searches plus list pages (about 25 at 2,400 memories) per stage that runs it (pilot, dev,
+    held-out: about 85), pilot about 10, dev about 290 (70 x 4.1), held-out about 1,900 (462 x 4.1): about 2,300
+    reads, over a new org's 1,000 a month
   verdict: >-
     A new org covers the build, pilot, SG-store and dev at 1x, not the 3 held-out runs. Needs the owner's choice
     (NEED in the report): one new org per run (3 orgs, each built the same way, about 2,400 adds each; run n reads

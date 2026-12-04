@@ -21,7 +21,9 @@ LONDON = ZoneInfo("Europe/London")
 NO_DATA = "no data"
 
 # At least one letter, so a phone number or an amount (all digits) is never masked.
-HEX_IDS = re.compile(r"(?<![0-9a-zA-Z])(?=[0-9a-f]*[a-f])[0-9a-f]{10,16}(?![0-9a-zA-Z])|\b\d{4}-\d\d-\d\d-[0-9a-f]{12}\b")
+HEX_IDS = re.compile(
+    r"(?<![0-9a-zA-Z])(?=[0-9a-f]*[a-f])[0-9a-f]{10,16}(?![0-9a-zA-Z])|\b\d{4}-\d\d-\d\d-[0-9a-f]{12}\b"
+)
 UTC = re.compile(r"(?i)\bUTC\b|(?<=\d)Z\b|\+00:00")
 FOLDERS = re.compile(r"(?i)(?<![\w/])(?:raw|archive|native|memory-bank|memory)/[\w.\-\[\]/ ]*|\bmemory-\w+")
 # English words that tell how an answer was found, not what was found (round 2's TELLS, in English).
@@ -68,6 +70,9 @@ def who(record: dict[str, Any]) -> list[str]:
 class R3Bank(judge.Bank):
     """The question set's three files (questions, keys, key), as the checks agent writes them, v2-shaped."""
 
+    def answerable(self, qid: str) -> bool:
+        return self.slot(qid).get("type") != "unanswerable"
+
     def required(self, qid: str) -> list[str]:
         slot = self.slot(qid)
         return [str(p) for p in slot.get("required") or []] or [str(f) for f in (slot.get("value_forms") or [])[:1]]
@@ -106,4 +111,4 @@ def key_lint(bank: R3Bank, questions: list[str] | None = None) -> list[str]:
 
 
 def judge_all(sheets: list[dict[str, Any]], into: Path) -> dict[str, list[dict[str, Any]]]:
-    return judge.judge_all(sheets, into, text=JUDGE_TEXT)
+    return judge.judge_all(sheets, into, judge_text=JUDGE_TEXT)

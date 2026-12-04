@@ -20,8 +20,8 @@ from wcatbench.core.relay import Tool
 from wcatbench.core.secrets import service_key
 from wcatbench.pipeline import memory_bank
 from wcatbench.pipeline import memory_r2_archive as archive
-from wcatbench.pipeline import memory_r2_memory_bank as bank_
 from wcatbench.pipeline import memory_r2_mem0 as mem0_
+from wcatbench.pipeline import memory_r2_memory_bank as bank_
 from wcatbench.pipeline import memory_r2_openviking as viking
 from wcatbench.pipeline import memory_r3 as r3
 from wcatbench.stores.mem0 import Mem0Store
@@ -35,13 +35,45 @@ OPENVIKING_PILOT_UNITS = 40
 
 
 def mem0_user(dataset: Path, row: str) -> str:
-    """One user per corpus and row, so a changed corpus or the other mode never mixes in."""
-    digest = hashlib.sha256((dataset / "corpus.jsonl").read_bytes()).hexdigest()[:8]
-    return f"r3-{dataset.name}-{digest}{r3.MEM0_USER_SUFFIX[row]}"
+    """One user per corpus and row, so a changed corpus or the other mode never mixes in. Named by the corpus's size
+    folder, not the question view: the dev and held-out views share one store."""
+    corpus = (dataset / "corpus.jsonl").resolve()
+    digest = hashlib.sha256(corpus.read_bytes()).hexdigest()[:8]
+    return f"r3-{corpus.parent.name}-{digest}{r3.MEM0_USER_SUFFIX[row]}"
+
+
+class R3Mem0Build(mem0_.Mem0Build):
+    """Round 2's build, then one more send of the adds Mem0's event feed shows failed or never listed. Success
+    comes from the feed, never from listing memories: the list repeats and skips memories (lead, 2026-12-04,
+    reviews/mem0-missing-records.md), so "list, then re-add what is missing" would re-add stored units."""
+
+    def build(self, pilot_only: bool = False, limit: int = 0) -> dict[str, Any]:
+        result = super().build(pilot_only, limit)
+        if pilot_only:
+            return result
+        store = self.store()
+        try:
+            accepted = {i for i, s in self.status().items() if s == "sent"}
+            states = self.settle(store, accepted, wait=0)
+            again = [
+                u
+                for u in json.loads((self.folder / "units.json").read_text())
+                if states.get(u["id"]) in ("failed", "absent")
+            ]
+            if again:
+                by_id = {u["id"]: u for u in self.units_of(archive.load(self.dataset))}
+                self.send(store, [by_id[u["id"]] for u in again])
+                final = self.settle(store, {u["id"] for u in again})
+                result["re_added"] = {s: sum(v == s for v in final.values()) for s in set(final.values())}
+                result["memories"] = store.describe().get("memories")
+                (self.folder / "build.json").write_text(json.dumps(result, ensure_ascii=False, indent=1))
+        finally:
+            store.close()
+        return result
 
 
 def mem0_build(dataset: Path, folder: Path, row: str) -> mem0_.Mem0Build:
-    return mem0_.Mem0Build(
+    return R3Mem0Build(
         dataset,
         folder,
         mem0_user(dataset, row),
@@ -60,7 +92,7 @@ def mem0_search(dataset: Path, row: str) -> Callable[[str], str]:
 
     def search(query: str) -> str:
         store = Mem0Store(api_key=service_key("mem0", MEM0_ACCOUNT), infer=False)
-        store.open(mem0_user(dataset, row), Path("/var/tmp"), datetime.now(UTC))  # nosec B108
+        store.open(mem0_user(dataset, row), Path("/var/tmp"), datetime.now(UTC))  # noqa: S108  # nosec B108
         try:
             hits = store.search(query, 10)
         finally:
@@ -78,7 +110,6 @@ def mem0_plan(dataset: Path) -> dict[str, Any]:
         "records": sum(len(u["records"]) for u in found),
         "plan_adds_first_30_days": 10_000,
         "plan_reads_first_30_days": 1_000,
-        "plan_memories": 10_000,
         "fits_adds": len(found) <= 10_000,
     }
 

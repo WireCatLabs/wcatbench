@@ -29,6 +29,11 @@ ALPHA = 0.10
 RUNS_NEEDED = 2
 
 
+def needed(runs: int) -> int:
+    """2 of 3 runs (pre-registered); a one-run stage (pilot, dev) needs its one run."""
+    return min(RUNS_NEEDED, runs)
+
+
 def run_outcome(verdicts: Verdicts, key: Key, third: dict[Key, str] | None = None) -> bool | None:
     """True or False when the judges agree (or a third read settled a split), None for an unsettled split."""
     said = [(v.get(key) or {}).get("verdict") for v in verdicts.values()]
@@ -55,14 +60,15 @@ def outcomes(runs: list[Verdicts], thirds: list[dict[Key, str]] | None = None) -
     """Correct in at least 2 of the runs (3 per pre-registration); an unsettled split counts as not correct."""
     thirds = thirds or [{} for _ in runs]
     keys = set().union(*(set(v) for run in runs for v in run.values()))
+    least = needed(len(runs))
     return {
-        key: sum(bool(run_outcome(run, key, third)) for run, third in zip(runs, thirds, strict=True)) >= RUNS_NEEDED
+        key: sum(bool(run_outcome(run, key, third)) for run, third in zip(runs, thirds, strict=True)) >= least
         for key in keys
     }
 
 
 def binom_cdf(k: int, n: int) -> float:
-    return sum(math.comb(n, i) for i in range(k + 1)) / 2**n
+    return float(sum(math.comb(n, i) for i in range(k + 1)) / 2**n)
 
 
 def mcnemar(b: int, c: int) -> float:
@@ -102,7 +108,7 @@ def compare(
 ) -> dict[str, Any]:
     """The pre-registered sequence: wcat-b vs `rivals[0]` at alpha; only if it rejects, the rest with Holm."""
     asked = sorted(questions)
-    rows = {}
+    rows: dict[str, dict[str, Any]] = {}
     for rival in rivals:
         mine = {q: scored.get((primary, q), False) for q in asked}
         theirs = {q: scored.get((rival, q), False) for q in asked}
@@ -128,9 +134,9 @@ def compare(
 def confidently_wrong(runs: list[Verdicts]) -> dict[Key, bool]:
     """Both judges say "wrong" (a concrete invented value) in at least 2 runs."""
     keys = set().union(*(set(v) for run in runs for v in run.values()))
+    least = needed(len(runs))
     return {
-        key: sum(all((v.get(key) or {}).get("verdict") == "wrong" for v in run.values()) for run in runs)
-        >= RUNS_NEEDED
+        key: sum(all((v.get(key) or {}).get("verdict") == "wrong" for v in run.values()) for run in runs) >= least
         for key in keys
     }
 
@@ -162,9 +168,7 @@ def split_scores(
             f"right_within_{k}_calls": sum(
                 scored.get((row, q), False) and (r3.get(q, {}).get("counted", 99) <= k) for q in ans
             ),
-            f"evidence_seen_by_call_{k}": sum(
-                (r3.get(q, {}).get("evidence_seen_at") or 99) <= k for q in ans
-            ),
+            f"evidence_seen_by_call_{k}": sum((r3.get(q, {}).get("evidence_seen_at") or 99) <= k for q in ans),
         }
     return out
 
