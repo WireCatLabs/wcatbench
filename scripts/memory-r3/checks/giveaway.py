@@ -345,9 +345,8 @@ def gv3(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
     alpha = rules["ngram_alpha"] / max(1, len(top))
     for gram, n, ev, lift in top:
         p = binomtest(ev, n, base, alternative="greater").pvalue if base else 1.0
-        rows.append(
-            {"family": "word n-gram", "pattern": gram, "hits": n, "evidence": ev, "lift": lift, "gated": p < alpha}
-        )
+        row = {"family": "word n-gram", "pattern": gram, "hits": n, "evidence": ev, "lift": lift}
+        rows.append(row | {"gated": bool(p < alpha)})
     problems = [
         f"{r['family']} {r['pattern']!r}: lift {r['lift']} above {rules['max_lift']} ({r['evidence']}/{r['hits']})"
         for r in rows
