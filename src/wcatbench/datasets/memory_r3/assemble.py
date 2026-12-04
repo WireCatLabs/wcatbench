@@ -881,6 +881,41 @@ def big_tables(rnd: random.Random, title: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+def unplanned_statements(ctx: Context, tags: list[dict[str, str]], text_of: dict[str, str]) -> list[dict[str, str]]:
+    """A writer asked for one fact of an arc sometimes states a sibling too (round 10: the Moorland mail planned for
+    f0503 also lists the kit, f0815). Such a record gets a `states` tag marked found, so the key lists it and its
+    quoting replies inherit it. Only facts of the arcs already tagged on the record are tried: a list needs two of
+    its items in the text, any other value its subject's name as well."""
+    from wcatbench.datasets.memory_r3.write import has_value
+
+    arcs: dict[str, set[str]] = defaultdict(set)
+    tagged = {(t["record"], t["fact"]) for t in tags}
+    for t in tags:
+        if t["role"] != "background":
+            arcs[t["record"]].add(ctx.facts[t["fact"]]["arc"])
+    by_arc: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for fact in ctx.facts.values():
+        if fact["shape"] != "background" and fact["status"] == "current":
+            by_arc[fact["arc"]].append(fact)
+    out = []
+    for record in sorted(arcs):
+        text = text_of.get(record, "")
+        low = text.lower()
+        for arc in sorted(arcs[record]):
+            for fact in by_arc[arc]:
+                if (record, fact["fact"]) in tagged:
+                    continue
+                value = fact["value"]
+                if isinstance(value["v"], list):
+                    said = sum(ctx.name(str(item)).lower() in low for item in value["v"])
+                    hit = said >= 2
+                else:
+                    hit = ctx.subject_name(fact["subject"]).lower() in low and has_value(text, value, ctx, fixed=True)
+                if hit:
+                    out.append({"record": record, "fact": fact["fact"], "role": "states", "found": "text"})
+    return out
+
+
 def quote_tags(quotes: dict[str, str], tags: list[dict[str, str]], ids: set[str]) -> list[dict[str, str]]:
     """A quoting reply carries the fact tags of every record in its "> " block, nested quotes included, as copy_of."""
     by_record: dict[str, list[dict[str, str]]] = defaultdict(list)
@@ -922,8 +957,9 @@ def run(ctx: Context, out_root: Path, pilot: bool, seed: int) -> dict[str, Any]:
                 tags += [{"record": slot["id"], "fact": f["fact"], "role": f["role"]} for f in slot["facts"]]
     from wcatbench.datasets.memory_r3.write import has_value
 
-    tags += quote_tags(asm.quotes, tags, ids)
     text_of = {r["id"]: str(r.get("text") or "") for r in records}
+    tags += unplanned_statements(ctx, tags, text_of)
+    tags += quote_tags(asm.quotes, tags, ids)
     tagged = {(t["record"], t["fact"]) for t in tags}
     by_record: dict[str, set[str]] = defaultdict(set)
     for t in tags:

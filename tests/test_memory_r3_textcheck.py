@@ -60,7 +60,8 @@ def test_transcript_slips() -> None:
 def test_spoken_forms_follow_the_slot_time() -> None:
     date = {"type": "date", "v": "2025-10-21"}
     live = write_mod.spoken_forms(date, CTX, "2025-10-20T09:00:00+01:00")
-    assert {"the 21st", "21/10"} <= set(live)
+    assert {"Tue 21st", "21/10", "21 Oct"} <= set(live)
+    assert "the 21st" not in live
     assert "tomorrow" not in live
     fixed = write_mod.spoken_forms(date, CTX, "2025-10-20T09:00:00+01:00", fixed=True)
     assert "tomorrow" not in fixed
@@ -68,7 +69,7 @@ def test_spoken_forms_follow_the_slot_time() -> None:
     assert not {"Tuesday", "next Tuesday", "Tuesday week"} & set(week_on)
     assert write_mod.doc_form(date, CTX) == "21 Oct"
     assert not any(textcheck.full_dates(f) for f in live + fixed)
-    assert write_mod.spoken_forms(date, CTX, background=True)[0] == "the 21st"
+    assert write_mod.spoken_forms(date, CTX, background=True)[:2] == ["Tue 21st", "the 21st"]
     assert "half 8" in write_mod.spoken_forms({"type": "time", "v": "20:30"}, CTX)
     assert write_mod.spoken_forms({"type": "money", "v": 812.4}, CTX, background=True)[0] == "£800"
     assert not write_mod.has_value("see you tomorrow then", date, CTX, "2025-10-20T09:00:00+01:00")

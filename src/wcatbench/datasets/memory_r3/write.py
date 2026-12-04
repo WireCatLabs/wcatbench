@@ -363,9 +363,10 @@ def spoken_forms(
         if background:
             # As concrete as a key's forms: vague background ("mid-October", "a handful") left other records with
             # far fewer digits than evidence, and GV-1's style family read evidence off the digits (0.58 vs 0.37).
-            return [f"the {th}", f"{day.day}/{day.month}", *rel[:1]]
-        # Key statements keep the day number: "tomorrow" alone is a value A1 and the question keys cannot find.
-        return [f"the {th}", f"{day.day}/{day.month}", f"{day:%a} {th}", f"{day.day} {day:%b}"]
+            return [f"{day:%a} {th}", f"the {th}", f"{day.day}/{day.month}", *rel[:1]]
+        # Key statements keep the day number with its weekday or month: "tomorrow" or a bare "the 12th" is a value A1
+        # and the question keys cannot pin down (round 10, f0700, f0828).
+        return [f"{day:%a} {th}", f"{day.day} {day:%b}", f"{day.day}/{day.month}", f"{day:%a} the {th}"]
     if kind == "time":
         hour, minute = (int(x) for x in str(v).split(":"))
         twelve = hour % 12 or 12

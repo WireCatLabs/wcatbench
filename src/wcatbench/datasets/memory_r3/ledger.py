@@ -865,7 +865,8 @@ class Ledger:
             number = (person or {}).get("accounts", {}).get("phone") or "+44 20 7946 0555"
             slot |= {
                 "author": person["id"] if person else "unknown",
-                "direction": self.draw.choice(("in", "out", "missed")),
+                # A call that states a fact was answered; a missed one has no talk.
+                "direction": self.draw.choice(("in", "out", "in")),
                 "duration_s": self.draw.randint(20, 420),
                 "counterparty": person["name"] if person else number,
                 "native": {"phone": number},
@@ -1199,6 +1200,21 @@ class Ledger:
             got = sum(len(u["slots"]) for u in units if "1x" in u["sizes"])
             rest = [u for u in units if "1x" not in u["sizes"]]
             self.draw.shuffle(rest)
+            if kind == "call":
+                # R9 wants 0.12-0.28 of calls missed; the fact-holding days are all answered, so the filler days
+                # bring the missed ones (round 10 had 0 of 14 at 1x).
+                def missed(u: dict[str, Any]) -> int:
+                    return sum(s.get("direction") == "missed" for s in u["slots"])
+
+                need = round(0.2 * target) - sum(missed(u) for u in units if "1x" in u["sizes"])
+                with_missed = [u for u in rest if missed(u)]
+                first = []
+                for u in with_missed:
+                    if need <= 0:
+                        break
+                    first.append(u)
+                    need -= missed(u)
+                rest = first + [u for u in rest if u not in first]
             for unit in rest:
                 if got >= target:
                     break
