@@ -431,6 +431,9 @@ def describe(spec: dict[str, Any], ctx: Context) -> str:
     arc = ctx.arcs.get(spec.get("arc") or "")
     if arc:
         lines.append(f"what is going on: {arc['title']}: {arc.get('summary', '')}")
+    if spec.get("genre"):
+        # Added background (G8 GV-1): the genre evidence of this kind had and background lacked.
+        lines.append(f"this record: {spec['genre']}")
     elif spec.get("topic"):
         lines.append(f"topic: {spec['topic']}")
     elif container.get("topics"):
@@ -1137,10 +1140,11 @@ def settings(args: Any, codex_workers: int | None = None) -> wq.Settings:
     )
 
 
-def selected(ctx: Context, pilot: bool, added: bool = False) -> list[dict[str, Any]]:
+def selected(ctx: Context, pilot: bool, added: str = "") -> list[dict[str, Any]]:
     if added:
-        # Only units promoted after a written corpus (addbg): new batches, so no written record is redone.
-        return [u for u in ctx.units if u.get("added") and "1x" in u["sizes"]]
+        # Only units one addbg wave promoted after a written corpus: no written record is redone, and two waves
+        # written at once never share a batch.
+        return [u for u in ctx.units if u.get("added") == added and "1x" in u["sizes"]]
     return [u for u in ctx.units if u["pilot"]] if pilot else [u for u in ctx.units if "1x" in u["sizes"]]
 
 
@@ -1187,7 +1191,7 @@ def step(name: str, args: Any, ledger: llm.Ledger, out_root: Path) -> dict[str, 
         return result
     if name == "write":
         out = out_root / "written" / "batches"
-        batches = g6_batches(ctx, selected(ctx, args.pilot, getattr(args, "added", False)), out)
+        batches = g6_batches(ctx, selected(ctx, args.pilot, getattr(args, "added", "")), out)
         return wq.run(batches, ledger, settings(args), out.parent / "status-g6.csv")
     from wcatbench.datasets.memory_r3 import assemble
 

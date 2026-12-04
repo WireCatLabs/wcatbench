@@ -37,7 +37,9 @@ def main(argv: list[str] | None = None) -> int:
             "addbg",
         ],
     )
-    parser.add_argument("--added", action="store_true", help="write: only units added by addbg")
+    parser.add_argument(
+        "--added", nargs="?", const="g8-r17", default="", help="write: only units with this addbg tag (wave)"
+    )
     parser.add_argument("--needs", default="{}", help='addbg: JSON units per group or topic, {"transcript": 35}')
     parser.add_argument("--share-ratio", type=float, default=1.3, help="pregate: max group share / overall share")
     parser.add_argument("--form-ratio", type=float, default=1.3, help="pregate: max evidence / background form rate")
@@ -67,7 +69,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.step == "addbg":
         from wcatbench.datasets.memory_r3 import addbg
 
-        print(json.dumps(addbg.plan(args.data, json.loads(args.needs), args.seed), indent=2))  # noqa: T201
+        needs = json.loads(args.needs)
+        step = addbg.wave2 if needs.pop("wave", 1) == 2 else addbg.plan
+        print(json.dumps(step(args.data, needs, args.seed), indent=2))  # noqa: T201
         return 0
     if args.step == "pregate":
         from wcatbench.datasets.memory_r3 import pregate

@@ -55,6 +55,100 @@ TOPICS: dict[str, tuple[str, str, tuple[str, ...], str, tuple[int, int]]] = {
 }
 
 
+# Wave 2 (G8 GV-1 diagnosis, checks/1x/G8-diagnosis-gv1.md): the genre and the matters evidence of a kind had and
+# background lacked. Units get a matter (arc) as background_only units do in G3, its keys as `forbid`, background lines
+# from that matter, and the genre line.
+GENRES = {
+    "document": "a decision or proposal paper on this matter: the options, what is confirmed, what to retain, a final "
+    "recommendation",
+    "task": "a plan task for this matter, 70-90 words: what, why, the steps while it runs",
+    "note": "the owner's own working notes on this matter (money, dates, who does what), not chores",
+    "calendar": "the title names the day or date and the step, like 'Sat 7th: final fitting' or 'Mon - cover call'",
+    "message.slack": "a short thread; the owner states the facts plainly ('the room is 12 people', 'X is Y')",
+    "message.whatsapp": "a short thread; the owner states the facts plainly ('the swim slot is Thursday', 'X is Y')",
+}
+OWNER_SHARE = 0.45
+
+
+def load_arcs(data: Path) -> dict[str, dict[str, Any]]:
+    arcs: dict[str, dict[str, Any]] = {}
+    for path in sorted((data / "world" / "arcs").glob("*.json")):
+        raw = json.loads(path.read_text())
+        for arc in raw if isinstance(raw, list) else raw.get("arcs", []):
+            arcs[arc["id"]] = arc
+    return arcs
+
+
+def wave2(data: Path, needs: dict[str, int], seed: int = 17) -> dict[str, Any]:
+    """Promote 10x-only units of each group to 1x as background-only units on a matter, in the genre of evidence."""
+    sealed = data / "sealed"
+    specs = [json.loads(line) for line in (sealed / "specs.jsonl").read_text().splitlines()]
+    facts = [json.loads(line) for line in (sealed / "ledger.jsonl").read_text().splitlines()]
+    by_id = {f["fact"]: f for f in facts}
+    arcs = load_arcs(data)
+    draw = random.Random(f"{seed}:{ADDED}:wave2")  # noqa: S311  # nosec B311
+    keys: dict[str, set[str]] = {}
+    key_texts: dict[str, set[str]] = {}
+    for f in facts:
+        if f["shape"] in ("background", "closed_world") or not f.get("arc"):
+            continue
+        keys.setdefault(f["arc"], set()).add(f"{f['subject']}.{f['attribute']}")
+        if isinstance(f["value"].get("v"), str) and len(f["value"]["v"]) > 3:
+            key_texts.setdefault(f["arc"], set()).add(f["value"]["v"].lower())
+    by_container: dict[str, list[str]] = {}
+    for arc in arcs.values():
+        for cid in arc.get("containers") or []:
+            by_container.setdefault(cid, []).append(arc["id"])
+    taken: dict[str, int] = {}
+    shortfall: dict[str, int] = {}
+    for spec in sorted(specs, key=lambda s: rank(s["unit"])):
+        group = group_of(spec)
+        if spec.get("sizes") != ["10x"] or spec.get("added") or taken.get(group, 0) >= needs.get(group, 0):
+            continue
+        bg = [e for s in spec["slots"] for e in s["facts"] if e["role"] == "background" and e["fact"] in by_id]
+        options = (
+            by_container.get(spec["container"])
+            or spec.get("near_arcs")
+            or [a["id"] for a in arcs.values() if a.get("domain") == spec.get("domain")]
+        )
+        if not bg or not options:
+            continue
+        arc_id = draw.choice(sorted(options))
+        lines = [
+            t
+            for t in arcs[arc_id].get("background") or []
+            if not any(v in t.lower() for v in key_texts.get(arc_id, set()))
+        ]
+        spec |= {"added": f"{ADDED}-w2", "sizes": ["1x", "10x"], "arc": arc_id, "background_only": True}
+        spec["genre"] = GENRES[group]
+        spec["forbid"] = sorted(keys.get(arc_id, set()))
+        for slot in spec["slots"]:
+            for entry in slot["facts"]:
+                if entry["role"] != "background" or entry["fact"] not in by_id:
+                    continue
+                fact = by_id[entry["fact"]]
+                if lines:
+                    fact["about"] = draw.choice(lines)
+                    if fact["value"]["type"] == "text":
+                        fact["value"]["v"] = fact["about"]
+                fact["arc"] = arc_id
+                if group.startswith("message.") and draw.random() < OWNER_SHARE:
+                    slot["author"] = "owner"
+                    for st in fact["statements"]:
+                        st["speaker"] = "owner"
+        if group == "task":
+            for slot in spec["slots"]:
+                slot["len"] = max(int(slot.get("len", 0)), 480)
+            spec["length"] = {"tokens": int(sum(s.get("len", 0) for s in spec["slots"]) / 4)}
+        taken[group] = taken.get(group, 0) + 1
+    for group, count in needs.items():
+        if taken.get(group, 0) < count:
+            shortfall[group] = count - taken.get(group, 0)
+    (sealed / "specs.jsonl").write_text("".join(json.dumps(s) + "\n" for s in specs))
+    (sealed / "ledger.jsonl").write_text("".join(json.dumps(f) + "\n" for f in facts))
+    return {"added": sum(taken.values()), "by_group": taken, "shortfall": shortfall}
+
+
 def rank(uid: str) -> str:
     return hashlib.sha256(f"{ADDED}:{uid}".encode()).hexdigest()
 
