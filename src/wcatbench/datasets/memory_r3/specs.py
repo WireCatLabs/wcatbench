@@ -296,6 +296,9 @@ class Builder:
                 slot["forward"] = True
                 slot["attachment"] = {"format": draw.choice(("pdf", "pdf", "ics")), "filename": None}
             moment += timedelta(minutes=draw.lognormvariate(4.5, 1.2))
+            if 0 <= moment.hour < 6:
+                # A reply gap that runs past midnight is answered the next morning (R3: 10 % of mail was at 1-6 am).
+                moment = moment.replace(hour=7 + draw.randint(0, 2), minute=draw.randint(0, 59))
             if rhythm.day_weight(moment.date(), domain) < 0.1:
                 moment += timedelta(days=2)
             others_turn = [p for p in participants if p != author]
