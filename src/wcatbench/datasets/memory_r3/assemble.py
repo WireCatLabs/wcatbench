@@ -14,6 +14,7 @@ copied under their own names; writer fields (subject, title, location, tags, att
 from __future__ import annotations
 
 import json
+import math
 import random
 import re
 import string
@@ -69,6 +70,7 @@ DEFAULTS: dict[str, dict[str, Any]] = {
 }
 VERSION_SUFFIX = re.compile(r"[\s_-]*\(?(v\d+(\.\d+)?|version \d+|draft|final)\)?$", re.IGNORECASE)
 UNIT_FIELDS = ("rrule", "title", "format", "daily", "chain", "domain", "chat_type", "mail_type", "series", "sender")
+# Only for a sender whose G5 vocabulary lacks a list; each sender normally names its own things (BUG-4).
 FILLER = {
     "item": [
         "your order",
@@ -120,6 +122,14 @@ AUTO_LOCAL = {
     "security": "security",
     "hr": "people",
 }
+SLOT_OF_TYPE = {
+    "money": "amount",
+    "date": "date",
+    "time": "time",
+    "place": "place",
+    "count": "count",
+    "person": "person",
+}
 
 
 def unit_writer_files(*dirs: Path) -> dict[str, dict[str, Any]]:
@@ -135,7 +145,7 @@ def unit_writer_files(*dirs: Path) -> dict[str, dict[str, Any]]:
 
 class Assembler:
     def __init__(
-        self, ctx: Context, written: dict[str, dict[str, Any]], templates: dict[str, list[dict[str, Any]]], seed: int
+        self, ctx: Context, written: dict[str, dict[str, Any]], templates: dict[str, dict[str, Any]], seed: int
     ) -> None:
         self.ctx = ctx
         self.written = written
@@ -143,6 +153,7 @@ class Assembler:
         self.seed = seed
         self.owner = ctx.people["owner"]
         self.missing: list[str] = []
+        self.misfit: list[dict[str, Any]] = []
 
     # ---- helpers -------------------------------------------------------------------------------------------------
     def draw(self, *tag: Any) -> random.Random:
@@ -303,12 +314,19 @@ class Assembler:
     def auto_mail(self, spec: dict[str, Any]) -> list[dict[str, Any]]:
         sender = self.ctx.senders[spec["sender"]]
         slot = spec["slots"][0]
-        fills, wanted = self.auto_values(spec, slot)
-        options = self.templates.get(sender["id"]) or []
+        own = self.templates.get(sender["id"]) or {}
+        options = own.get("templates") or []
         if not options:
             self.missing.append(spec["unit"])
             return []
-        fitting = [t for t in options if wanted <= set(t["slots"])] or options
+        fills, wanted = self.auto_values(slot, sender, own.get("vocabulary") or {})
+        fitting = [t for t in options if wanted <= set(t["slots"])]
+        if not fitting:
+            # Every non-background entry is a key statement; a record without its value would carry a false tag.
+            self.misfit.append({"unit": spec["unit"], "sender": sender["id"], "slots": sorted(wanted)})
+            return []
+        if wanted and sender["id"].startswith("ms-org-"):
+            fitting = [t for t in fitting if "item" in t["slots"]] or fitting
         # A sender sends mostly one kind of mail (R4: consecutive mails of a sender share >= half their trigrams), so
         # nine in ten use its main template when the values fit it, and the rest spread over the others.
         draw = float(slot.get("template_draw", 0.0))
@@ -316,9 +334,6 @@ class Assembler:
         template = options[0] if main else fitting[int(draw * 997) % len(fitting)]
         subject = fill(template["subject"], fills)
         body = fill(template["body"], fills)
-        lost = [k for k in wanted if "{" + k + "}" not in template["subject"] + template["body"]]
-        if lost:
-            body += "\n\n" + "\n".join(f"{k.replace('_', ' ').capitalize()}: {fills[k]}" for k in lost)
         rec = self.base(spec, slot, body, str(sender["name"]), "script", "Inbox", slot["native"].get("thrid"))
         meta = rec["metadata"]
         meta["subject"] = subject
@@ -335,21 +350,30 @@ class Assembler:
         meta["native"]["html"] = True
         return [rec]
 
-    def auto_values(self, spec: dict[str, Any], slot: dict[str, Any]) -> tuple[dict[str, str], set[str]]:
+    def auto_values(
+        self, slot: dict[str, Any], sender: dict[str, Any], vocabulary: dict[str, Any]
+    ) -> tuple[dict[str, str], set[str]]:
+        """Fills from the sender's own vocabulary, and the slots a key fact needs (its value exactly as
+        `show_value` gives it, so the key finds it)."""
         rnd = self.draw(slot["id"])
         when = datetime.fromisoformat(slot["time"]) + timedelta(days=rnd.randint(1, 20))
         people = [p for p in self.ctx.people.values() if p.get("relation") not in ("crowd", "self")]
+        low, high = (vocabulary.get("amount_low") or 5.0), (vocabulary.get("amount_high") or 120.0)
+
+        def word(key: str) -> str:
+            return str(rnd.choice(vocabulary.get(key) or FILLER[key]))
+
         fills = {
             "first_name": self.owner["name"].split()[0],
-            "date": f"{when:%A} {when.day} {when:%B %Y}",
-            "time": f"{rnd.choice(range(8, 19))}:{rnd.choice(('00', '15', '30', '45'))}",
-            "amount": f"£{rnd.lognormvariate(3.2, 0.9):,.2f}",
-            "item": rnd.choice(FILLER["item"]),
-            "place": rnd.choice(FILLER["place"]),
+            "date": date_text(when, self.draw(sender["id"], "date").randrange(len(DATE_STYLES))),
+            "time": f"{rnd.randint(8, 18):02d}:{rnd.choice(('00', '15', '30', '45'))}",
+            "amount": f"£{price(rnd, float(low), float(high)):,.2f}",
+            "item": word("item"),
+            "place": word("place"),
             "ref": "".join(rnd.choice(string.ascii_uppercase + string.digits) for _ in range(8)),
             "count": str(rnd.randint(2, 40)),
             "person": str(rnd.choice(people)["name"]),
-            "text": rnd.choice(FILLER["text"]),
+            "text": word("text"),
         }
         wanted: set[str] = set()
         from wcatbench.datasets.memory_r3.write import show_value
@@ -358,18 +382,12 @@ class Assembler:
             if entry["role"] == "background":
                 continue
             fact = self.ctx.facts[entry["fact"]]
-            value = fact["value"]
-            key = {
-                "money": "amount",
-                "date": "date",
-                "time": "time",
-                "place": "place",
-                "count": "count",
-                "person": "person",
-            }.get(value["type"], "text")
-            fills[key] = show_value(value, self.ctx)
-            fills["item"] = self.ctx.subject_name(fact["subject"])
-            wanted |= {key, "item"}
+            key = SLOT_OF_TYPE.get(fact["value"]["type"], "text")
+            fills[key] = show_value(fact["value"], self.ctx)
+            wanted.add(key)
+            # Only the organisation itself names the matter; a generic service keeps its own items.
+            if sender["id"].startswith("ms-org-"):
+                fills["item"] = re.sub(r"^the ", "", self.ctx.subject_name(fact["subject"]), flags=re.IGNORECASE)
         return fills, wanted
 
     def calendar(self, spec: dict[str, Any], reply: dict[str, Any], writer: str) -> list[dict[str, Any]]:
@@ -466,15 +484,19 @@ class Assembler:
     ) -> str:
         """A later version: a changed revision line, and every version fact corrected at this version or before
         carries its new value where the old one stood (appended as a change note when the old form is not found)."""
-        from wcatbench.datasets.memory_r3.write import show_value, value_forms
+        from wcatbench.datasets.memory_r3.write import doc_form, show_value, value_forms
 
         text = first
         notes = []
         for at, old, new in late:
             if slot["slot"] < at:
                 continue
-            shown = show_value(new["value"], self.ctx)
-            pairs = [(show_value(old["value"], self.ctx), shown)]
+            shown = doc_form(new["value"], self.ctx)
+            # The writer copies the chain document's one exact form (write.doc_form); the long form is a fallback.
+            pairs = [
+                (doc_form(old["value"], self.ctx), shown),
+                (show_value(old["value"], self.ctx), show_value(new["value"], self.ctx)),
+            ]
             if old["value"]["type"] != "date":
                 # A bare day number or month name is shared by unrelated text ("Feb" in "February"); only whole
                 # dates are swapped for dates.
@@ -493,9 +515,10 @@ class Assembler:
                 what = subject if attribute in subject.lower() else f"{subject}, {attribute}"
                 notes.append(f"- {what}: now {shown}")
         when = datetime.fromisoformat(slot["time"])
-        stamp = f"\n\nRevised {when.day} {when:%B %Y} ({slot.get('version_label') or 'v' + str(slot['version'])})"
+        # No version label or long date in the text (RISK-6, BUG-1): an edit stamp as a working file has one.
+        stamp = f"\n\nLast edited {when:%d/%m/%Y}"
         if notes:
-            stamp += "\n\nChanges in this version:\n" + "\n".join(notes)
+            stamp += "\n\nChanged:\n" + "\n".join(notes)
         return text.rstrip() + stamp
 
     def transcript(self, spec: dict[str, Any], reply: dict[str, Any], writer: str) -> list[dict[str, Any]]:
@@ -595,6 +618,25 @@ def late_corrections(ctx: Context, spec: dict[str, Any]) -> list[tuple[int, dict
             if entry["role"] == "corrects" and fact["shape"] == "version" and fact.get("supersedes"):
                 out.append((slot["slot"], ctx.facts[fact["supersedes"]], fact))
     return out
+
+
+DATE_STYLES = ("{d:%a} {day} {d:%b}", "{d:%d/%m/%Y}", "{day} {d:%B %Y}", "{d:%A} {day} {d:%B}", "{day} {d:%b %Y}")
+
+
+def date_text(day: datetime, style: int) -> str:
+    """One house style per sender, as real automated mail keeps one."""
+    return DATE_STYLES[style].format(d=day, day=day.day)
+
+
+def price(rnd: random.Random, low: float, high: float) -> float:
+    """A charge in the sender's range, rounded like a price list: small sums end in .99, .49 or .00, larger ones
+    are whole fives."""
+    low = max(1.0, min(low, high))
+    high = max(high, low * 1.5)
+    value = math.exp(rnd.uniform(math.log(low), math.log(high)))
+    if value < 100:
+        return max(1, round(value)) - rnd.choice((0.01, 0.51, 0.0))
+    return float(round(value / 5) * 5)
 
 
 def fill(text: str, values: dict[str, str]) -> str:
@@ -708,8 +750,11 @@ def run(ctx: Context, out_root: Path, pilot: bool, seed: int) -> dict[str, Any]:
         "units": len(units),
         "missing_units": len(asm.missing),
         "missing_sample": asm.missing[:10],
+        # Automated mails left out because no template of their sender has a key fact's slot.
+        "misfit": len(asm.misfit),
+        "misfit_sample": asm.misfit[:10],
         "tags": len(tags),
         "writers": dict(writers),
         "sizes": counts,
-        "ok": not asm.missing,
+        "ok": not asm.missing and not asm.misfit,
     }

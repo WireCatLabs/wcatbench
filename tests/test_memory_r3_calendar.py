@@ -9,7 +9,7 @@ import pytest
 from dateutil.rrule import rrulestr
 
 from tests.test_memory_r3_gen import SEED, arcs, orgs, roles, roster
-from wcatbench.datasets.memory_r3 import AS_OF, LONDON
+from wcatbench.datasets.memory_r3 import AS_OF, LONDON, ledger
 from wcatbench.datasets.memory_r3 import specs as specs_mod
 from wcatbench.datasets.memory_r3 import world as world_mod
 
@@ -51,6 +51,9 @@ def test_series_dtstart_exdates_and_overrides_are_instances_of_the_rule(calendar
         assert len(ids) == len(set(ids)), spec["title"]
         assert set(ids) <= expanded - set(exdates), spec["title"]
         assert all(s["native"]["recurrence_id"] == s["recurrence_id"] for s in overrides)
+        # G3 places facts and answers "busy" with its own expander, so it must agree with dateutil too.
+        ours = ledger.expand_rrule(spec["rrule"], datetime.fromisoformat(head["time"]), AS_OF)
+        assert [o.replace(tzinfo=None) for o in ours] == instances(spec), spec["title"]
 
 
 def test_about_half_of_1x_calendar_records_come_from_series_at_g2(calendar: list[dict[str, Any]]) -> None:
