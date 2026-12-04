@@ -120,6 +120,9 @@ def gv1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
     untested = [name for name, auc in gated.items() if isinstance(auc, str)]
     value["not tested (too few)"] = untested
     report = "no group had enough records to test" if all(isinstance(a, str) for a in gated.values()) else None
+    if int(y.sum()) < rules["min_n"]:
+        # A cross-validated AUC on a handful of evidence records is noise (the pilot has about a dozen).
+        report = f"{int(y.sum())} evidence records, below {rules['min_n']}"
     return write(
         data,
         result(

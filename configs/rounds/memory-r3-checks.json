@@ -26,7 +26,7 @@
     "R8_payments": {"card_share": [0.55, 0.75], "top_merchant_max": 0.15, "min_merchants": 40, "need": ["salary", "standing_order", "refund"], "why": "§5, S8"},
     "R9_calls_transcripts": {"call_median_s": [35, 70], "missed_share": [0.12, 0.28], "fillers_per_100_words": 1.0, "filler_ratio_between_subs": [0.5, 2.0], "why": "§5: calls median 50 s, 20 % missed; transcripts speech-recognition style for both phone and video"}
   },
-  "GV1": {"max_auc": 0.70, "folds": 5, "min_class": 10, "seed": 7},
+  "GV1": {"max_auc": 0.70, "folds": 5, "min_class": 10, "min_n": 30, "seed": 7, "min_n_why": "below 30 evidence records the check reports only (the R-checks' floor)"},
   "GV2": {"alpha": 0.05, "bonferroni": true, "min_n": 15},
   "A3": {"min_distractors": 10},
   "A4": {"hard": {"money": [0.01, 5000000], "count": [0, 100000], "duration_s": [1, 86400]}},

@@ -295,7 +295,12 @@ def r6(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
     meeting_weight = sum(weights.get(r["id"], 0) for r in meetings)
     one_to_one = round(one_to_one_weight / meeting_weight, 3) if meeting_weight else None
     present = {
-        "ad_hoc_15": any(int(_meta(r).get("duration_s") or 0) == 900 and not _meta(r).get("rrule") for r in timed),
+        # Calendar slots carry duration_min (r3-gen specs, r3-export); duration_s is the contract's name.
+        "ad_hoc_15": any(
+            (int(_meta(r).get("duration_s") or 0) == 900 or int(_meta(r).get("duration_min") or 0) == 15)
+            and not _meta(r).get("rrule")
+            for r in timed
+        ),
         "all_day": any(_meta(r).get("all_day") for r in rows),
         "override": any(_meta(r).get("recurrence_id") for r in rows),
         "exdate": any(_meta(r).get("exdate") for r in rows),

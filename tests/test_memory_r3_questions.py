@@ -2,20 +2,38 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import re
 import stat
+import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from tests.r3_fixture import HINT_SENTINEL, RECORD_SENTINEL, make_round
+from tests.r3_fixture import HINT_SENTINEL, RECORD_SENTINEL, append_record, make_round
+from tests.r3_fixture import world as fixture_world
 from wcatbench.datasets.archive_round import llm
 from wcatbench.datasets.memory_r3.questions import audit, gate, picker, pipeline, supply, writer
 from wcatbench.datasets.memory_r3.questions.data import Round
 
 ID = re.compile(r'"id": "(q[0-9a-f]{8}(?:-[a-z]+)?)"')
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts" / "memory-r3"
+ADDED = {
+    "unit": "u-message-998", "slot": 0, "kind": "message", "sub": "whatsapp", "account": "whatsapp",
+    "timestamp": "2025-08-01T10:00:00+01:00", "author": "Kate Morgan", "author_id": "kate.morgan", "source": "chat",
+    "thread": "t", "reply_to": None, "size": "10x", "writer": "codex", "metadata": {"chat_type": "dm", "native": {}},
+}  # fmt: skip
+
+
+def load_script(name: str) -> Any:
+    spec = importlib.util.spec_from_file_location(f"r3_{name[:-3]}", SCRIPTS / name)
+    assert spec
+    assert spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 class Stub:
@@ -49,7 +67,7 @@ def cards(root: Path) -> Path:
 
 @pytest.fixture
 def done(tmp_path: Path) -> dict[str, Any]:
-    root = make_round(tmp_path / "r")["root"]
+    root = make_round(tmp_path / "r", size="10x")["root"]
     stub = Stub()
     out: dict[str, Any] = {"root": root, "stub": stub, "pick": pipeline.pick(root, 7)}
     for part in ("dev", "heldout"):
@@ -123,6 +141,31 @@ def describe_question_pipeline() -> None:
                 assert stat.S_IMODE(path.stat().st_mode) == 0o600, path
         assert "sealed/heldout/keys.json" in done["seal"]["sha256"]
         assert (done["root"] / "questions" / "heldout-seal.json").exists()
+
+    def it_leaves_no_heldout_id_in_any_open_check_or_question_file(done: dict[str, Any], monkeypatch: Any) -> None:
+        root = done["root"]
+        for n, subject in enumerate(fixture_world()["subjects"]):
+            # Added 10x records near every key subject, so N1 has candidates and problems to hide.
+            body = f"the {subject['name']} cost total date venue came up again {RECORD_SENTINEL}"
+            append_record(root / "corpus" / "10x", {**ADDED, "id": f"{n:010x}", "text": body})
+        check_all = load_script("check_all.py")
+        for size in ("1x", "10x"):
+            monkeypatch.setattr(sys, "argv", ["check_all", "--root", str(root), "--size", size, "--no-embed"])
+            check_all.main()
+        plan = json.loads((root / "sealed" / "heldout" / "plan.json").read_text())["items"]
+        keys = json.loads((root / "sealed" / "heldout" / "keys.json").read_text())
+        data = Round.load(root / "corpus" / "1x", root / "sealed")
+        facts = {i["fact"] for i in plan if i.get("fact")}
+        secret = {i["id"] for i in plan} | facts
+        secret |= {r for k in keys for r in [*k["evidence"], *k["traps"]]}
+        secret |= {r for f in facts for r in data.records_by_fact.get(f, [])}
+        assert (root / "checks" / "10x" / "N1-candidates.json").exists()
+        assert stat.S_IMODE((root / "sealed" / "checks" / "10x" / "N1-candidates.json").stat().st_mode) == 0o600
+        opened = [p for folder in ("checks", "questions") for p in (root / folder).rglob("*") if p.is_file()]
+        assert opened
+        for path in opened:
+            words = set(re.findall(r"[\w-]+", path.read_text()))
+            assert not words & secret, (path, sorted(words & secret)[:5])
 
     def it_b1_reads_the_written_sets(done: dict[str, Any]) -> None:
         data = Round.load(done["root"] / "corpus" / "1x", done["root"] / "sealed")

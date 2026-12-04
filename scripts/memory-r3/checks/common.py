@@ -63,7 +63,11 @@ def result(
 def heldout_ids(data: Round) -> set[str]:
     arcs = {arc for arc, part in data.partition.items() if part == "heldout"}
     facts = {f["fact"] for f in data.ledger if str(f.get("arc")) in arcs}
-    return facts | {rid for t in data.tags if t["fact"] in facts for rid in [t["record"]]}
+    plan = data.sealed / "heldout" / "plan.json"
+    questions = {str(i["id"]) for i in json.loads(plan.read_text())["items"]} if plan.exists() else set()
+    keys = data.sealed / "heldout" / "keys.json"
+    traps = {str(r) for k in json.loads(keys.read_text()) for r in k.get("traps") or []} if keys.exists() else set()
+    return facts | questions | traps | {rid for t in data.tags if t["fact"] in facts for rid in [t["record"]]}
 
 
 def write(data: Round, out: dict[str, Any]) -> dict[str, Any]:

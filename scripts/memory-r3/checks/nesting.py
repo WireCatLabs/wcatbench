@@ -19,7 +19,7 @@ from wcatbench.datasets.memory_r3.questions import text
 from wcatbench.datasets.memory_r3.questions.data import AS_OF, Round, visible_text, when
 
 from .answers import Index, chain_records
-from .common import REPO, config, load, result, write
+from .common import REPO, config, heldout_ids, load, result, write
 
 CHANGE_WORDS = re.compile(
     r"\b(cancel+ed|cancel+ing|called off|postponed|moved to|rescheduled|pushed back|brought forward|"
@@ -123,15 +123,28 @@ def n1(size_dir: Path, sealed_dir: Path, embed: bool = True) -> dict[str, Any]:
         for fid, rows in hits.items():
             candidates += [{"fact": fid, "record": rid, "screen": "embedding", "cosine": cos} for rid, cos in rows]
         embedded = f"{len(passages)} added records against {len(queries)} key facts"
-    audit_path = data.checks_dir / "N1-audit.json"
-    audited = json.loads(audit_path.read_text()) if audit_path.exists() else {}
+    sealed_dir = data.sealed / "checks" / data.size
+    audited: dict[str, Any] = {}
+    for folder in (data.checks_dir, sealed_dir):
+        path = folder / "N1-audit.json"
+        audited |= json.loads(path.read_text()) if path.exists() else {}
     for row in candidates:
         verdict = audited.get(f"{row['fact']}:{row['record']}")
         row["audit"] = verdict
         if verdict == "yes":
             problems.append(f"{row['record']}: the auditor found it states {row['fact']}")
+    # A held-out fact paired with a record is a piece of its key: those rows go to sealed/, mode 600.
+    hidden = heldout_ids(data)
     data.checks_dir.mkdir(parents=True, exist_ok=True)
-    (data.checks_dir / "N1-candidates.json").write_text(json.dumps(candidates, indent=1))
+    (data.checks_dir / "N1-candidates.json").write_text(
+        json.dumps([c for c in candidates if c["fact"] not in hidden], indent=1)
+    )
+    sealed_rows = [c for c in candidates if c["fact"] in hidden]
+    if sealed_rows:
+        sealed_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        path = sealed_dir / "N1-candidates.json"
+        path.write_text(json.dumps(sealed_rows, indent=1))
+        path.chmod(0o600)
     value = {
         "added_records": len(new),
         "candidates_for_audit": len(candidates),
