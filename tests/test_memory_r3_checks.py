@@ -510,6 +510,26 @@ def describe_scripted_bands() -> None:
         cells = out["value"]["top 10 n-gram cells by lift (reported)"]
         assert any(c["pattern"] == "zebra" and c["arcs"] == 2 for c in cells)
 
+    def it_gv3_fails_a_pattern_pooled_across_strata_too_thin_alone(small: dict[str, Path]) -> None:
+        sealed = small["sealed"]
+        arcs = ["a_01", "a_02", "a_03", "a_04"]
+        with (sealed / "ledger.jsonl").open("a") as out:
+            for fid, kind in (("f_bgm", "money"), ("f_bgd", "date")):
+                fact = {"fact": fid, "arc": "a_01", "subject": "s_kitchen", "attribute": fid, "key_eligible": False}
+                out.write(json.dumps(fact | {"value": {"type": kind, "v": 1}}) + "\n")
+        with (sealed / "specs.jsonl").open("a") as specs, (sealed / "tags.jsonl").open("a") as tags:
+            for side, (key, bg) in enumerate((("f_02", "f_bgm"), ("f_04", "f_bgd"))):
+                for n in range(8):
+                    unit = f"u-thin-{side}-{n}"
+                    specs.write(json.dumps({"unit": unit, "kind": "message", "arc": arcs[n % 4]}) + "\n")
+                    said = record(f"d{side}d{side}d{side}d{n:03d}", f"the figure stands {n}", unit=unit)
+                    other = record(f"e{side}e{side}e{side}e{n:03d}", f"an ordinary day {n}", unit=f"u-flat-{side}-{n}")
+                    for rec, fact in ((said, key), (other, bg)):
+                        append_record(small["size_dir"], rec)
+                        tags.write(json.dumps({"record": rec["id"], "fact": fact, "role": "states"}) + "\n")
+        out = run("GV-3", small)
+        assert any("the figure" in p and "all strata pooled" in p for p in out["problems"])
+
     def it_gv3_counts_a_version_chain_once(small: dict[str, Path]) -> None:
         seed_money_stratum(small, ["a_01", "a_02", "a_03"], "zebra crossing note", units=3)
         assert not any("zebra" in p for p in run("GV-3", small)["problems"])

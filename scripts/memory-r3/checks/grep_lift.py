@@ -64,31 +64,43 @@ class Strata:
         self.arc = {u: str((data.units.get(u) or {}).get("arc") or u) for r in self.rows for u in [unit_key(data, r)]}
 
     def cells(self, matched: list[bool]) -> list[dict[str, Any]]:
-        out = []
-        for name, groups in sorted(self.units.items()):
-            ev_units, bg_units = groups["evidence"], groups["background"]
-            if not ev_units or not bg_units:
-                continue
-            ev_hit = [u for u, idx in ev_units.items() if any(matched[i] for i in idx)]
-            bg_hit = [u for u, idx in bg_units.items() if any(matched[i] for i in idx)]
-            n = len(ev_hit) + len(bg_hit)
-            base = len(ev_units) / (len(ev_units) + len(bg_units))
-            out.append(
-                {
-                    "stratum": name,
-                    "unit_hits": n,
-                    "evidence": len(ev_hit),
-                    "base": round(base, 3),
-                    "lift": round(len(ev_hit) / n / base, 2) if n else 0.0,
-                    "arcs": len({self.arc[u] for u in ev_hit}),
-                }
-            )
-        return out
+        return [
+            self._cell(name, groups["evidence"], groups["background"], matched)
+            for name, groups in sorted(self.units.items())
+            if groups["evidence"] and groups["background"]
+        ]
+
+    def pooled(self, matched: list[bool]) -> dict[str, Any]:
+        """Evidence against background units across all strata (a unit in both classes counts in both)."""
+        ev: dict[str, list[int]] = {}
+        bg: dict[str, list[int]] = {}
+        for groups in self.units.values():
+            for unit, idx in groups["evidence"].items():
+                ev.setdefault(unit, []).extend(idx)
+            for unit, idx in groups["background"].items():
+                bg.setdefault(unit, []).extend(idx)
+        return self._cell("all strata pooled", ev, bg, matched)
+
+    def _cell(
+        self, name: str, ev_units: dict[str, list[int]], bg_units: dict[str, list[int]], matched: list[bool]
+    ) -> dict[str, Any]:
+        ev_hit = [u for u, idx in ev_units.items() if any(matched[i] for i in idx)]
+        bg_hit = [u for u, idx in bg_units.items() if any(matched[i] for i in idx)]
+        n = len(ev_hit) + len(bg_hit)
+        base = len(ev_units) / (len(ev_units) + len(bg_units)) if ev_units or bg_units else 0.0
+        return {
+            "stratum": name,
+            "unit_hits": n,
+            "evidence": len(ev_hit),
+            "base": round(base, 3),
+            "lift": round(len(ev_hit) / n / base, 2) if n and base else 0.0,
+            "arcs": len({self.arc[u] for u in ev_hit}),
+        }
 
 
-def describe(strata: Strata, matched: list[bool], stratum: str) -> dict[str, Any]:
-    """Kinds and authors of the matching records in a failing stratum."""
-    hit = [r for i, r in enumerate(strata.rows) if matched[i] and strata.stratum[i] == stratum]
+def describe(strata: Strata, matched: list[bool], stratum: str | None = None) -> dict[str, Any]:
+    """Kinds and authors of the matching records in a failing stratum (all strata when none is named)."""
+    hit = [r for i, r in enumerate(strata.rows) if matched[i] and stratum in (None, strata.stratum[i])]
     return {
         "kinds": dict(Counter(group_of(r) for r in hit).most_common()),
         "authors": dict(Counter(str(r.get("author")) for r in hit).most_common(6)),
@@ -123,6 +135,7 @@ def gv3(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
         )
 
     patterns: list[dict[str, Any]] = []
+    pooled: list[tuple[str, str, dict[str, Any], list[bool]]] = []
     problems: list[str] = []
     failed: list[dict[str, Any]] = []
     for family, table in (("fixed", GREP_FIXED), ("value form", GREP_VALUE_FORMS)):
@@ -130,6 +143,7 @@ def gv3(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
             rx = re.compile(pattern, re.I)
             matched = [bool(rx.search(t)) for t in texts]
             cells = strata.cells(matched)
+            pooled.append((family, name, strata.pooled(matched), matched))
             tested = [c for c in cells if c["unit_hits"] >= rules["min_hits"]]
             worst = max(tested, key=lambda c: c["lift"], default=None)
             ev_share = _share(matched, strata.is_evidence, True)
@@ -160,6 +174,7 @@ def gv3(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
         if n < rules["min_hits"]:
             continue
         matched = [gram in s for s in per_text]
+        pooled.append(("word n-gram", gram, strata.pooled(matched), matched))
         swept += [(gram, cell, matched) for cell in strata.cells(matched) if cell["unit_hits"] >= rules["min_hits"]]
     swept.sort(key=lambda row: -row[1]["lift"])
     top = swept[: rules["ngram_top"]]
@@ -174,6 +189,20 @@ def gv3(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
                 {"family": "word n-gram", "pattern": gram, **cell, **describe(strata, matched, cell["stratum"])}
             )
 
+    # Lead amendment 2026-12-04, before G8 data: strata at pilot size rarely reach 10 unit-hits, so the same lift is
+    # also gated pooled across strata, Bonferroni over every pattern pooled-tested.
+    pooled_tested = [row for row in pooled if row[2]["unit_hits"] >= rules["min_hits"]]
+    pooled_alpha = rules["pooled_alpha"] / max(1, len(pooled_tested))
+    pooled_rows = []
+    for family, name, cell, matched in pooled_tested:
+        p = binomtest(cell["evidence"], cell["unit_hits"], cell["base"], alternative="greater").pvalue
+        row = {"family": family, "pattern": name, **cell, "p": float(f"{p:.3g}")}
+        pooled_rows.append(row)
+        if cell["lift"] > rules["max_lift"] and p < pooled_alpha and cell["arcs"] >= rules["min_arcs"]:
+            problems.append(_problem(family, name, cell) + f", p {row['p']}")
+            failed.append(row | describe(strata, matched))
+    pooled_rows.sort(key=lambda r: -r["lift"])
+
     ev_n = sum(strata.is_evidence)
     value = {
         "pool": len(pool),
@@ -187,6 +216,9 @@ def gv3(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
         "patterns": patterns,
         "failing cells (reported)": failed,
         "top 10 n-gram cells by lift (reported)": ngrams[:10],
+        "pooled: fixed and value forms": [r for r in pooled_rows if r["family"] != "word n-gram"],
+        "pooled: top 10 n-grams by lift (reported)": [r for r in pooled_rows if r["family"] == "word n-gram"][:10],
+        "pooled patterns tested": len(pooled_tested),
         "ngram cells swept": len(top),
     }
     threshold = {
@@ -195,6 +227,7 @@ def gv3(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
         "min_arcs": rules["min_arcs"],
         "compare": "evidence against background units, within value type x kind strata",
         "ngrams": f"top {rules['ngram_top']} cells by lift, gated when binomial p < {rules['ngram_alpha']} / n",
+        "pooled": f"each pattern across strata, same lift and arcs, binomial p < {rules['pooled_alpha']} / patterns",
     }
     report = f"{ev_n} evidence records, below {rules['min_evidence']}" if ev_n < rules["min_evidence"] else None
     return write(data, result("GV-3", not problems, threshold, value, len(strata.rows), problems, report))
