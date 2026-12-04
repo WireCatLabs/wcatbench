@@ -33,8 +33,11 @@ def main(argv: list[str] | None = None) -> int:
             "write",
             "assemble",
             "measure",
+            "pregate",
         ],
     )
+    parser.add_argument("--share-ratio", type=float, default=1.3, help="pregate: max group share / overall share")
+    parser.add_argument("--form-ratio", type=float, default=1.3, help="pregate: max evidence / background form rate")
     parser.add_argument("--data", type=Path, default=DATA)
     parser.add_argument("--size", default="1x", choices=["1x", "10x"])
     parser.add_argument("--pilot", action="store_true", help="only the pilot selection; output under DATA/pilot/")
@@ -58,6 +61,15 @@ def main(argv: list[str] | None = None) -> int:
         pool = names.build()
         print(f"first {len(pool['first'])}, last {len(pool['last'])}: {names.NAMES}")  # noqa: T201
         return 0
+    if args.step == "pregate":
+        from wcatbench.datasets.memory_r3 import pregate
+
+        gate = pregate.run(args.data, args.size, args.share_ratio, args.form_ratio)
+        out = args.data / "checks" / args.size
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "pregate.json").write_text(json.dumps(gate, indent=2))
+        print("\n".join(gate["problems"]) or "pregate pass")  # noqa: T201
+        return 0 if gate["pass"] else 1
     if args.step in ("world", "validate"):
         from wcatbench.datasets.memory_r3 import world
 

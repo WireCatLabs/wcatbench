@@ -654,7 +654,7 @@ class Assembler:
         slot = spec["slots"][0]
         day = datetime.fromisoformat(slot["time"])
         title = day.strftime("%Y-%m-%d") if spec.get("daily") else safe_name(str(reply.get("title") or "Note"))
-        tags = [str(t).lstrip("#") for t in reply.get("tags", [])][:6]
+        tags = [vault_tag(t) for t in reply.get("tags", [])][:6]
         rec = self.base(spec, slot, str(reply.get("text", "")), self.owner["name"], writer, "Vault", None)
         rec["metadata"] |= {"title": title, "subject": title, "tags": tags}
         rec["metadata"]["native"] |= {
@@ -861,6 +861,11 @@ def swap(text: str, old: str, new: str) -> tuple[str, int]:
 
 def safe_name(name: str) -> str:
     return re.sub(r"[\\/:*?\"<>|\x00-\x1f]+", " ", name).strip(" .")[:100] or "Untitled"
+
+
+def vault_tag(tag: object) -> str:
+    """Obsidian tags take no spaces ("Fenner Close" was written by G6): words join with "-"."""
+    return re.sub(r"[^\w/-]+", "-", str(tag).strip().lstrip("#")).strip("-")
 
 
 def big_tables(rnd: random.Random, title: str) -> str:

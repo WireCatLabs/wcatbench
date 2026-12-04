@@ -138,7 +138,8 @@ talk at the end, side topics. Reply JSON: {"units": [{"unit", "title", "turns":
     "note": """Personal notes in an Obsidian vault, as Markdown, written by the owner for the owner: lists,
 half-sentences, checkboxes, [[links]] to people or matters by name, sometimes a heading, abbreviations, an
 unfinished line. No essays, no reflective or motivational lines, no talk about the note itself. A daily note is a
-log of that day. Reply JSON: {"units": [{"unit", "title", "text", "tags": [...]}]}.""",
+log of that day. Tags are single tokens without spaces ("Fenner-Close", "kitchen"). Reply JSON: {"units": [{"unit",
+"title", "text", "tags": [...]}]}.""",
     "task": """Tasks in a work tracker: a short title, a description (what and why, acceptance points, links to
 other work by name) and one text per listed comment, written by that comment's author. Reply JSON: {"units":
 [{"unit", "title", "description", "comments": [{"index", "text"}]}]}.""",
@@ -652,6 +653,10 @@ def check_g6(reply: dict[str, Any], specs: list[dict[str, Any]], ctx: Context) -
             hard.append(f"{spec['unit']} missing")
             continue
         texts = slot_texts(spec, unit)
+        spaced = [str(t) for t in unit.get("tags") or [] if re.search(r"\s", str(t).strip())]
+        if spaced:
+            # Obsidian tags take no spaces; assemble.vault_tag joins them, this asks the writer first.
+            soft.append(f"{spec['unit']} tag with a space {spaced[0]!r}")
         if spec["kind"] in ("message", "mail", "calendar"):
             want = {s["slot"] for s in spec["slots"]}
             if set(texts) != want:
