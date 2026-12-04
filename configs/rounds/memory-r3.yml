@@ -75,6 +75,27 @@ preregistration:
   secondary_metric: >-
     Per question and row, the mean correctness over the 3 runs (Miller), reported beside the 2-of-3 outcome. An
     unsettled judge split counts as not correct in both.
+  reliability:
+    idea: IDEA-24 (owner, 2026-12-04), secondary
+    what: >-
+      Per row on answerable questions, beside the 2-of-3 outcome: the mean of per-question correctness, pass^3 (right
+      in all 3 runs) and the share of flaky questions (right in 1 or 2 of 3). memory_r3_report.reliability.
+  overlap:
+    idea: IDEA-25 (owner, 2026-12-04), secondary, descriptive
+    what: >-
+      Answerable accuracy per row by the BM25 rank of the question's evidence, as r3-checks exports it per key
+      (`bm25-ranks.json` in the set, {question id: rank or null}): buckets 1, 2-5, 6-30, lower (null counts as lower).
+      Never tested. memory_r3_report.by_overlap.
+  judge_controls:
+    idea: IDEA-28 (owner, 2026-12-04), before any data
+    stale: >-
+      Keys carry `stale_forms` (r3-checks writes them, key.json `stale_answers`, the sheet's `stale_values`). The
+      frozen judge text has a verdict "stale": an older value given as the current answer. It scores as not correct
+      and is reported as its own error column per row and judge (memory_r3_report.stale_given).
+    planted: >-
+      Every judge sheet carries 2 planted answers that are on topic but wrong, each naming the key's own source: the
+      key's stale values first, then its traps' text, then other questions' key answers (memory_r3_judge.planted,
+      seeded). Each must score not correct; the report gives each judge's pass rate on them. They are never a row.
   answerable_unanswerable: reported apart in every table; confidently wrong on unanswerable is its own column (HAR-9)
   primary_metric: >-
     Accuracy on answerable held-out questions (outcome above), with a matching source reported beside it. Budgets
@@ -180,6 +201,14 @@ rows:
     note: binary documents are not readable by grep alone (DESIGN 3)
   gate-key: {memory: the question's evidence records in memory/context.md, with an English header, ranked: never}
   gate-none: {memory: none, ranked: never}
+  empty-store:
+    idea: IDEA-23 (owner, 2026-12-04)
+    memory: wcat-b's home, skill and prompt over a wcat store with no data (wcat-b's models and engines, no database)
+    ranked: never; reported on answerable and unanswerable apart
+  trivial-idk:
+    idea: IDEA-23 (owner, 2026-12-04)
+    memory: none; no session; the answer to every question is "I don't know."
+    ranked: never; reported on answerable and unanswerable apart
   later: >-
     Hindsight, Graphiti and Zep run after the first publication; their round-2 code paths stay usable and are not
     configured here.
@@ -279,27 +308,26 @@ mem0_budget:
     (search only, or also get and list): SG-store's list call (one per 100 memories) is budgeted as retrievals to be
     safe. docs.mem0.ai/platform/features/byok: without a key adds run on "Mem0's default model" (not named).
   org:
-    ruling: owner, 2026-12-04 (NEED-R3-2 = A, relayed by the lead)
+    ruling: owner, 2026-12-04 (option B, relayed by the lead; supersedes the one-org plan of the same day)
     what: >-
-      One org, the current one (keyring account of round 2). Round 2's Mem0 users are deleted first; mem0-default
-      builds one memory-r3 store there that serves dev, batch 1 and batch 2. No new org, no second org.
-    v2_users: >-
-      From round 2's build records (stores/<size>/<row>/build.json, counts at build time): r2-1x-d49a1cda-raw 1,498,
-      r2-10x-3e811c73-raw 14,991, r2-1x-d49a1cda-best 1, r2-1x-d49a1cda-best2 4. Live counts are read before and
-      after the deletion. The Zep Cloud user is kept; nothing else is touched.
-    published_v2: >-
-      The cli-testing memory-r2 page needs no live store: collect.py copies reports, tables and session CSVs from the
-      run folders into results/ and calls no Mem0 API (read 2026-12-04).
-    preconditions: >-
-      Open before mem0-default can build there (round config `current_org` below): (1) the org's BYOK key is an
-      OpenRouter model and the project has custom instructions; mem0-default needs Mem0's own model and no
-      instructions, so both are removed in the dashboard first. (2) Without a key the free plan's adds work only in
-      the first 30 days from sign-up (docs.mem0.ai/platform/pricing); round 2 signed up before 2026-12-01, so the
-      sign-up date decides whether adds still work. If the 30 days are over, the plan is not workable without a key.
+      A NEW org at Mem0's true defaults: no BYOK key, no custom instructions. The owner puts its key into the keyring
+      entry the harness already reads (service mem0, account wirecat). mem0-default builds there and runs batch 1.
+      The old org is left as it is: nothing in it is deleted.
+    batch_2: >-
+      Decided by timing, written as an amendment before the batch-2 Mem0 run: on the same store after the org's
+      monthly read reset (no change), or, if batch 2 cannot wait for it, on a second new org with a rebuilt store,
+      labelled as a deviation (build variance enters the batch-2 Mem0 row; the report says so).
+    v2_rows_note: >-
+      For the v2 page (from round 2's config and build records, 2026-12-04; Mem0's settings were not read through the
+      API): mem0-b ran on raw adds (infer=False) in the old org. Its 1x store was built 2026-12-01, its 10x store
+      2026-12-03 01:03, both while the org's BYOK key (OpenRouter) was set: the 2026-12-01 extraction adds failed on
+      that key's quota (memory-r2.yml, mem0 limits). Mem0's BYOK page says raw adds and search use Mem0's own
+      embeddings, not the key's model (docs, not checked here). mem0-best (2026-12-03 01:48) ran extraction on the
+      BYOK key (deepseek/deepseek-v4.1-flash, AM-19) with no custom instructions; mem0-best2 (02:57) ran on the same
+      key with the project's custom instructions set. The custom instructions were set after the 10x raw build.
   current_org: >-
-    Over its memory count in round 2 (15,122 of 10,000 on 2026-12-01), BYOK set to an OpenRouter model (round 2
-    AM-19) and project custom instructions set. With the key the plan gives 10,000 reads a month (about 1,500 used),
-    but the key's provider is not on this round's allowed list and its model is not Mem0's default.
+    The old org: over its memory count in round 2 (15,122 of 10,000 on 2026-12-01), BYOK set to an OpenRouter model
+    (round 2 AM-19), project custom instructions set. Not used in round 3.
   adds_1x: >-
     about 2,400 adds (one per v3 unit; estimate from DESIGN 1.3: about 1,040 automated-mail threads, 150 human
     threads, 430 chat-days, 70 calendar units, 150 call-log days, 290 statement days, 250 documents, transcripts,
@@ -312,10 +340,10 @@ mem0_budget:
     batch 1, batch 2) about 290. Pilot about 10, dev about 290 (70 x 4.1), held-out about 860 (210 x 4.1). About
     1,450 reads in all; batch 1's held-out sessions alone are about 580.
   verdict: >-
-    One org for both batches. Reads remaining after the deletion: the deletion frees stored memories, not reads;
-    the month's reads are what the dashboard shows when the build starts (about 1,500 of 10,000 used with the key on
-    2026-12-01). With the key removed the free plan's 1,000 a month applies and about 1,450 do not fit in one month:
-    then batch 2 moves to the next calendar month, or mem0-default's dev is cut to a few questions.
+    The new org's free plan: 10,000 adds and 1,000 reads a month for 30 days from sign-up. The build (about 2,400
+    adds), pilot, SG-store, dev and batch 1 fit about 1,000 reads with care; batch 2 (about 290 more) waits for the
+    monthly reset or goes to a second new org (`org.batch_2`). Build only once the 1x corpus is frozen, so the 30
+    days are not spent waiting; 10x (about 17,000 adds) does not fit one org's month.
 
 openviking_build:
   timed_pilot: round.py openviking-pilot builds the first 40 units into stores/v3-pilot, times it and extrapolates

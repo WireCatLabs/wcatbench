@@ -264,6 +264,61 @@ def describe_v2_untouched():
         assert set(config["rows"]) >= {"wcat-b", "mem0-default", "memory-bank-src", "openviking-b", "ceiling"}
 
 
+def describe_secondary_tables():
+    def it_reports_reliability_per_row_on_answerable_questions():
+        means = {("wcat-b", "q1"): 1.0, ("wcat-b", "q2"): 2 / 3, ("wcat-b", "q3"): 0.0, ("wcat-b", "u1"): 1.0}
+        out = report3.reliability(means, ["wcat-b"], {"q1", "q2", "q3"})
+        assert out["wcat-b"] == {"n": 3, "mean": 0.556, "pass_all": 0.333, "flaky": 0.333}
+
+    def it_counts_stale_answers_and_the_planted_controls_per_judge():
+        verdicts = {
+            "claude": {
+                ("wcat-b", "q1"): {"verdict": "stale"},
+                ("planted-1", "q1"): {"verdict": "wrong"},
+                ("planted-2", "q1"): {"verdict": "correct"},
+            },
+            "gpt": {("wcat-b", "q1"): {"verdict": "wrong"}, ("planted-1", "q1"): {"verdict": "no_data"}},
+        }
+        assert report3.stale_given(verdicts, ["wcat-b"]) == {"wcat-b": {"claude": 1, "gpt": 0}}
+        assert report3.planted_pass(verdicts) == {"claude": {"n": 2, "passed": 1}, "gpt": {"n": 1, "passed": 1}}
+
+    def it_buckets_accuracy_by_the_evidence_bm25_rank():
+        scored = {("wcat-b", q): q in ("q1", "q4") for q in ("q1", "q2", "q3", "q4")}
+        ranks = {"q1": 1, "q2": 4, "q3": 30, "q4": None}
+        out = report3.by_overlap(scored, ranks, ["wcat-b"], {"q1", "q2", "q3", "q4"})
+        assert out["wcat-b"] == {
+            "1": {"n": 1, "right": 1},
+            "2-5": {"n": 1, "right": 0},
+            "6-30": {"n": 1, "right": 0},
+            "lower": {"n": 1, "right": 1},
+        }
+
+    def it_plants_wrong_answers_that_never_repeat_the_key(world: dict[str, Path], tmp_path: Path):
+        from wcatbench.pipeline import memory_r3_judge as judge3
+
+        bank = judge3.R3Bank(r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view"))
+        for qid in bank.keys:
+            planted = bank.planted(qid, "s")
+            assert len(planted) == 2
+            key = str((bank.keys[qid].get("answers") or [""])[0]).lower()
+            assert all(not p.lower().startswith(key + ".") for p in planted if key)
+        assert bank.planted("k1", "s") == bank.planted("k1", "s")
+
+    def it_gives_the_empty_store_row_wcat_bs_home_over_a_store_with_no_database(world: dict[str, Path], tmp_path: Path):
+        view = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
+        round_ = r3.R3Round(dataset=view, size="1x", agent=None)
+        source = round_.wcat_root / "home" / ".local/share/WireCat"
+        (source / "models" / "text").mkdir(parents=True)
+        (source / "models" / "text" / "m.onnx").write_text("m")
+        (source / "wirecat.db").write_text("db")
+        folder = round_.empty_store()
+        assert (folder / "models" / "text" / "m.onnx").stat().st_nlink == 2
+        assert not (folder / "wirecat.db").exists()
+        assert r3.idk_result(r3.ROWS["trivial-idk"], "k1")["answer"] == r3.IDK_ANSWER
+        assert not r3.ROWS["empty-store"].ranked
+        assert not r3.ROWS["trivial-idk"].ranked
+
+
 def describe_human_agreement():
     def it_draws_a_blind_stratified_sample_and_scores_each_judge(tmp_path: Path):
         stage = tmp_path / "run-1"
@@ -598,13 +653,24 @@ def describe_dry_stage():
         r3.link_view(world["native"], r3.STORES / "1x" / "ceiling" / "archive")
         agent = FakeAgent()
         args = round_py.argparse.Namespace(
-            size="1x", set="dev", pilot=False, rows="ceiling,gate-key,gate-none", questions="k1,k4", name="pilot"
+            size="1x",
+            set="dev",
+            pilot=False,
+            rows="ceiling,gate-key,gate-none,trivial-idk",
+            questions="k1,k4",
+            name="pilot",
         )
         assert round_py.stage(args, agent, fake_judge) == 0
         folder = r3.RUNS / "1x" / "dev" / "pilot"
         tables = json.loads((folder / "tables.json").read_text())
         assert all(p.startswith(r3.AS_OF) for p in agent.prompts)
+        # trivial-idk runs no session; every sheet carries two planted wrong answers.
         assert len(agent.prompts) == 6
+        assert tables["splits"]["trivial-idk"]["answerable"] == {"n": 1, "right": 0}
+        assert tables["planted"]["claude"] == {"n": 4, "passed": 4}
+        mapping = json.loads((folder / "blind-map.json").read_text())
+        assert {r for letters in mapping.values() for r in letters.values()} >= {"planted-1", "planted-2"}
+        assert set(tables["by_overlap"]["ceiling"]) == {"1", "2-5", "6-30", "lower"}
         assert tables["splits"]["ceiling"]["answerable"] == {"n": 1, "right": 1}
         assert tables["splits"]["ceiling"]["unanswerable"]["n"] == 1
         assert tables["splits"]["ceiling"]["evidence_seen_by_call_5"] == 1

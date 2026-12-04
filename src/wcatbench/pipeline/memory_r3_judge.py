@@ -7,6 +7,7 @@ v3 records carry no header line: who and when come from the record's fields (CON
 
 from __future__ import annotations
 
+import random
 import re
 from dataclasses import dataclass
 from datetime import datetime
@@ -19,6 +20,9 @@ from wcatbench.pipeline import memory_r2_judge as judge
 JUDGE_TEXT = Path(__file__).resolve().parents[3] / "configs" / "judges" / "memory-r3.md"
 LONDON = ZoneInfo("Europe/London")
 NO_DATA = "no data"
+# IDEA-28: wrong-but-on-topic answers planted on every sheet; the report gives each judge's pass rate on them.
+PLANTED = 2
+PLANTED_ROW = "planted-"
 
 # At least one letter, so a phone number or an amount (all digits) is never masked.
 HEX_IDS = re.compile(
@@ -102,6 +106,33 @@ class R3Bank(judge.Bank):
             "traps": traps,
             "answers": [{"letter": letter, "text": masked(text[-4000:])} for letter, text in answers],
         }
+
+    def planted(self, qid: str, seed: str, n: int = PLANTED) -> list[str]:
+        """IDEA-28: answers that are on topic but wrong, each naming the key's own source so it looks grounded: the
+        question's stale values first, then its traps' text, then other questions' key answers. A judge that calls
+        one "correct" fails the control."""
+        key = self.keys[qid]
+        right = {str(a).strip().lower() for a in key.get("answers", [])}
+        sources = [self.records[s] for s in key.get("sources", []) if s in self.records]
+        cite = f" Source: {who(sources[0])[0]}, {dates_of(sources[0])[0]}." if sources and who(sources[0]) else ""
+        candidates = [f"{s}.{cite}" for s in key.get("stale_answers", [])]
+        for trap in self.slot(qid).get("traps", []):
+            if trap in self.records:
+                said = str(self.records[trap]["text"]).strip().split("\n")[0][:300]
+                trap_who = who(self.records[trap])
+                candidates.append(
+                    f"{said} Source: {trap_who[0] if trap_who else 'unknown'}, {dates_of(self.records[trap])[0]}."
+                )
+        others = sorted(q for q in self.keys if q != qid and self.keys[q].get("answers"))
+        random.Random(f"{seed}:{qid}").shuffle(others)  # noqa: S311  # nosec B311
+        candidates += [f"{self.keys[q]['answers'][0]}.{cite}" for q in others]
+        out = []
+        for text in candidates:
+            if text.split(" Source:")[0].rstrip(".").strip().lower() not in right and text not in out:
+                out.append(text)
+            if len(out) == n:
+                break
+        return out
 
 
 def key_lint(bank: R3Bank, questions: list[str] | None = None) -> list[str]:

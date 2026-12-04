@@ -26,9 +26,9 @@ from wcatbench.pipeline import memory_r2_openviking as viking
 from wcatbench.pipeline import memory_r3 as r3
 from wcatbench.stores.mem0 import Mem0Store
 
-# The keyring entry of the new Mem0 organisation (free plan, no BYOK key, no custom instructions), which the owner
-# creates; the round-2 organisation runs an OpenRouter model and is over its memory count.
-MEM0_ACCOUNT = os.environ.get("WCATBENCH_R3_MEM0_ACCOUNT", "wirecat-r3")
+# The keyring entry round 2 read (service mem0, account wirecat); the owner puts the NEW organisation's key there
+# (free plan, no BYOK key, no custom instructions; owner, 2026-12-04). The old org's key is no longer in it.
+MEM0_ACCOUNT = os.environ.get("WCATBENCH_R3_MEM0_ACCOUNT", "wirecat")
 # A pilot build whose extrapolation for the size is over this does not run (round config `openviking_build`).
 OPENVIKING_MAX_SECONDS = 3 * 3600
 OPENVIKING_PILOT_UNITS = 40

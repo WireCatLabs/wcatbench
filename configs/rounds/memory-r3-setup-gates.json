@@ -12,7 +12,9 @@
   },
   "waivers": {
     "gate-key": {"all": "control row: its memory is the question's own evidence in memory/context.md, written per question, not a store"},
-    "gate-none": {"all": "control row: no memory by design"}
+    "gate-none": {"all": "control row: no memory by design"},
+    "empty-store": {"all": "trivial row (IDEA-23): wcat-b's agent and skill over a wcat store with no data, by design"},
+    "trivial-idk": {"all": "trivial row (IDEA-23): no session, answers \"I don't know\" to every question"}
   },
   "pilot": {
     "max_questions": 2,

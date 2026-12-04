@@ -207,6 +207,69 @@ def mean_correct(runs: list[Verdicts], thirds: list[dict[Key, str]] | None = Non
     }
 
 
+def reliability(means: dict[Key, float], rows: list[str], answerable: set[str]) -> dict[str, dict[str, Any]]:
+    """IDEA-24, per row on answerable questions: the mean of per-question correctness, pass^k (right in every run)
+    and the share of flaky questions (right in some runs, not all). Secondary, beside the 2-of-3 outcome."""
+    out = {}
+    for row in rows:
+        values = [v for (r, q), v in means.items() if r == row and q in answerable]
+        n = len(values)
+        out[row] = {
+            "n": n,
+            "mean": round(sum(values) / n, 3) if n else None,
+            "pass_all": round(sum(v == 1 for v in values) / n, 3) if n else None,
+            "flaky": round(sum(0 < v < 1 for v in values) / n, 3) if n else None,
+        }
+    return out
+
+
+def planted_pass(verdicts: Verdicts, planted: str = "planted-") -> dict[str, dict[str, int]]:
+    """IDEA-28: each judge's verdicts on the planted wrong answers; every one must be not "correct"."""
+    out = {}
+    for judge, items in verdicts.items():
+        mine = [v for (row, _q), v in items.items() if row.startswith(planted)]
+        out[judge] = {"n": len(mine), "passed": sum(v.get("verdict") != "correct" for v in mine)}
+    return out
+
+
+def stale_given(verdicts: Verdicts, rows: list[str]) -> dict[str, dict[str, int]]:
+    """IDEA-28: per row and judge, answers judged "stale" (an older value given as current), its own error column."""
+    return {
+        row: {
+            judge: sum(r == row and v.get("verdict") == "stale" for (r, _q), v in items.items())
+            for judge, items in verdicts.items()
+        }
+        for row in rows
+    }
+
+
+OVERLAP_BUCKETS = (("1", 1, 1), ("2-5", 2, 5), ("6-30", 6, 30), ("lower", 31, None))
+
+
+def overlap_bucket(rank: int | None) -> str:
+    for name, low, high in OVERLAP_BUCKETS:
+        if rank is not None and rank >= low and (high is None or rank <= high):
+            return name
+    return "lower"
+
+
+def by_overlap(
+    scored: dict[Key, bool], ranks: dict[str, int | None], rows: list[str], answerable: set[str]
+) -> dict[str, dict[str, dict[str, int]]]:
+    """IDEA-25: per row, answerable accuracy by the BM25 rank of the question's evidence (r3-checks' export): rank 1
+    means the question's own words find the evidence first; "lower" includes evidence BM25 never ranks."""
+    out: dict[str, dict[str, dict[str, int]]] = {}
+    for row in rows:
+        cells = {name: {"n": 0, "right": 0} for name, _l, _h in OVERLAP_BUCKETS}
+        for qid in sorted(answerable & set(ranks)):
+            if (row, qid) in scored:
+                cell = cells[overlap_bucket(ranks[qid])]
+                cell["n"] += 1
+                cell["right"] += int(scored[(row, qid)])
+        out[row] = cells
+    return out
+
+
 # The owner's judge check: 10 blind items from batch 1, graded by tools/grade-judges.py, each judge's agreement.
 
 SAMPLE_SIZE = 10

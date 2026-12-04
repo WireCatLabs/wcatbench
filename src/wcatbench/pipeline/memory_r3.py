@@ -17,6 +17,7 @@ Layout (runtime, never in git): stores/v3/<size>/<row>/, runs/v3/<size>/<family>
 
 from __future__ import annotations
 
+import dataclasses
 import gzip
 import hashlib
 import json
@@ -111,7 +112,12 @@ ROWS = {
     # Memory Bank audit option B: the bank beside its kept sources, compared also with the ceiling.
     # No skill: Memory Bank ships its instructions as AGENTS.md and the guide files it names (VIEWS guides).
     "memory-bank-src": Row("memory-bank-src", "memory-bank-src"),
+    # IDEA-23 trivial rows, never ranked: wcat-b's agent and skill over a wcat store with no data, and a row that
+    # answers "I don't know" without a session.
+    "empty-store": Row("empty-store", "wcat", skill=True, ranked=False),
+    "trivial-idk": Row("trivial-idk", "idk", ranked=False),
 }
+IDK_ANSWER = "I don't know."
 MEM0_USER_SUFFIX = {"mem0-default": "-default", "mem0-raw": "-raw"}
 
 BANK_GUIDES = ("/work/AGENTS.md", *(f"{BANK_INSIDE}/{f}" for f in ("README.md", "dna/README.md", "flows/routing.md")))
@@ -120,6 +126,7 @@ VIEWS = {
     "archive": MemoryView(roots=(ARCHIVE_INSIDE, *SPILL, *SCRATCH), relative=("archive",), in_workspace=True),
     "key": r2.VIEWS["key"],
     "none": r2.VIEWS["none"],
+    "idk": r2.VIEWS["none"],
     "mem0": MemoryView(roots=(RELAY_INSIDE, *SPILL, *SCRATCH)),
     "openviking": MemoryView(roots=(RELAY_INSIDE, *SPILL, *SCRATCH)),
     "memory-bank-src": MemoryView(
@@ -222,7 +229,10 @@ def dataset_view(corpus: Path, questions: Path, into: Path) -> Path:
     if questions.resolve().is_relative_to((DATA / "sealed").resolve()):
         into.chmod(0o700)
     pairs = {"corpus.jsonl": corpus}
-    pairs |= {name: questions / name for name in ("questions.json", "keys.json", "key.json", "variants.json")}
+    pairs |= {
+        name: questions / name
+        for name in ("questions.json", "keys.json", "key.json", "variants.json", "bm25-ranks.json")
+    }
     for name, source in pairs.items():
         link = into / name
         if link.is_symlink() or link.exists():
@@ -429,10 +439,28 @@ class R3Round(R2Round):
             (into / "memory").mkdir()
             (into / "memory" / "context.md").write_text(key_context(self.dataset, qid))
 
+    def empty_store(self) -> Path:
+        """The empty-store row's WireCat folder: wcat-b's models and engines (hard links), no database."""
+        folder = self.stores / "empty-store" / "WireCat"
+        if not folder.exists():
+            source = self.wcat_root / "home" / ".local/share/WireCat"
+            folder.mkdir(parents=True)
+            for name in ("models", "engines"):
+                if (source / name).exists():
+                    shutil.copytree(source / name, folder / name, symlinks=True, copy_function=os.link)
+        return folder
+
+    def tools(self, row: Row, trial: Path) -> Any:
+        tools = super().tools(row, trial)
+        if row.name == "empty-store":
+            tools = dataclasses.replace(tools, overlays=((self.empty_store(), r2.DB_INSIDE),))
+        return tools
+
     def home(self, row: Row, trial: Path) -> Path:
         home = trial / "home"
         if row.kind == "wcat":
-            archive.copy_home(self.stores / "wcat-b" / "homes" / row.name, home, r2.HOME_SKIP)
+            # The same home as wcat-b (profiles, config, skill); only the store under it differs.
+            archive.copy_home(self.stores / "wcat-b" / "homes" / "wcat-b", home, r2.HOME_SKIP)
         else:
             home.mkdir(parents=True)
         (home / ".agents" / "skills").mkdir(parents=True, exist_ok=True)
@@ -471,6 +499,8 @@ class R3Round(R2Round):
 
     def session(self, row: Row, qid: str) -> dict[str, Any]:
         """A round-2 session, then the v3 counts, then the folder pruned. A cached session is returned as kept."""
+        if row.kind == "idk":
+            return idk_result(row, qid)
         result = super().session(row, qid)
         trial = self.trial(row, qid)
         if "r3" not in result and self.counter is not None:
@@ -487,6 +517,22 @@ class R3Round(R2Round):
             result["pruned"] = prune(trial)
             (trial / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2))
         return result
+
+
+def idk_result(row: Row, qid: str) -> dict[str, Any]:
+    """The trivial-idk row: the same answer to every question, no session, no calls."""
+    zero = {"memory": 0, "orientation": 0, "counted": 0, "over_stop": False}
+    return {
+        "row": row.name,
+        "question": qid,
+        "answer": IDK_ANSWER,
+        "outcome": "answered",
+        "calls": zero,
+        "r3": dict(zero),
+        "seconds": 0,
+        "leaks": 0,
+        "finished": datetime.now().astimezone().isoformat(),
+    }
 
 
 def own_skill(row: Row) -> str:

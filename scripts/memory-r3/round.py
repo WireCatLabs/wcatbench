@@ -169,14 +169,25 @@ def v3_calls(result: dict[str, Any]) -> dict[str, Any]:
     return result | {"calls": calls}
 
 
+def ranks_of(dataset: Path) -> dict[str, int | None]:
+    """r3-checks' per-key BM25 rank of the evidence ({question id: rank or null}), linked into the view; empty when
+    the set has none yet."""
+    path = dataset / "bm25-ranks.json"
+    return dict(json.loads(path.read_text())) if path.exists() else {}
+
+
 def joint_sheets(
     bank: judge3.R3Bank, results: list[dict[str, Any]], questions: list[str], seed: str
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, str]]]:
-    """One blind sheet per question with every row's answer on it, in a seeded random order."""
+    """One blind sheet per question with every row's answer on it, and two planted wrong answers (IDEA-28), in a
+    seeded random order."""
     rng = random.Random(seed)  # noqa: S311  # nosec B311
     sheets, mapping = [], {}
     for qid in questions:
         rows = [r for r in results if r["question"] == qid]
+        rows += [
+            {"row": f"{judge3.PLANTED_ROW}{n}", "answer": text} for n, text in enumerate(bank.planted(qid, seed), 1)
+        ]
         rng.shuffle(rows)
         letters = [f"A{n:03d}" for n in range(1, len(rows) + 1)]
         mapping[qid] = {letter: r["row"] for letter, r in zip(letters, rows, strict=True)}
@@ -228,7 +239,10 @@ def stage(args: argparse.Namespace, agent_: Any = None, judge: Any = None) -> in
     tables: dict[str, Any] = {
         "splits": report3.split_scores(results, scored, answerable, rows, wrong=report3.confidently_wrong([verdicts])),
         "judge_splits": len(report3.splits(verdicts)),
-        "mean_correct": {f"{r}|{q}": v for (r, q), v in sorted(report3.mean_correct([verdicts]).items())},
+        "mean_correct": {f"{r}|{q}": v for (r, q), v in sorted(report3.mean_correct([verdicts]).items()) if r in rows},
+        "planted": report3.planted_pass(verdicts, judge3.PLANTED_ROW),
+        "stale_given": report3.stale_given(verdicts, rows),
+        "by_overlap": report3.by_overlap(scored, ranks_of(round_.dataset), rows, answerable),
         "sg_store": stored,
         "skills": r3.skill_problems(results),
     }
@@ -236,6 +250,8 @@ def stage(args: argparse.Namespace, agent_: Any = None, judge: Any = None) -> in
     if len(questions) <= config.pilot_questions:
         replies: dict[tuple[str, str], str] = {}
         for r in results:
+            if r3.ROWS[r["row"]].kind == "idk":
+                continue
             with r3.transcript(round_.trial(r3.ROWS[r["row"]], r["question"])) as home:
                 replies[(r["row"], r["question"])] = "\n".join(r3.tool_outputs(home / "state.db"))
         waived = {row: config.waiver(row, "pilot") for row in rows if config.waiver(row, "pilot")}
