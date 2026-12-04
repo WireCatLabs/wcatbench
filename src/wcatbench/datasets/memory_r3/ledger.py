@@ -1457,10 +1457,19 @@ class Ledger:
         for spec in self.units:
             if "1x" in spec["sizes"]:
                 groups[(spec["kind"], spec["account"])].append(spec)
-        for _key, units in sorted(groups.items()):
-            take = max(1, round(len(units) * 0.05))
-            chosen |= {u["unit"] for u in draw.sample(units, min(take, len(units)))}
         by_id = self.units_by_id()
+        key_rooms = {by_id[u]["container"] for u in chosen if by_id[u]["kind"] in ("message", "mail")}
+        for (kind, _account), units in sorted(groups.items()):
+            take = max(1, round(len(units) * 0.05))
+            if kind in ("message", "mail"):
+                # Round 10: the keys' topics ("panel", "top rewrites") showed up only in evidence, because the 5 %
+                # sample came from other chats. Half the chat and mail sample comes from the keys' own rooms.
+                near = [u for u in units if u["container"] in key_rooms and u["unit"] not in chosen]
+                picked = draw.sample(near, min(take // 2 + 1, len(near)))
+                chosen |= {u["unit"] for u in picked}
+                take -= len(picked)
+            rest = [u for u in units if u["unit"] not in chosen]
+            chosen |= {u["unit"] for u in draw.sample(rest, max(0, min(take, len(rest))))}
         containers = sorted({by_id[u]["container"] for u in chosen if by_id[u]["kind"] in ("message", "mail")})
         extra = 0
         for cid in containers:

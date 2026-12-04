@@ -63,9 +63,16 @@ people write it, each person in their own voice (given as a voice card). Rules:
   just the next step. A "say it like" hint gives the gist only: use your own words and never its opening.
 - Every slot reads like real chat or mail, facts or not. People drop in times, small counts, prices and short dates
   all the time ("the 8:12", "2 flat whites", "page 40", "the 47", "Thu", "the 14th"). A slot marked "aside: number"
-  carries one such throwaway detail about something unrelated to any fact; a slot marked "aside: slip" makes and
-  fixes a small slip about such a thing ("Thursday, I meant", "wrong chat, ignore", "actually it's the other one").
-  These invented details are never a value from "Do not mention" and never restate a fact of the unit.
+  carries one such throwaway detail about something unrelated to any fact; "aside: price" carries a throwaway price
+  with "£", usually a round one ("£20 for parking", "it was £45", "£150 all in"); a slot marked "aside: slip" makes
+  and fixes a small slip about such a thing ("Thursday, I meant", "wrong chat, ignore", "actually it's the other
+  one"). These invented details are never a value from "Do not mention" and never restate a fact of the unit.
+- A fact slot marked "aside: as a check" puts its value as a quick check or in passing, still saying the value
+  ("still Sat 12th for the trip, yes?", "jacket, vest and the shoes, that's the list isn't it", "so 7.30 then?").
+- Slots without facts mostly tell rather than ask: news, plans, opinions, small updates. At most one in four is a
+  question.
+- A text value (a status such as "wound down", a stage, a choice) keeps its own words and tense in the text: "the
+  rota's wound down now", never "winding the rota down".
 - "Do not mention" lists things this unit must not state (they are decided elsewhere).
 - Write only the record itself. Never comment on the task, the facts, versions, these rules or the archive.
 - Never self-correct, doubt or change a fact value you were given (no "actually it's the 27th, I'd copied the earlier
@@ -555,18 +562,27 @@ def slot_line(spec: dict[str, Any], slot: dict[str, Any], ctx: Context) -> str:
     return head + (f" [{'; '.join(bits)}]" if bits else "") + ("; facts: " + " | ".join(facts) if facts else "")
 
 
-ASIDE_NUMBER, ASIDE_SLIP = 0.4, 0.12
+ASIDE_MONEY, ASIDE_NUMBER, ASIDE_SLIP, KEY_AS_CHECK = 0.14, 0.4, 0.12, 0.25
 
 
 def aside(spec: dict[str, Any], slot: dict[str, Any]) -> str:
     """Fact-free chat and mail had 1 digit in 106 messages and no self-correction, so a digit or "sorry" marked a
     fact (review 2, BUG-5). A seeded share of them gets a throwaway number or slip; asking the writer for a rate
     instead gives no stable one. Short slots ("ok", "ha") have no room for either in real chat."""
-    if slot["facts"] or slot.get("bot") or slot.get("forward") or slot.get("len", 40) < 25:
+    if slot.get("bot") or slot.get("forward") or slot.get("len", 40) < 25:
         return ""
     if slot.get("media") and not slot.get("caption"):
         return ""
     draw = random.Random(f"{spec['unit']}:{slot['slot']}").random()  # noqa: S311  # nosec B311
+    if any(f["role"] in ("states", "confirms", "answers") for f in slot["facts"]):
+        # Round 10: evidence stated ("the kit list is …") and noise asked ("? " was WhatsApp's top non-evidence
+        # cue), so a quarter of key statements come as a check that still carries the value.
+        return "aside: as a check" if draw < KEY_AS_CHECK else ""
+    if slot["facts"]:
+        return ""
+    if draw < ASIDE_MONEY:
+        # Round 10: "£" and round amounts were evidence cues (0.19 vs 0.09).
+        return "aside: price"
     if draw < ASIDE_NUMBER:
         return "aside: number"
     return "aside: slip" if draw < ASIDE_NUMBER + ASIDE_SLIP else ""
