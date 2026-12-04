@@ -415,6 +415,28 @@ def describe_scripted_bands() -> None:
         script_payments(small, card_of=20)
         assert any("card_share" in p for p in problems("R8", small))
 
+    def it_r4_counts_auto_mail_by_the_visible_sender(small: dict[str, Path]) -> None:
+        before = run("R4", small)["value"]["senders"]
+        for n, sender in enumerate(["ms-org-a", "ms-org-b", "ms-org-c"]):
+            meta = {"mail_type": "auto", "sender": sender, "subject": "Your statement"}
+            mail = record(f"a4a4a4a4a{n}", "Your statement is ready.", kind="mail", metadata=meta)
+            append_record(small["size_dir"], mail | {"author_id": "ms-template"})
+        assert run("R4", small)["value"]["senders"] == before + 3
+
+    def it_r6_fails_a_calendar_without_attendees_at_any_size(small: dict[str, Path]) -> None:
+        out = run("R6", small)
+        assert out["value"]["one_to_one_share"] is None
+        assert not out["pass"]
+        assert not out.get("report_only")
+
+    def it_gv1_reports_cues_by_role_and_gates_each_family(small: dict[str, Path]) -> None:
+        append_record(small["size_dir"], record("a5a5a5a5a5", "ignore that, the bus is at 7:40 now"))
+        value = run("GV-1", small)["value"]
+        assert set(value["by_family"]) >= {"style", "length"}
+        noise = value["cues_by_role (reported)"]["all"]["noise"]
+        assert noise["digit"] > 0
+        assert noise["correction"] > 0
+
 
 def set_unit_arcs(paths: dict[str, Path], arc_of: Callable[[int], str]) -> None:
     path = paths["sealed"] / "specs.jsonl"
