@@ -149,6 +149,10 @@ def describe_pii() -> None:
         append_record(small["size_dir"], record("fffffffff2", "saw Mitch Mitchell"))
         assert [p for p in problems("PII-1", small) if "fffffffff2" in p]
 
+    def it_pii1_reads_a_word_before_a_world_place_as_no_person(small: dict[str, Path]) -> None:
+        append_record(small["size_dir"], record("fffffffff3", "the August Kestrel rota. Hope Kestrel is fine"))
+        assert not [p for p in problems("PII-1", small) if "fffffffff3" in p]
+
     def it_pii3_reports_common_word_brands_without_failing(small: dict[str, Path]) -> None:
         append_record(small["size_dir"], record("abababab12", "ok so we meet Next week, Three of us"))
         out = run("PII-3", small)
