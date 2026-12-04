@@ -195,3 +195,95 @@ def describe_supply() -> None:
         assert out["value"]["shapes"]["version"] == 2
         assert out["value"]["version_chains"] >= 1
         assert out["value"]["rows"]["documents"] == 2
+
+
+SENTENCE = (
+    "the meeting moved to Thursday afternoon because the budget review ran long and nobody had the final numbers "
+    "ready so we agreed to send the draft around first and pick it up again after lunch with the team"
+)
+WORDS = SENTENCE.split(" ")
+
+
+def grow_to_tokens(paths: dict[str, Path], tokens: int) -> list[dict[str, Any]]:
+    """Adds long synthetic documents until the corpus holds `tokens` o200k tokens; returns the added rows."""
+    import tiktoken
+
+    encoding = tiktoken.get_encoding("o200k_base")
+    rows = read_corpus(paths["size_dir"])
+    total = sum(len(encoding.encode(r["text"])) for r in rows)
+    added, n = [], 0
+    while total < tokens:
+        body = " ".join(WORDS[(n * 7 + i) % len(WORDS)] + (f" {i}" if i % 50 == 0 else "") for i in range(4000))
+        row = record(f"{0xB000000000 + n:010x}", body, kind="document", unit=f"u-document-big-{n}")
+        total += len(encoding.encode(row["text"]))
+        added.append(row)
+        n += 1
+    write_corpus(paths["size_dir"], rows + added)
+    return added
+
+
+def distractors(paths: dict[str, Path]) -> dict[str, list[str]]:
+    """12 same-kind records per key fact that name its subject without its value, made from its evidence record."""
+    world = json.loads((paths["root"] / "world" / "world.json").read_text())
+    names = {s["id"]: s["name"] for s in world["subjects"]}
+    ledger = [json.loads(line) for line in (paths["sealed"] / "ledger.jsonl").read_text().splitlines()]
+    rows = read_corpus(paths["size_dir"])
+    by_id = {r["id"]: r for r in rows}
+    added: dict[str, list[str]] = {}
+    for fact in ledger:
+        if not fact["key_eligible"]:
+            continue
+        source = by_id[evidence(paths, fact["fact"])]
+        for i in range(12):
+            rid = f"{0xC000000000 + len(rows):010x}"
+            text = f"still need to sort out the {names[fact['subject']]} at some point, note {i} {RECORD_SENTINEL}"
+            rows.append(source | {"id": rid, "text": text, "unit": f"u-distractor-{fact['fact']}-{i}"})
+            added.setdefault(fact["subject"], []).append(rid)
+    write_corpus(paths["size_dir"], rows)
+    return added
+
+
+def script_payments(paths: dict[str, Path], card_every: int = 20, card_of: int = 13) -> None:
+    """200 payment rows as §5 wants them: about 65 % card, 60 merchants, salary, standing orders and refunds."""
+    rows = read_corpus(paths["size_dir"])
+    payments = [r for r in rows if r["kind"] == "payment"]
+    extra = 200 - len(payments)
+    for n in range(extra):
+        rows.append(record(f"{0xD000000000 + n:010x}", "payment", kind="payment", unit=f"u-payment-x{n}"))
+    bank_types = ["salary", "standing_order", "refund", "direct_debit", "transfer"]
+    for i, row in enumerate(r for r in rows if r["kind"] == "payment"):
+        card = i % card_every < card_of
+        kind = "card" if card else bank_types[i % len(bank_types)]
+        direction = "in" if kind in ("salary", "refund") else "out"
+        row |= {"sub": "card" if card else "bank-current", "account": "card" if card else "bank-current"}
+        row["metadata"] = row["metadata"] | {
+            "payment_type": kind, "direction": direction, "counterparty": f"Merchant {i % 60}", "amount": 12.5,
+        }  # fmt: skip
+    write_corpus(paths["size_dir"], rows)
+
+
+def describe_scripted_bands() -> None:
+    def it_v2_passes_at_the_1x_floor_and_fails_below_it(small: dict[str, Path]) -> None:
+        added = grow_to_tokens(small, 1_000_000)
+        assert run("V2", small)["pass"]
+        # The corpus stops just past the floor, so one document less is below it.
+        write_corpus(small["size_dir"], [r for r in read_corpus(small["size_dir"]) if r["id"] != added[0]["id"]])
+        out = run("V2", small)
+        assert not out["pass"]
+        assert "need 1,000,000" in out["problems"][0]
+
+    def it_a3_passes_with_ten_distractors_per_key_and_names_the_key_without_them(small: dict[str, Path]) -> None:
+        added = distractors(small)
+        assert run("A3", small)["pass"], run("A3", small)["problems"][:3]
+        gone = set(added["s_boiler"][3:])
+        write_corpus(small["size_dir"], [r for r in read_corpus(small["size_dir"]) if r["id"] not in gone])
+        found = problems("A3", small)
+        assert {p.split(":")[0] for p in found} == {"f_03", "f_04", "f_12"}
+
+    def it_r8_passes_a_scripted_payment_mix_and_fails_when_every_payment_is_by_card(small: dict[str, Path]) -> None:
+        script_payments(small)
+        out = run("R8", small)
+        assert out["pass"], out["problems"]
+        assert not out.get("report_only")
+        script_payments(small, card_of=20)
+        assert any("card_share" in p for p in problems("R8", small))

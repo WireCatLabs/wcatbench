@@ -1,6 +1,9 @@
 """Run every memory-r3 data check on one size (DESIGN §8), before any store build:
 
-    uv run python scripts/memory-r3/check_all.py --size 1x [--pilot] [--only A1,B1] [--no-embed]
+    uv run python scripts/memory-r3/check_all.py --size 1x [--root DATA] [--pilot] [--only A1,B1] [--no-embed]
+
+--pilot reads <root>/pilot. At 10x, N1's second opinion runs after this, through
+`python -m wcatbench.datasets.memory_r3.questions n1-audit --size 10x`, and then N1 again (`--only N1`).
 
 Writes DATA/checks/<size>/<id>.json per check and DATA/checks/<size>/summary.json, and exits 1 when any check fails.
 A check whose n is too small says "report_only"; one that cannot run yet says "skipped"; neither fails the run.
@@ -69,15 +72,16 @@ def registry(embed: bool) -> dict[str, object]:
     return checks
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--size", choices=["1x", "10x"], default="1x")
     parser.add_argument("--pilot", action="store_true")
     parser.add_argument("--root", type=Path, default=None, help="data root (default: the v3 data folder)")
     parser.add_argument("--only", default="")
     parser.add_argument("--no-embed", action="store_true", help="skip N1's embedding screen")
-    args = parser.parse_args()
-    root = args.root or (DATA / "pilot" if args.pilot else DATA)
+    args = parser.parse_args(argv)
+    base = args.root or DATA
+    root = base / "pilot" if args.pilot else base
     size_dir, sealed = root / "corpus" / args.size, root / "sealed"
     checks = registry(not args.no_embed)
     wanted = [c for c in args.only.split(",") if c] or list(checks)
