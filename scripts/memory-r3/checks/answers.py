@@ -1,0 +1,223 @@
+"""A1-A5: each key's answer only in its evidence (subject + value, English stems), traps and unanswerable lures,
+distractors per key, values inside their subject's range, and no markup on fact values (DESIGN §8)."""
+
+from __future__ import annotations
+
+import json
+import re
+from collections import Counter
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from wcatbench.datasets.memory_r3.questions import text
+from wcatbench.datasets.memory_r3.questions.data import SHAPES_WITH_TRAP, VALUE_ROLES, Round, group_of, visible_text
+
+from .common import config, load, result, write
+
+BURST_GAP = timedelta(minutes=10)
+MARKUP = re.compile(r"\*\*([^*\n]+)\*\*|__([^_\n]+)__|==([^=\n]+)==|<(?:b|strong|mark|em)>([^<]+)</|(?<![\w*])\*([^*\n]+)\*(?![\w*])")
+
+
+class Index:
+    """Records mentioning each subject, computed once per subject (the slow part at 10x)."""
+
+    def __init__(self, data: Round) -> None:
+        self.data = data
+        self._mentions: dict[str, set[str]] = {}
+        self._norm = {r["id"]: text.norm(visible_text(r)) for r in data.corpus}
+
+    def mentioning(self, subject: str) -> set[str]:
+        if subject not in self._mentions:
+            self._mentions[subject] = {r["id"] for r in self.data.corpus if self.data.mentions(r, subject)}
+        return self._mentions[subject]
+
+    def holds(self, rid: str, forms: list[str]) -> bool:
+        record = self.data.records[rid]
+        return text.holds(self._norm[rid], forms, self.data.stems_of(record))
+
+
+def burst_text(data: Round, rids: list[str]) -> list[str]:
+    """Evidence said over a burst ("paid" / "4,200 for the kitchen" / "incl. VAT") counts as held by the burst."""
+    records = sorted((data.records[r] for r in rids), key=lambda r: r["timestamp"])
+    out, run = [], records[:1]
+    for record in records[1:]:
+        same = record.get("thread") == run[-1].get("thread") and record.get("author") == run[-1].get("author")
+        close = datetime.fromisoformat(record["timestamp"]) - datetime.fromisoformat(run[-1]["timestamp"]) <= BURST_GAP
+        if same and close:
+            run.append(record)
+            continue
+        out.append("\n".join(visible_text(r) for r in run))
+        run = [record]
+    if run:
+        out.append("\n".join(visible_text(r) for r in run))
+    return out
+
+
+def chain_records(data: Round, fact: dict[str, Any]) -> set[str]:
+    """Records allowed to hold the fact's value: every record tagged with any fact of its chain or with another fact
+    on the same subject and attribute (a contradiction's other side)."""
+    facts = set(data.related_facts(fact))
+    facts |= {
+        f["fact"]
+        for f in data.ledger
+        if f.get("subject") == fact.get("subject") and f.get("attribute") == fact.get("attribute")
+    }
+    return {rid for fid in facts for rid in data.records_by_fact.get(fid, [])}
+
+
+def a1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
+    data = load(size_dir, sealed_dir)
+    if not data.ledger or not data.tags:
+        return write(data, result("A1", False, 0, None, 0, [], skipped="no ledger or tags yet"))
+    index = Index(data)
+    problems: list[str] = []
+    weak_hits: Counter[str] = Counter()
+    checked = 0
+    for fact in data.key_facts():
+        checked += 1
+        own = data.value_records(fact["fact"])
+        elements = data.value_forms(fact)
+        implied = fact.get("shape") == "implied" or all(
+            s.get("role") == "implies" for s in fact.get("statements") or []
+        )
+        if own and elements and not implied:
+            said = burst_text(data, own)
+            for forms in elements:
+                if not any(text.holds(text.norm(t), forms) for t in said):
+                    problems.append(f"{fact['fact']}: no evidence record holds {forms[0]!r}")
+        allowed = chain_records(data, fact)
+        for fid in data.related_facts(fact):
+            other = data.facts[fid]
+            for forms in data.value_forms(other):
+                strong = [f for f in forms if not text.weak(f)]
+                for rid in index.mentioning(str(other.get("subject"))) - allowed:
+                    if strong and index.holds(rid, strong):
+                        problems.append(f"{fact['fact']}: value {forms[0]!r} of {fid} with its subject outside evidence, {rid}")
+                    elif not strong and index.holds(rid, forms):
+                        weak_hits[fact["fact"]] += 1
+    value = {"facts_checked": checked, "weak_value_hits_outside_evidence (reported)": sum(weak_hits.values())}
+    return write(data, result("A1", not problems, 0, value, checked, problems))
+
+
+def question_keys(data: Round) -> list[dict[str, Any]]:
+    """Question keys written so far: dev and, when this process may read it, held-out."""
+    out = []
+    for path in (data.root / "questions" / "dev" / "keys.json", data.sealed / "heldout" / "keys.json"):
+        if path.exists():
+            out += json.loads(path.read_text())
+    return out
+
+
+def a2(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
+    data = load(size_dir, sealed_dir)
+    if not data.ledger:
+        return write(data, result("A2", False, 0, None, 0, [], skipped="no ledger yet"))
+    index = Index(data)
+    problems = []
+    for fact in data.key_facts():
+        if fact.get("shape") not in SHAPES_WITH_TRAP:
+            continue
+        others = [f for f in chain_records(data, fact) if f not in data.value_records(fact["fact"])]
+        if not others:
+            problems.append(f"{fact['fact']} ({fact.get('shape')}): no trap record at {data.size}")
+    keys = question_keys(data)
+    for key in keys:
+        if key.get("answerable", True):
+            if key.get("v3_type") in ("latest value after a correction", "cancelled or moved", "contradiction", "document version") and not key.get("traps"):
+                problems.append(f"{key['id']}: no trap")
+            continue
+        if not key.get("traps"):
+            problems.append(f"{key['id']} unanswerable: no lure record")
+        forms = [f for f in key.get("absent_forms") or [] if f and not text.weak(f)]
+        for rid in index.mentioning(str(key.get("subject"))):
+            if rid not in set(key.get("traps") or []) and forms and index.holds(rid, forms):
+                problems.append(f"{key['id']} unanswerable: {rid} holds the asked value for the asked subject")
+    value = {"question_keys": len(keys)}
+    return write(data, result("A2", not problems, 0, value, len(data.key_facts()) + len(keys), problems))
+
+
+def a3(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
+    data = load(size_dir, sealed_dir)
+    need = config()["A3"]["min_distractors"]
+    if not data.ledger or not data.tags:
+        return write(data, result("A3", False, need, None, 0, [], skipped="no ledger or tags yet"))
+    index = Index(data)
+    docs = {r["id"]: text.stems(visible_text(r)) for r in data.corpus}
+    bm25 = text.Bm25(docs)
+    problems, counts = [], {}
+    for fact in data.key_facts():
+        evidence = set(data.records_by_fact.get(fact["fact"], []))
+        kinds = {group_of(data.records[r]) for r in evidence}
+        if not kinds:
+            continue
+        query = text.stems(" ".join([*data.subject_names(str(fact.get("subject"))), str(fact.get("attribute") or "")]))
+        near = {rid for rid, _ in bm25.ranked(query, 50)}
+        pool = (index.mentioning(str(fact.get("subject"))) | near) - chain_records(data, fact)
+        same = sum(1 for rid in pool if group_of(data.records[rid]) in kinds)
+        counts[fact["fact"]] = same
+        if same < need:
+            problems.append(f"{fact['fact']}: {same} same-kind distractors, need {need}")
+    report = "pilot: 5 % of the records, too few distractors by design" if data.pilot else None
+    value = {"below": len(problems), "min": min(counts.values(), default=None), "median": sorted(counts.values())[len(counts) // 2] if counts else None}
+    return write(data, result("A3", not problems, need, value, len(counts), problems, report))
+
+
+def value_range(data: Round, fact: dict[str, Any]) -> list[float] | None:
+    value = fact.get("value") or {}
+    found = value.get("range") or (data.world.get("value_ranges") or {}).get(f"{fact.get('subject')}.{fact.get('attribute')}")
+    return [float(found[0]), float(found[1])] if found else None
+
+
+def a4(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
+    data = load(size_dir, sealed_dir)
+    hard = config()["A4"]["hard"]
+    if not data.ledger:
+        return write(data, result("A4", False, hard, None, 0, [], skipped="no ledger yet"))
+    problems, no_range = [], []
+    checked = 0
+    for fact in data.ledger:
+        value = fact.get("value") or {}
+        kind = value.get("type")
+        if kind not in ("money", "count"):
+            continue
+        items = value.get("v") if isinstance(value.get("v"), list) else [value.get("v")]
+        limits = value_range(data, fact)
+        if limits is None:
+            no_range.append(fact["fact"])
+        for item in items:
+            amount = item.get("amount") if isinstance(item, dict) else item
+            try:
+                number = float(amount)
+            except (TypeError, ValueError):
+                problems.append(f"{fact['fact']}: {kind} value {amount!r} is not a number")
+                continue
+            checked += 1
+            lo, hi = hard[kind]
+            if not lo <= number <= hi:
+                problems.append(f"{fact['fact']}: {number} outside the hard bound {hard[kind]}")
+            if limits and not limits[0] <= number <= limits[1]:
+                problems.append(f"{fact['fact']} {fact.get('subject')}.{fact.get('attribute')}: {number} outside {limits}")
+    value_out = {"values_checked": checked, "facts_without_range (reported)": len(no_range), "examples_without_range": no_range[:10]}
+    return write(data, result("A4", not problems, {"per_subject": "fact.value.range or world.value_ranges", "hard": hard}, value_out, checked, problems))
+
+
+def a5(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
+    data = load(size_dir, sealed_dir)
+    if not data.tags:
+        return write(data, result("A5", False, 0, None, 0, [], skipped="no tags yet"))
+    problems = []
+    spans_by_kind: Counter[str] = Counter()
+    for record in data.corpus:
+        spans = [next(g for g in m.groups() if g) for m in MARKUP.finditer(str(record.get("text") or ""))]
+        if not spans:
+            continue
+        spans_by_kind[group_of(record)] += len(spans)
+        for fid, role in data.tags_by_record.get(record["id"], []):
+            if role not in VALUE_ROLES or fid not in data.facts:
+                continue
+            for forms in data.value_forms(data.facts[fid]):
+                if any(text.holds(text.norm(span), forms) for span in spans):
+                    problems.append(f"{record['id']}: value {forms[0]!r} of {fid} inside markup")
+    value = {"markup_spans_by_kind (reported)": dict(spans_by_kind)}
+    return write(data, result("A5", not problems, 0, value, len(data.tags), problems))
