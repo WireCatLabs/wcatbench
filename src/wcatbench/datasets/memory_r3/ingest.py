@@ -13,7 +13,8 @@ import json
 import re
 import shutil
 import tempfile
-from collections import defaultdict
+import zipfile
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -37,6 +38,7 @@ EXPECTED = {
     "whatsapp-minute": "Android export lines hold HH:MM only: the store's time is the spec time floored to the minute",
     "payment-search-time": "wcat search shows a transaction's import time, not its statement date (WireCat finding)",
     "call-no-text": "DEV-C: a call has no text; I1 counts it, the text check skips it",
+    "calendar-all-day": "an all-day event (DATE, no zone) is stored at midnight in the machine's zone, not London's",
 }
 PEER_PREFIX = {
     "private_group": "-",
@@ -90,9 +92,9 @@ def store_rows(profile: Profile) -> dict[tuple[str, ...], Row]:
         for eid, start, title, description in profile.query("SELECT id, starts_at, title, description FROM events")
     }
     documents = {
-        did: (updated, body or "", title, provider)
-        for did, updated, body, title, provider in profile.query(
-            "SELECT d.id, d.external_updated_at, d.body, d.title, a.provider FROM documents d "
+        did: (updated, body or "", path, provider)
+        for did, updated, body, path, provider in profile.query(
+            "SELECT d.id, d.external_updated_at, d.body, d.external_id, a.provider FROM documents d "
             "JOIN accounts a ON a.id = d.account_id WHERE d.deleted_at IS NULL"
         )
     }
@@ -109,9 +111,10 @@ def store_rows(profile: Profile) -> dict[tuple[str, ...], Row]:
             out[("document", ext)] = Row(documents[eid][0], documents[eid][1])
         elif etype == "transaction" and eid in money:
             out[("transaction", ext)] = Row(None, money[eid][1], {"date": money[eid][0]})
-    for did, (updated, body, title, provider) in documents.items():
+    # An Obsidian note's title is its first heading, so a note is keyed by its path in the vault.
+    for did, (updated, body, path, provider) in documents.items():
         if provider == "obsidian":
-            out[("note", str(title))] = Row(updated, body, {"id": did})
+            out[("note", str(path))] = Row(updated, body, {"id": did})
     rows = defaultdict(list)
     for meeting, speaker, text in profile.query(
         "SELECT t.meeting_id, r.speaker_name, r.text FROM meeting_transcript_rows r JOIN meeting_transcripts t "
@@ -149,7 +152,7 @@ def record_key(record: dict[str, Any], inputs: Inputs, files: dict[str, str]) ->
     if kind == "payment":
         return ("transaction", str(nat["external_id"]))
     if kind == "note":
-        return ("note", Path(files[record["id"]]).stem)
+        return ("note", files[record["id"]])
     if kind == "transcript" and sub == "zoom":
         return ("zoom", transcripts.topic_of(record).replace("-", " "), str(floor_minute(ms(record["timestamp"]))))
     return ("document", path_key(relative_file(record, inputs, files)))
@@ -209,6 +212,7 @@ def run_imports(inputs: Inputs, root: Path, engines: Path | None) -> tuple[Profi
                 "reported": reported_count(item),
                 "error": (last.reply.get("error") or {}).get("message"),
                 "skipped": item.get("skipped") or [],
+                "warnings": item.get("warnings") or [],
             }
         )
     return profile, log
@@ -258,6 +262,12 @@ def match(inputs: Inputs, stored: dict[tuple[str, ...], Row]) -> list[dict[str, 
             row = stored.get(key)
             if record["kind"] == "transcript" and record.get("sub") == "zoom":
                 want_ms, expected = floor_minute(want_ms), "zoom-minute"
+            if record["kind"] == "calendar" and pick(record, "all_day") and row is not None and row.at is not None:
+                # A DATE value has no zone: wcat places it at midnight in the machine's zone (UTC in this jail).
+                day = local(record["timestamp"]).date()
+                floating = int(datetime(day.year, day.month, day.day, tzinfo=UTC).timestamp() * 1000)
+                if int(row.at) == floating:
+                    want_ms, expected = floating, "calendar-all-day"
         if row is not None:
             used.add(key)
         line: dict[str, Any] = {
@@ -306,8 +316,77 @@ def by_kind(lines: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return out
 
 
-def i1(lines: list[dict[str, Any]], log: list[dict[str, Any]]) -> dict[str, Any]:
-    problems: list[Any] = [e for e in log if e["exit"] != 0]
+def stored_counts(profile: Profile) -> Counter[tuple[str, ...]]:
+    """Rows of each record type per store account. The CLIs' own `created` counts also count the people an import
+    adds (a calendar's attendees, a chat's senders), so the check counts rows in the store instead."""
+    counts: Counter[tuple[str, ...]] = Counter()
+    for provider, ext, n in profile.query(
+        "SELECT a.provider, a.external_id, count(*) FROM messages m JOIN accounts a ON a.id = m.account_id "
+        "WHERE m.deleted_at IS NULL GROUP BY 1, 2"
+    ):
+        counts[("message", str(provider), str(ext))] = n
+    for ext, n in profile.query(
+        "SELECT a.external_id, count(*) FROM emails e JOIN accounts a ON a.id = e.account_id "
+        "WHERE e.deleted_at IS NULL GROUP BY 1"
+    ):
+        counts[("mail", str(ext))] = n
+    for provider, ext, n in profile.query(
+        "SELECT a.provider, a.external_id, count(*) FROM documents d JOIN accounts a ON a.id = d.account_id "
+        "WHERE d.deleted_at IS NULL GROUP BY 1, 2"
+    ):
+        counts[("document", "obsidian") if provider == "obsidian" else ("document", str(provider), str(ext))] = n
+    for rtype, ext, n in profile.query(
+        "SELECT r.type, a.external_id, count(*) FROM records r JOIN accounts a ON a.id = r.account_id "
+        "WHERE r.type IN ('event', 'transaction') GROUP BY 1, 2"
+    ):
+        counts[(str(rtype), str(ext))] = n
+    counts[("zoom",)] = sum(n for (n,) in profile.query("SELECT count(*) FROM meetings WHERE deleted_at IS NULL"))
+    return counts
+
+
+def bucket(record: dict[str, Any], inputs: Inputs) -> tuple[str, ...]:
+    """The store account a record's import lands in (the `--account` names the exporters pass)."""
+    kind, sub = record["kind"], str(record.get("sub"))
+    accounts = inputs.world.owner.get("accounts") or {}
+    if kind == "message" and sub == "telegram":
+        return ("message", "telegram", str(accounts.get("telegram_id")))
+    if kind == "message" and sub.startswith("slack"):
+        ids = accounts.get("slack_user_id") or {}
+        return ("message", "slack", str(ids.get(sub.removeprefix("slack-")) if isinstance(ids, dict) else ids))
+    if kind == "message":
+        return ("message", "import", "whatsapp")
+    if kind == "mail":
+        info = inputs.world.accounts.get(str(record.get("account"))) or {}
+        return ("mail", str(info.get("address") or inputs.world.email(inputs.world.owner, sub)))
+    fixed = {
+        "calendar": ("event", f"calendar-{sub}"),
+        "call": ("event", "phone"),
+        "payment": ("transaction", "bank"),
+        "document": ("document", "import", sub),
+        "task": ("document", "import", "tracker"),
+        "note": ("document", "obsidian"),
+    }
+    if kind in fixed:
+        return fixed[kind]
+    return ("zoom",) if sub == "zoom" else ("document", "phone", "recorder")
+
+
+def count_rows(lines: list[dict[str, Any]], inputs: Inputs, stored: Counter[tuple[str, ...]]) -> list[dict[str, Any]]:
+    """Per store account: corpus records (minus pre-registered drops) against the rows the store holds."""
+    by_id = {r["id"]: r for r in inputs.records}
+    want: Counter[tuple[str, ...]] = Counter()
+    for line in lines:
+        if line["found"] or "expected" not in line:
+            want[bucket(by_id[line["id"]], inputs)] += 1
+    return [
+        {"store": list(key), "expected": want[key], "stored": stored.get(key, 0), "ok": want[key] == stored.get(key, 0)}
+        for key in sorted(set(want) | {k for k, v in stored.items() if v})
+    ]
+
+
+def i1(lines: list[dict[str, Any]], log: list[dict[str, Any]], counts: list[dict[str, Any]]) -> dict[str, Any]:
+    problems: list[Any] = [e for e in log if e["exit"] != 0 or e["warnings"] or e["skipped"]]
+    problems += [{"why": "stored rows differ from records", **c} for c in counts if not c["ok"]]
     problems += [
         {"id": x["id"], "kind": x["kind"], "why": "not in store"}
         for x in lines
@@ -321,9 +400,10 @@ def i1(lines: list[dict[str, Any]], log: list[dict[str, Any]]) -> dict[str, Any]
     return result(
         "I1",
         not problems,
-        {"by_kind": kinds},
+        {"by_kind": kinds, "counts": counts},
         len(lines),
-        "every file exits 0; every record found (pre-registered gaps apart); per kind, share of the source's words "
+        "every file exits 0; per store account, stored rows = records exactly (pre-registered drops apart); every "
+        "record found; per kind, share of the source's words "
         f"(Markdown and table syntax removed on both sides) found in the stored text >= {TEXT_FLOOR}",
         problems,
         imports=log,
@@ -347,32 +427,63 @@ def t1(lines: list[dict[str, Any]]) -> dict[str, Any]:
         "stored time = spec time (1 s; minute floor where the format has minutes only; statement day for payments); "
         "no stored row with empty text for a record with text",
         problems + stubs,
-        expected={k: EXPECTED[k] for k in ("zoom-minute", "whatsapp-minute", "payment-search-time")},
+        expected={
+            k: EXPECTED[k] for k in ("zoom-minute", "whatsapp-minute", "payment-search-time", "calendar-all-day")
+        },
     )
 
 
-HEX_ID = re.compile(r"\b[0-9a-f]{10}\b")
-UNIT_ID = re.compile(r"\bu-[a-z]+-\d+\b")
+TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
+PARTS = re.compile(r"[-_]")
+
+
+WORLD_LISTS = ("people", "orgs", "containers", "mail_senders", "arcs", "subjects", "projects")
+TEXT_SUFFIXES = (".mbox", ".json", ".ics", ".csv", ".txt", ".md", ".vtt")
+ZIP_SUFFIXES = (".zip", ".docx", ".xlsx", ".pptx")
+
+
+def world_ids(raw: dict[str, Any]) -> set[str]:
+    """The generator's own ids for people, organisations, chats, senders, arcs and subjects (`p014`, `ms-pagerbell`,
+    `dm-slack-work-p014`). A plain word (`owner`) is left out: it is ordinary text too."""
+    found = {str(item["id"]) for name in WORLD_LISTS for item in raw.get(name) or [] if item.get("id")}
+    found |= {str(plan["plan"]) for plan in raw.get("fact_plans") or [] if plan.get("plan")}
+    return {x for x in found if re.search(r"[\d-]", x)}
+
+
+def readable(path: Path) -> list[tuple[str, str]]:
+    """The text a contestant can read without a renderer: text files, and the members of zips and Office files.
+    PDF streams are compressed and are not screened here (their text is the record's, checked by PII and A5)."""
+    if path.suffix in TEXT_SUFFIXES:
+        return [("", path.read_text(errors="replace"))]
+    if path.suffix in ZIP_SUFFIXES:
+        with zipfile.ZipFile(path) as archive:
+            return [(f"!{n}", archive.read(n).decode(errors="replace")) for n in archive.namelist()]
+    return []
 
 
 def t2(inputs: Inputs) -> dict[str, Any]:
-    """No record id, unit id or other generator id in a path, file name or identifier header a contestant sees.
-    imports.json is the harness's file and is never mounted for a contestant, so it is not scanned."""
+    """No record id, unit id or world id (person, organisation, chat, sender, arc) in a path, file name, identifier
+    or file content a contestant sees. imports.json is the harness's file, never mounted for a contestant."""
     ids = {r["id"] for r in inputs.records}
     units = {str(r.get("unit")) for r in inputs.records}
+    banned = ids | units | world_ids(inputs.world.raw)
+
+    def tokens(text: str) -> set[str]:
+        # Every word-or-dash run, and each dash-free part of it, checked against the banned ids: one pass per file.
+        found: set[str] = set()
+        for run in set(TOKEN.findall(text)):
+            found |= {run, *PARTS.split(run)} & banned
+            found |= {run.lower()} & ids
+        return found
+
     problems: list[dict[str, str]] = []
     for path in sorted(inputs.out.rglob("*")):
         rel = str(path.relative_to(inputs.out))
         if rel == IMPORTS or not path.is_file():
             continue
-        for token in set(HEX_ID.findall(rel.lower())) & ids:
-            problems.append({"path": rel, "id": token, "where": "path"})
-        for token in UNIT_ID.findall(rel):
-            problems.append({"path": rel, "id": token, "where": "path"})
-        if path.suffix in (".mbox", ".json", ".ics", ".csv", ".txt", ".md", ".vtt"):
-            text = path.read_text(errors="replace")
-            for token in (set(HEX_ID.findall(text)) & ids) | (set(UNIT_ID.findall(text)) & units):
-                problems.append({"path": rel, "id": token, "where": "content"})
+        problems += [{"path": rel, "id": token, "where": "path"} for token in sorted(tokens(rel))]
+        for member, text in readable(path):
+            problems += [{"path": rel + member, "id": token, "where": "content"} for token in sorted(tokens(text))]
     for record in inputs.records:
         nat = native(record)
         for name in ("message_id", "gmail_id", "thrid", "uid", "ts", "external_id", "key", "chat_id"):
@@ -403,8 +514,9 @@ def n6(data: Path) -> dict[str, Any]:
                 problems.append({"id": rid, "field": name})
         if native(one) != native(ten):
             problems.append({"id": rid, "field": "metadata.native"})
+    large_ids = native_ids(data, "10x")
     for name, mine in native_ids(data, "1x").items():
-        theirs = native_ids(data, "10x").get(name)
+        theirs = large_ids.get(name)
         if theirs is not None and mine != theirs:
             problems.append({"native": name, "why": "native file holds other ids at 10x"})
     return result("N6", not problems, len(problems), len(small), "0 differences", problems)
@@ -434,10 +546,11 @@ def run_all(data: Path, size: str, engines: Path | None = ENGINES, keep: Path | 
     try:
         profile, log = run_imports(inputs, root, engines)
         lines = match(inputs, store_rows(profile))
+        counts = count_rows(lines, inputs, stored_counts(profile))
     finally:
         if keep is None:
             shutil.rmtree(root, ignore_errors=True)
-    results = {"I1": i1(lines, log), "T1": t1(lines), "T2": t2(inputs)}
+    results = {"I1": i1(lines, log, counts), "T1": t1(lines), "T2": t2(inputs)}
     if (data / "corpus" / "10x" / "corpus.jsonl").exists() and (data / "corpus" / "1x" / "corpus.jsonl").exists():
         results["N6"] = n6(data)
     out = data / "checks" / size

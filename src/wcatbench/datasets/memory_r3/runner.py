@@ -23,7 +23,7 @@ TOOLS = Path(os.environ.get("WCATBENCH_R3_TOOLS", "/home/leemour/.cache/wcat-ben
 NODE_BIN = Path(os.environ.get("WCATBENCH_NODE_BIN", "/home/leemour/.nvm/versions/node/v24.19.0/bin"))
 INSIDE_HOME = "/home/agent"
 INSIDE_NATIVE = "/native"
-CLIS = frozenset({"wcat", "tg", "mail", "files", "slk", "zm"})
+CLIS = frozenset({"wcat", "tg", "mail", "files", "slk", "zm", "wa"})
 MAX_RUNS = 1000
 
 

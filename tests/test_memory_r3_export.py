@@ -71,6 +71,11 @@ def describe_export() -> None:
         assert forward["X-Gmail-Labels"] == "Inbox,Important,Opened"
         assert [p.get_filename() for p in forward.walk() if p.get_filename()] == ["Summer timetable.pdf"]
 
+    def it_never_writes_a_cue_time_zoom_refuses() -> None:
+        from wcatbench.datasets.memory_r3.export.transcripts import clock
+
+        assert clock(299.9996) == "00:05:00.000"
+
     def it_reads_the_details_the_spec_slot_holds(data: Path) -> None:
         family = (data / "native/1x/calendar/Family.ics").read_text()
         series = family.split("UID:k2m4p6r8t0v2x4z6b8d0f2h4j6@gcal.example")
@@ -139,6 +144,17 @@ def describe_checks() -> None:
             assert not ingest.t2(inputs)["pass"]
         finally:
             leaked.unlink()
+
+    def it_flags_a_person_id_standing_in_for_a_slack_user(data: Path) -> None:
+        inputs = Inputs.load(data, "1x")
+        seed = inputs.out / "slack" / "work" / "seed.json"
+        original = seed.read_text()
+        seed.write_text(original.replace('"U07SR0002"', '"p-priya"', 1))
+        try:
+            problems = ingest.t2(inputs)["problems"]
+        finally:
+            seed.write_text(original)
+        assert {"path": "slack/work/seed.json", "id": "p-priya", "where": "content"} in problems
 
 
 @pytest.mark.slow

@@ -43,8 +43,10 @@ def turns(text: str) -> list[tuple[str, str]]:
 
 
 def clock(seconds: float) -> str:
-    whole = int(seconds)
-    return f"{whole // 3600:02d}:{whole % 3600 // 60:02d}:{whole % 60:02d}.{round((seconds - whole) * 1000):03d}"
+    # Round to whole milliseconds first: rounding the fraction alone can give ".1000", which is not a timestamp.
+    total = round(seconds * 1000)
+    whole, millis = divmod(total, 1000)
+    return f"{whole // 3600:02d}:{whole % 3600 // 60:02d}:{whole % 60:02d}.{millis:03d}"
 
 
 def span_of(record: dict[str, Any]) -> float:

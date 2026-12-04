@@ -95,11 +95,14 @@ def docx(markdown: str, title: str, author: str, when: datetime) -> bytes:
         elif block.kind == "li":
             document.add_paragraph(block.text, style="List Bullet")
         elif block.kind == "table" and block.rows:
-            table = document.add_table(rows=len(block.rows), cols=len(block.rows[0]))
+            width = len(block.rows[0])
+            table = document.add_table(rows=0, cols=width)
             table.style = "Table Grid"
-            for r, row in enumerate(block.rows):
-                for c, cell in enumerate(row):
-                    table.cell(r, c).text = cell
+            # Row by row: table.cell(r, c) rescans the whole table per call, which hangs on the large appendices.
+            for row in block.rows:
+                cells = table.add_row().cells
+                for c, cell in enumerate(row[:width]):
+                    cells[c].text = cell
         else:
             document.add_paragraph(block.text)
     buffer = io.BytesIO()

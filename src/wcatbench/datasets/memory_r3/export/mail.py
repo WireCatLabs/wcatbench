@@ -1,9 +1,10 @@
 """Gmail as Google Takeout writes it: one mbox per account (`Takeout/Mail/All mail Including Spam and Trash.mbox`),
 each message opened by `From <gmail id>@xxx <date>` and carrying `X-GM-THRID` and `X-Gmail-Labels`.
 
-Human mail is text/plain, and a reply quotes the message before it about half the time (fixed by its Message-ID).
-Automated mail is multipart/alternative with an HTML part. Attachments (a PDF invoice, an `.ics` invite) are their own
-parts; their text is not in the record's text, so whether wcat indexes it is a pilot question (PL-7).
+Human mail is text/plain; a quoted reply and a signature are already in the record's text (the generator's assemble
+writes them), so the body is the text as is. Automated mail is multipart/alternative with an HTML part. Attachments
+(a PDF invoice, an `.ics` invite) are their own parts; their text is not in the record's text. wcat indexes PDF
+attachment text (PL-7, 3.10.21), so attachment-only evidence is reachable.
 """
 
 from __future__ import annotations
@@ -39,10 +40,6 @@ def gmail_decimal(value: str) -> str:
     """Takeout's `From ` line and X-GM-THRID hold Gmail's 64-bit ids in decimal; the spec holds them in hex."""
     text = str(value)
     return str(int(text, 16)) if any(c in "abcdef" for c in text.lower()) or len(text) == 16 else text
-
-
-def quotes(message_id: str) -> bool:
-    return hashlib.sha256(message_id.encode()).digest()[0] % 2 == 0
 
 
 def html_of(text: str, subject: str) -> str:
@@ -119,9 +116,7 @@ def attachments_of(record: dict[str, Any]) -> list[dict[str, Any]]:
     return [{"filename": name, "format": fmt, "text": info.get("attachment_text") or title}]
 
 
-def message(
-    record: dict[str, Any], previous: dict[str, Any] | None, owner_address: str, world: World, sub: str
-) -> EmailMessage:
+def message(record: dict[str, Any], owner_address: str, world: World, sub: str) -> EmailMessage:
     nat, info = native(record), meta(record)
     when = local(record["timestamp"])
     sender = sender_of(record, world, sub, owner_address)
@@ -143,14 +138,12 @@ def message(
         mail["In-Reply-To"] = nat["in_reply_to"]
         mail["References"] = " ".join(nat.get("references") or [nat["in_reply_to"]])
     body = str(record.get("text") or "")
-    if previous is not None and info.get("mail_type") != "auto" and quotes(nat["message_id"]):
-        then = local(previous["timestamp"])
-        who = formataddr((str(previous.get("author") or ""), sender_of(previous, world, sub, owner_address)))
-        quoted = "\n".join(f"> {line}" if line else ">" for line in str(previous.get("text") or "").splitlines())
-        body += f"\n\nOn {then:%a, %-d %b %Y} at {then:%H:%M}, {who} wrote:\n{quoted}\n"
     mail.set_content(body)
     if info.get("mail_type") == "auto":
-        mail.add_alternative(nat.get("html") or html_of(body, str(info.get("subject") or "")), subtype="html")
+        given = nat.get("html")
+        # The spec may mark automated mail with `html: true` instead of carrying the markup.
+        markup = given if isinstance(given, str) else html_of(body, str(info.get("subject") or ""))
+        mail.add_alternative(markup, subtype="html")
     for attachment in attachments_of(record):
         name = str(attachment.get("filename") or "attachment")
         if (attachment.get("format") or name.rsplit(".", 1)[-1]) == "ics":
@@ -181,13 +174,7 @@ def build(inputs: Inputs) -> list[Entry]:
         account = str(records[0].get("account") or sub)
         info = inputs.world.accounts.get(account) or {}
         owner_address = str(info.get("address") or inputs.world.email(inputs.world.owner, sub))
-        thread_last: dict[str, dict[str, Any]] = {}
-        blocks = []
-        for record in records:
-            thrid = str(native(record)["thrid"])
-            mail = message(record, thread_last.get(thrid), owner_address, inputs.world, sub)
-            blocks.append(mbox_block(record, mail))
-            thread_last[thrid] = record
+        blocks = [mbox_block(r, message(r, owner_address, inputs.world, sub)) for r in records]
         path = inputs.out / "mail" / sub / MBOX
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("".join(blocks), encoding="utf-8")

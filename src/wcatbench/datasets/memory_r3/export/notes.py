@@ -29,8 +29,9 @@ def path_of(record: dict[str, Any]) -> str:
 
 
 def paths(records: list[dict[str, Any]]) -> dict[str, str]:
-    """Each note's path in the vault. A second daily note on a day takes its title into the name; the 1x note keeps
-    the plain name, so a 1x note's path is the same at 10x."""
+    """Each note's path in the vault. A second daily note on a day takes its title into the name; a note whose name
+    is taken gets ` 1`, ` 2`, as Obsidian names a new note with a used title. 1x notes take names first, so a 1x
+    note's path is the same at 10x."""
     out: dict[str, str] = {}
     taken: set[str] = set()
     for record in sorted(records, key=lambda r: (r.get("size") != "1x", r["timestamp"], r["id"])):
@@ -40,8 +41,10 @@ def paths(records: list[dict[str, Any]]) -> dict[str, str]:
                 meta(record).get("subject") or meta(record).get("title") or local(record["timestamp"]).strftime("%H%M")
             )
             path = f"{path.removesuffix('.md')} {file_safe(str(title))}.md"
-        if path in taken:
-            raise ValueError(f"two notes write {path}: names must be unique in the vault")
+        stem, copy = path.removesuffix(".md"), 0
+        while path in taken:
+            copy += 1
+            path = f"{stem} {copy}.md"
         taken.add(path)
         out[record["id"]] = path
     return out
