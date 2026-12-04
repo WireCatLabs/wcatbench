@@ -37,6 +37,10 @@ FLAGS = {"no_source": 4, "typo": 3, "two_meaning": 1, "misremembered": 1}
 WRITTEN = ("keys.json", "roles.json", "key.json", "manifest.json", "pick-report.json", "questions.json")
 
 
+def parse_counts(text: str) -> dict[str, int]:
+    return {name: int(count) for name, count in (part.split("=") for part in text.split(","))}
+
+
 def used(folder: Path) -> tuple[set[str], set[str]]:
     """Every event and record a key set in `folder` uses: events, trap events, evidence, traps, non-noise roles."""
     keys = json.loads((folder / "keys.json").read_text())
@@ -136,6 +140,8 @@ def main() -> int:
     )
     parser.add_argument("--set", default="unseen", help="the dataset folder's name beside the archive (unseen2, ...)")
     parser.add_argument("--prefix", default="u", help="key ids: u01.. for the first set, v01.. for the second")
+    parser.add_argument("--quota", default="", help="keys per type, e.g. single=24,unanswerable=2 (default: one each)")
+    parser.add_argument("--flags", default="", help="wording flags, e.g. no_source=13,typo=10 (default: for 8 keys)")
     parser.add_argument("--also-seen", type=Path, nargs="*", default=[], help="earlier sets' folders, as seen keys")
     args = parser.parse_args()
     events, records, returned = seen(args.folder, args.replays, args.also_seen)
@@ -146,8 +152,10 @@ def main() -> int:
         target = copy(args.folder, args.set)
         for name in WRITTEN:
             (target / name).unlink(missing_ok=True)
+    quota = parse_counts(args.quota) if args.quota else QUOTA
+    flags = parse_counts(args.flags) if args.flags else FLAGS
     picker = pick_keys.Picker(target, args.seed)
-    picker.quota = QUOTA
+    picker.quota = quota
     check, near = picker.check, picker.near_trap
 
     def fresh_check(cand, used_events, used_records):
@@ -159,9 +167,9 @@ def main() -> int:
     picker.check = fresh_check
     picker.near_trap = lambda cand, used_events, used_records: near(cand, used_events | events, used_records | records)
     picked, report = picker.pick(1.0)
-    if len(picked) < sum(QUOTA.values()):
+    if len(picked) < sum(quota.values()):
         # A type with no candidate left gives its place to a single fact; same seed, so the others stay.
-        picker.quota = QUOTA | {"single": 1 + sum(QUOTA.values()) - len(picked)}
+        picker.quota = quota | {"single": quota.get("single", 0) + sum(quota.values()) - len(picked)}
         picker.rng = pick_keys.random.Random(args.seed)
         picked, report = picker.pick(1.0)
     if args.replace:
@@ -174,7 +182,7 @@ def main() -> int:
     }
     report["excluded"]["earlier sets"] = [str(p) for p in args.also_seen]
     pick_keys.write(picker, picked, report, prefix=args.prefix)
-    questions.FLAGS = FLAGS
+    questions.FLAGS = flags
     questions.SECOND = 0
     only = {args.replace} if args.replace else None
     questions.write(target, args.claude_model, llm.Ledger(target.parent.parent / "usage.csv"), args.seed, only)
