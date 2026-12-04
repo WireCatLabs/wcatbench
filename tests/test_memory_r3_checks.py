@@ -120,9 +120,13 @@ def describe_answers() -> None:
         append_record(small["size_dir"], record("aeaeaeaeae", "the boiler visit is on 14 March after all"))
         assert any("aeaeaeaeae" in p for p in problems("A1", small))
 
-    def it_a1_ignores_a_value_in_a_frame_line_or_a_quoted_copy(small: dict[str, Path]) -> None:
+    def it_a1_fails_an_untagged_quoted_copy_of_evidence(small: dict[str, Path]) -> None:
+        quote = "Re: kitchen\nHi Kate,\n\nfine by me.\n\n> sorry, kitchen is £4,200 after the discount"
+        append_record(small["size_dir"], record("acbcbcbcbc", quote))
+        assert any("acbcbcbcbc" in p for p in problems("A1", small))
+
+    def it_a1_ignores_a_value_in_a_frame_line(small: dict[str, Path]) -> None:
         framed = {
-            "acbcbcbcbc": "Re: kitchen\nHi Kate,\n\nfine by me.\n\n> sorry, kitchen is £4,200 after the discount",
             "acdcdcdcdc": "Priya Shah: right, the club dinner list is still open",
             "acecececec": "Re: dinner\nHi Priya Shah and Sam,\n\nthe club dinner list is open.\n\nPriya Shah",
         }

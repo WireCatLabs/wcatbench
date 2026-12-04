@@ -28,15 +28,14 @@ BURST_GAP = timedelta(minutes=10)
 # keep the record-level rule.
 SENTENCE_LEVEL = frozenset({"text", "date"})
 SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
-# Amendment 2026-12-04 (pilot round 9, 72 of 91 outside hits were false): a speaker label, a greeting, a sign-off, a
-# "wrote:" line or a quoted copy of another record names nobody in this record, and quoted lines are checked in the
-# record they quote.
+# Amendment 2026-12-04 (pilot round 9, most outside hits were false): a speaker label, a greeting, a sign-off or a
+# "wrote:" line names nobody, quoted or not. Quoted text itself stays: a reply quoting evidence is an evidence copy and
+# must be tagged as one (lead ruling 2026-12-04).
 FRAME = re.compile(
-    r"^[ \t]*>.*$"
-    r"|^.*\bwrote:[ \t]*$"
-    r"|^[ \t]*[A-Z][\w'’.-]*(?: [A-Z][\w'’.-]*){0,3}:(?=[ \t])"  # noqa: RUF001  # a curly apostrophe in names
+    r"^.*\bwrote:[ \t]*$"
+    r"|^[ \t>]*[A-Z][\w'’.-]*(?: [A-Z][\w'’.-]*){0,3}:(?=[ \t])"  # noqa: RUF001  # a curly apostrophe in names
     r"|\b(?:Hi|Hello|Dear|Hey)\b[^\n.!?]{0,80},[ \t]*$"
-    r"|^[ \t]*(?:--)?[ \t]*[A-Z][\w'’-]*(?: [A-Z][\w'’-]*){0,2}[ \t]*$",  # noqa: RUF001
+    r"|^[ \t>]*(?:--)?[ \t]*[A-Z][\w'’-]*(?: [A-Z][\w'’-]*){0,2}[ \t]*$",  # noqa: RUF001
     re.M,
 )
 WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
