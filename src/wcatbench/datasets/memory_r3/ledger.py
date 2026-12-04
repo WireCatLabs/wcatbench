@@ -1368,6 +1368,8 @@ class Ledger:
         if ranges and kind in ("money", "count"):
             low, high = draw.choice(ranges)
             money, count = (low, high), (int(low), int(high))
+        if kind != "text" and draw.random() < BACKGROUND_PERCENT:
+            return {"type": "count", "v": draw.randint(2, 60), "range": [2, 60], "unit": "%"}
         if kind == "money":
             low, high = money
             amount = math.exp(draw.uniform(math.log(low), math.log(high)))
@@ -1831,6 +1833,9 @@ def background_kind(about: str, domain: str) -> tuple[tuple[str, ...], tuple[flo
 # 7.5 %, implied 2.5 %, and a "confirms" after a statement in about 15 %. Background facts are planned with the
 # same shapes at those rates (lead, after round 15: correction words and "agreed"/"yes" lifted evidence in 23 and 15
 # arcs because only keys had a real earlier statement, an ask before an answer or a confirm).
+# Percent keys (discount_percent, response_rate_percent...) are 3.3 % of numeric keys; background had none, so a
+# "%" marked evidence (round 16: 4.3 % of evidence records, 0 of background).
+BACKGROUND_PERCENT = 0.035
 BACKGROUND_SHAPES = (
     ("correction", 0.20),
     ("contradiction", 0.10),

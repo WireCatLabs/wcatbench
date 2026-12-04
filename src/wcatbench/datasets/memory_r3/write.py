@@ -15,6 +15,7 @@ import json
 import random
 import re
 import time
+import zlib
 from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
@@ -88,6 +89,8 @@ people write it, each person in their own voice (given as a voice card). Rules:
   corrections or slips in a batch open the same way, at most one opens with "sorry" or "ignore", and the old value
   need not be named. Name the thing itself when you change it. Slips about throwaway details use the same everyday
   words as corrections ("the earlier one", "instead", "moved").
+- In every slot, fact or not, never write "the figure", "the date" or "make that": name the thing itself ("the
+  quote", "the trip", "the deposit").
 """
 
 FORMAT = {
@@ -288,7 +291,7 @@ def show_value(value: dict[str, Any], ctx: Context | None = None) -> str:
         return ctx.name(str(v)) if ctx else str(v)
     if isinstance(v, list):
         return ", ".join(str(x) for x in v)
-    return str(v)
+    return f"{v}%" if value.get("unit") == "%" else str(v)
 
 
 def value_forms(value: dict[str, Any], ctx: Context) -> list[str]:
@@ -314,6 +317,8 @@ def value_forms(value: dict[str, Any], ctx: Context) -> list[str]:
             "eleven",
             "twelve",
         ]
+        if value.get("unit") == "%":
+            return [f"{v}%", f"{v} per cent", f"{v} percent"]
         return [str(v)] + ([words[int(v)]] if int(v) < len(words) else [])
     if kind == "time":
         hour, minute = (int(x) for x in str(v).split(":"))
@@ -374,7 +379,12 @@ def spoken_forms(value: dict[str, Any], ctx: Context, at: str | None = None, fix
     if kind == "date":
         day = datetime.fromisoformat(str(v))
         th = ordinal(day.day)
-        return [f"{day:%a} {th}", f"{day.day} {day:%b}", f"{day.day}/{day.month}", f"{day:%a} the {th}"]
+        forms = [f"{day:%a} {th}", f"{day.day} {day:%b}", f"{day.day}/{day.month}", f"{day:%a} the {th}"]
+        # The writer takes the first form offered: d/m third was written in 0.4 % of background records and 5 % of
+        # evidence (round 16), so half the slots, for every fact, are offered it first.
+        if zlib.crc32(f"{v}:{at}".encode()) % 2:
+            forms.insert(0, forms.pop(2))
+        return forms
     if kind == "time":
         hour, minute = (int(x) for x in str(v).split(":"))
         twelve = hour % 12 or 12
