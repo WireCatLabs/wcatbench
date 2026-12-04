@@ -825,6 +825,23 @@ def describe_wcat_build():
         build.build(world["native"])
         assert not [c for c in fake.calls if "import" in c or "folders" in c]
 
+    def it_runs_a_rebuild_again_after_the_cli_timed_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        replies = [(9, {"error": {"code": "timeout", "reason": "command.timed-out"}}), (0, {"item": {"built": []}})]
+        calls: list[list[str]] = []
+
+        def run(argv: list[str], **_: Any) -> Any:
+            args = argv[argv.index("--wcat-dispatch") + 1 : -1]
+            calls.append(args)
+            code, reply = replies.pop(0) if "rebuild" in args else (0, {"item": {"left": 0}})
+            return SimpleNamespace(stdout=json.dumps(reply), stderr="", returncode=code)
+
+        monkeypatch.setattr(stores_.subprocess, "run", run)
+        build = stores_.R3WcatBuild(tmp_path / "store", tmp_path / "wcat", tmp_path / "bin", tmp_path / "node")
+        steps = build.embed(tmp_path, [{"command": ["slk", "store", "import"], "profile": "work"}])
+        assert steps[0]["step"] == "slk work conversations rebuild"
+        assert steps[0]["runs"] == 2
+        assert calls.count(["slk", "work", "conversations", "rebuild"]) == 2
+
     def it_stops_on_a_failed_import(world: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         def failing(argv: list[str], **_: Any) -> Any:
             if "records" in argv:

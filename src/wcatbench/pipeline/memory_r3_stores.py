@@ -205,10 +205,17 @@ class R3WcatBuild:
             }
         )
         for cli, profile in chats:
-            code, reply, seconds = self.run(native, [cli, profile, "conversations", "rebuild"])
+            # The CLI stops a long rebuild at its own time limit and keeps what it did; the next run goes on (round
+            # 10 pilot, slk: timed out once, then finished in 2 s).
+            runs = 0
+            while True:
+                runs += 1
+                code, reply, seconds = self.run(native, [cli, profile, "conversations", "rebuild"])
+                if not code or "timed-out" not in json.dumps(reply) or runs == EMBED_RUNS:
+                    break
             if code:
                 raise PermanentError(f"{cli} {profile} conversations rebuild exited {code}: {json.dumps(reply)[:300]}")
-            out.append({"step": f"{cli} {profile} conversations rebuild", "runs": 1, "last_seconds": seconds})
+            out.append({"step": f"{cli} {profile} conversations rebuild", "runs": runs, "last_seconds": seconds})
         commands = [["tg", p, "conversations", "embed", "--timeout", "30m"] for cli, p in chats if cli == "tg"]
         commands.append(["sync", "--timeout", "30m"])
         for command in commands:
