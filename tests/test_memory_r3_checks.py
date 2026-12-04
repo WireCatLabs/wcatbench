@@ -478,13 +478,28 @@ def describe_scripted_bands() -> None:
     def it_gv3_fails_a_word_that_marks_evidence_and_reports_the_top_patterns(small: dict[str, Path]) -> None:
         tags = small["sealed"] / "tags.jsonl"
         for n in range(14):
-            append_record(small["size_dir"], record(f"c1c1c1c1{n:02d}", f"zebra crossing note {n}"))
+            said = record(f"c1c1c1c1{n:02d}", f"zebra crossing note {n}", unit=f"u-zebra-{n % 4}")
+            append_record(small["size_dir"], said)
             with tags.open("a") as out:
                 out.write(json.dumps({"record": f"c1c1c1c1{n:02d}", "fact": "f_02", "role": "confirms"}) + "\n")
             append_record(small["size_dir"], record(f"c2c2c2c2{n:02d}", f"an ordinary day out {n}"))
         out = run("GV-3", small)
         assert any("zebra" in p for p in out["problems"])
         assert out["value"]["top 10 by lift (reported)"]
+        assert out["value"]["same-path bound (reported)"]
+
+    def it_gv3_passes_a_word_whose_evidence_sits_in_two_arcs_and_reports_it(small: dict[str, Path]) -> None:
+        tags = small["sealed"] / "tags.jsonl"
+        for n in range(14):
+            said = record(f"c1c1c1c1{n:02d}", f"zebra crossing note {n}", unit=f"u-zebra-{n % 2}")
+            append_record(small["size_dir"], said)
+            with tags.open("a") as out:
+                out.write(json.dumps({"record": f"c1c1c1c1{n:02d}", "fact": "f_02", "role": "confirms"}) + "\n")
+            append_record(small["size_dir"], record(f"c2c2c2c2{n:02d}", f"an ordinary day out {n}"))
+        out = run("GV-3", small)
+        assert not any("zebra" in p for p in out["problems"])
+        over = out["value"]["over the lift, with arcs (reported)"]
+        assert any(r["pattern"] == "zebra" and r["arcs"] == 2 for r in over)
 
     def it_r6_fails_a_calendar_without_attendees_at_any_size(small: dict[str, Path]) -> None:
         out = run("R6", small)
