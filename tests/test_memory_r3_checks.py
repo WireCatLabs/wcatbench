@@ -217,6 +217,12 @@ def describe_pii() -> None:
         assert not [p for p in out["problems"] if "abababab12" in p]
         assert out["value"]["common_word_brands (reported only)"]
 
+    def it_pii_reads_a_table_cell_word_and_a_name_before_i_as_no_hit(small: dict[str, Path]) -> None:
+        text = "| Path | Source export |\nCarter Benedict: right, Benedict I think agreed"
+        append_record(small["size_dir"], record("abababab13", text))
+        assert not [p for p in problems("PII-3", small) if "abababab13" in p]
+        assert not [p for p in problems("PII-1", small) if "abababab13" in p and "famous" in p]
+
 
 def describe_ids_and_duplicates() -> None:
     def it_t2_finds_an_internal_id_in_a_file_name(small: dict[str, Path]) -> None:

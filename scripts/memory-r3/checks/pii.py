@@ -20,7 +20,8 @@ from wcatbench.datasets.memory_r3.questions.data import Round
 
 from .common import REPO, config, load, result, write
 
-TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9&'+.\-]*[A-Za-z0-9+&]|[A-Za-z0-9]")
+# Unicode letters, so "Pathé" stays one token and never matches the word "Path".
+TOKEN = re.compile(r"[^\W_](?:[\w&'+.\-]*[\w+&])?")
 FULL_NAME = re.compile(r"\b([A-Z][a-z]+(?:-[A-Z][a-z]+)?) ((?:Mc|Mac|O')?[A-Z][a-z]+(?:-[A-Z][a-z]+)?)\b")
 # Ofcom's numbers for drama (2024 list) and the US fictional 555-0100..0199 block.
 OFCOM = [
@@ -69,7 +70,8 @@ def _lists(folder: str, dictionary: str) -> dict[str, Any]:
     return {
         "first": first,
         "last": last,
-        "famous": _index(famous),
+        # "Benedict I" and "John I" are regnal names, but in speech "<Name> I" is a first name and the pronoun.
+        "famous": _index([n for n in famous if not n.endswith(" I")]),
         "brands": _index(brand_names),
         "common": common,
         "words": words,
@@ -99,7 +101,7 @@ def find(text: str, index: dict[str, list[tuple[str, ...]]], common: set[str] | 
             name = " ".join(candidate)
             if common and name in common:
                 before = text[: matches[i].start()].rstrip()
-                if not before or before[-1] in ".!?:\n\"'(-*#>":
+                if not before or before[-1] in ".!?:\n\"'(-*#>|":
                     continue
             found.append(name)
     return found
