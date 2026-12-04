@@ -34,8 +34,11 @@ def main(argv: list[str] | None = None) -> int:
             "assemble",
             "measure",
             "pregate",
+            "addbg",
         ],
     )
+    parser.add_argument("--added", action="store_true", help="write: only units added by addbg")
+    parser.add_argument("--needs", default="{}", help='addbg: JSON units per group or topic, {"transcript": 35}')
     parser.add_argument("--share-ratio", type=float, default=1.3, help="pregate: max group share / overall share")
     parser.add_argument("--form-ratio", type=float, default=1.3, help="pregate: max evidence / background form rate")
     parser.add_argument("--data", type=Path, default=DATA)
@@ -60,6 +63,11 @@ def main(argv: list[str] | None = None) -> int:
 
         pool = names.build()
         print(f"first {len(pool['first'])}, last {len(pool['last'])}: {names.NAMES}")  # noqa: T201
+        return 0
+    if args.step == "addbg":
+        from wcatbench.datasets.memory_r3 import addbg
+
+        print(json.dumps(addbg.plan(args.data, json.loads(args.needs), args.seed), indent=2))  # noqa: T201
         return 0
     if args.step == "pregate":
         from wcatbench.datasets.memory_r3 import pregate

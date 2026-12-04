@@ -1137,7 +1137,10 @@ def settings(args: Any, codex_workers: int | None = None) -> wq.Settings:
     )
 
 
-def selected(ctx: Context, pilot: bool) -> list[dict[str, Any]]:
+def selected(ctx: Context, pilot: bool, added: bool = False) -> list[dict[str, Any]]:
+    if added:
+        # Only units promoted after a written corpus (addbg): new batches, so no written record is redone.
+        return [u for u in ctx.units if u.get("added") and "1x" in u["sizes"]]
     return [u for u in ctx.units if u["pilot"]] if pilot else [u for u in ctx.units if "1x" in u["sizes"]]
 
 
@@ -1184,7 +1187,7 @@ def step(name: str, args: Any, ledger: llm.Ledger, out_root: Path) -> dict[str, 
         return result
     if name == "write":
         out = out_root / "written" / "batches"
-        batches = g6_batches(ctx, selected(ctx, args.pilot), out)
+        batches = g6_batches(ctx, selected(ctx, args.pilot, getattr(args, "added", False)), out)
         return wq.run(batches, ledger, settings(args), out.parent / "status-g6.csv")
     from wcatbench.datasets.memory_r3 import assemble
 
