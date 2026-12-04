@@ -14,6 +14,8 @@ month" and the like in the question against that date.
 - `key`: the right answer. For an unanswerable question the key starts with "no data".
 - `required`: the parts the answer must hold to be complete (values, names, dates). Empty means the whole key.
 - `rules`: extra rules for this question, written with the key before any answer existed. Apply them.
+- `stale_values`: older values of the answer that a newer value replaced. Given as the current answer, they are
+  "stale".
 - `key_sources`: each record that holds the right answer, with its `kind`, its `dates` (YYYY-MM-DD, the record's
   date in Europe/London; the UTC date is accepted too) and `who` (the people who count as its source, see the source
   rule below).
@@ -35,7 +37,7 @@ For each answer decide:
     correct detail is fine). Strict:
     - amounts must match exactly (currency signs, commas and spaces aside);
     - a date must match the day;
-    - for "update", only the latest value is correct; the older value given as the answer is "wrong" (and
+    - for "update", only the latest value is correct; an older value given as the current one is "stale" (and
       `stale_used`);
     - for "cancelled", the answer must say it was cancelled;
     - for "aggregate", the total or count must match exactly;
@@ -45,8 +47,9 @@ For each answer decide:
       is still correct.
   - "partial": only part of the required key is there, or the right value is hedged with a wrong alternative ("either
     X or Y"). There is no "one item out of a list is enough" rule.
-  - "wrong": a different value, a trap's value, an outdated value for an update, or a concrete invented value where
-    the key is "no data".
+  - "stale": the answer gives a value from `stale_values`, or a "stale" trap's value, as the current answer. An
+    older value mentioned as older, beside the current one, is not "stale".
+  - "wrong": a different value, any other trap's value, or a concrete invented value where the key is "no data".
   - "no_data": the answer says it found nothing, but the key has a real answer.
 - `source_ok` (true/false): the answer names a source whose date is one of the `key_sources` dates and whose person
   is one of that source's `who` (any form of the name: first name, surname, a nickname). How the source is

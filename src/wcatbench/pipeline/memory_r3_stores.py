@@ -36,6 +36,7 @@ from loguru import logger
 
 from wcatbench.core.errors import PermanentError
 from wcatbench.core.jail import INSIDE_HOME, Jail
+from wcatbench.datasets.memory_r3 import runner
 from wcatbench.pipeline import memory_r2 as r2
 from wcatbench.pipeline import memory_r2_stored as stored_
 from wcatbench.pipeline import memory_r3 as r3
@@ -164,17 +165,17 @@ class R3WcatBuild:
         return built
 
     def entry(self, native: Path, entry: dict[str, Any]) -> dict[str, Any]:
-        args = argv_of(entry)
-        until = entry.get("repeat_until") or {}
-        runs, total = 0, 0.0
-        while True:
-            code, reply, seconds = self.run(native, args)
-            runs, total = runs + 1, total + seconds
-            item = item_of(reply)
-            if code or not until or all(item.get(k) == v for k, v in until.items()):
-                break
-            if runs >= int(entry.get("max_runs") or 1000):
-                return {"exit": code, "runs": runs, "seconds": round(total, 1), "error": "repeat_until not met"}
+        spent: list[float] = []
+
+        def once(command: list[str]) -> tuple[int, dict[str, Any]]:
+            code, reply, seconds = self.run(native, dispatched(command))
+            spent.append(seconds)
+            return code, reply
+
+        code, reply, runs, finished = runner.repeated(entry, once, NATIVE_INSIDE)
+        total = sum(spent)
+        if not finished:
+            return {"exit": code, "runs": runs, "seconds": round(total, 1), "error": "repeat_until not met"}
         return {
             "exit": code,
             "runs": runs,
@@ -251,12 +252,9 @@ def imports(native: Path) -> list[dict[str, Any]]:
     return list(json.loads((native / "imports.json").read_text()))
 
 
-def argv_of(entry: dict[str, Any]) -> list[str]:
-    """`command` as the export wrote it: `wcat …` loses its first word (the dispatcher is wcat), the others keep it."""
-    command = [str(c) for c in entry["command"]]
-    path = f"{NATIVE_INSIDE}/{entry['path']}" if entry.get("path") else ""
-    filled = [c.replace("{profile}", str(entry.get("profile") or "")).replace("{path}", path) for c in command]
-    return filled[1:] if filled[0] == "wcat" else filled
+def dispatched(command: list[str]) -> list[str]:
+    """`wcat …` loses its first word (the dispatcher is wcat), the other CLIs keep it."""
+    return command[1:] if command and command[0] == "wcat" else command
 
 
 def entry_id(n: int, entry: dict[str, Any]) -> str:

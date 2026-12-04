@@ -7,17 +7,18 @@ offset or an explicit time-zone setting, never from this machine's zone.
 
 from __future__ import annotations
 
-import json
 import os
 import sqlite3
 import subprocess  # nosec B404
 import time
+from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from wcatbench.core.jail import Jail
+from wcatbench.stores.wcat import last_json
 
 TOOLS = Path(os.environ.get("WCATBENCH_R3_TOOLS", "/home/leemour/.cache/wcat-bench2/tools/wcat-3.10.21"))
 NODE_BIN = Path(os.environ.get("WCATBENCH_NODE_BIN", "/home/leemour/.nvm/versions/node/v24.19.0/bin"))
@@ -27,18 +28,30 @@ CLIS = frozenset({"wcat", "tg", "mail", "files", "slk", "zm", "wa"})
 MAX_RUNS = 1000
 
 
-def last_json(stdout: str) -> dict[str, Any]:
-    """The CLIs print progress lines before their reply: the reply is the last JSON object."""
-    for line in reversed(stdout.strip().splitlines()):
-        line = line.strip()
-        if line.startswith("{"):
-            try:
-                value = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(value, dict):
-                return value
-    return {}
+def filled(entry: dict[str, Any], native: str = INSIDE_NATIVE) -> list[str]:
+    """An imports.json entry's command with `{profile}` and `{path}` filled, CLI name first."""
+    path = f"{native}/{entry['path']}" if entry.get("path") else ""
+    return [
+        str(c).replace("{profile}", str(entry.get("profile") or "")).replace("{path}", path) for c in entry["command"]
+    ]
+
+
+def repeated(
+    entry: dict[str, Any], run: Callable[[list[str]], tuple[int, dict[str, Any]]], native: str = INSIDE_NATIVE
+) -> tuple[int, dict[str, Any], int, bool]:
+    """Run an entry once, or until its reply's `item` matches `repeat_until` (at most `max_runs`). Returns the last
+    exit code and reply, the number of runs, and whether it finished (exit non-zero also finishes)."""
+    command = filled(entry, native)
+    want = entry.get("repeat_until") or {}
+    limit = int(entry.get("max_runs") or MAX_RUNS) if want else 1
+    code, reply = 0, dict[str, Any]()
+    for runs in range(1, limit + 1):
+        code, reply = run(command)
+        found = reply.get("item")
+        item: dict[str, Any] = found if isinstance(found, dict) else {}
+        if code or not want or all(item.get(k) == v for k, v in want.items()):
+            return code, reply, runs, True
+    return code, reply, limit, False
 
 
 @dataclass
@@ -122,19 +135,15 @@ class Profile:
 
     def entry(self, entry: dict[str, Any]) -> list[Call]:
         """One imports.json entry, placeholders filled; a `repeat_until` entry runs until its reply says so."""
-        path = f"{INSIDE_NATIVE}/{entry['path']}" if entry.get("path") else ""
-        command = [
-            part.replace("{profile}", entry.get("profile") or "").replace("{path}", path) for part in entry["command"]
-        ]
-        want = entry.get("repeat_until")
-        calls = []
-        for _ in range(int(entry.get("max_runs") or MAX_RUNS) if want else 1):
-            call = self.run(command)
-            calls.append(call)
-            item = call.reply.get("item") or {}
-            if call.code != 0 or not want or all(item.get(k) == v for k, v in want.items()):
-                return calls
-        raise RuntimeError(f"{entry['path']}: still not done after {len(calls)} runs")
+        calls: list[Call] = []
+
+        def once(command: list[str]) -> tuple[int, dict[str, Any]]:
+            calls.append(self.run(command))
+            return calls[-1].code, calls[-1].reply
+
+        if not repeated(entry, once)[3]:
+            raise RuntimeError(f"{entry['path']}: still not done after {len(calls)} runs")
+        return calls
 
     def query(self, sql: str, *params: Any) -> list[tuple[Any, ...]]:
         if not self.database.exists():

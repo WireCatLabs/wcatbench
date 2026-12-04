@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 
 from wcatbench.core.types import Outcome, Usage
+from wcatbench.datasets.memory_r3 import runner as runner_
 from wcatbench.pipeline import memory_r2, memory_r2_calls, memory_r2_canary
 from wcatbench.pipeline import memory_r3 as r3
 from wcatbench.pipeline import memory_r3_calls as calls3
@@ -263,6 +264,61 @@ def describe_v2_untouched():
         assert set(config["rows"]) >= {"wcat-b", "mem0-default", "memory-bank-src", "openviking-b", "ceiling"}
 
 
+def describe_secondary_tables():
+    def it_reports_reliability_per_row_on_answerable_questions():
+        means = {("wcat-b", "q1"): 1.0, ("wcat-b", "q2"): 2 / 3, ("wcat-b", "q3"): 0.0, ("wcat-b", "u1"): 1.0}
+        out = report3.reliability(means, ["wcat-b"], {"q1", "q2", "q3"})
+        assert out["wcat-b"] == {"n": 3, "mean": 0.556, "pass_all": 0.333, "flaky": 0.333}
+
+    def it_counts_stale_answers_and_the_planted_controls_per_judge():
+        verdicts = {
+            "claude": {
+                ("wcat-b", "q1"): {"verdict": "stale"},
+                ("planted-1", "q1"): {"verdict": "wrong"},
+                ("planted-2", "q1"): {"verdict": "correct"},
+            },
+            "gpt": {("wcat-b", "q1"): {"verdict": "wrong"}, ("planted-1", "q1"): {"verdict": "no_data"}},
+        }
+        assert report3.stale_given(verdicts, ["wcat-b"]) == {"wcat-b": {"claude": 1, "gpt": 0}}
+        assert report3.planted_pass(verdicts) == {"claude": {"n": 2, "passed": 1}, "gpt": {"n": 1, "passed": 1}}
+
+    def it_buckets_accuracy_by_the_evidence_bm25_rank():
+        scored = {("wcat-b", q): q in ("q1", "q4") for q in ("q1", "q2", "q3", "q4")}
+        buckets = {"q1": "1", "q2": "2-5", "q3": "6-30", "q4": "31+ or not found", "q5": None}
+        out = report3.by_overlap(scored, buckets, ["wcat-b"], {"q1", "q2", "q3", "q4", "q5"})
+        assert out["wcat-b"] == {
+            "1": {"n": 1, "right": 1},
+            "2-5": {"n": 1, "right": 0},
+            "6-30": {"n": 1, "right": 0},
+            "31+ or not found": {"n": 1, "right": 1},
+        }
+
+    def it_plants_wrong_answers_that_never_repeat_the_key(world: dict[str, Path], tmp_path: Path):
+        from wcatbench.pipeline import memory_r3_judge as judge3
+
+        bank = judge3.R3Bank(r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view"))
+        for qid in bank.keys:
+            planted = bank.planted(qid, "s")
+            assert len(planted) == 2
+            key = str((bank.keys[qid].get("answers") or [""])[0]).lower()
+            assert all(not p.lower().startswith(key + ".") for p in planted if key)
+        assert bank.planted("k1", "s") == bank.planted("k1", "s")
+
+    def it_gives_the_empty_store_row_wcat_bs_home_over_a_store_with_no_database(world: dict[str, Path], tmp_path: Path):
+        view = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
+        round_ = r3.R3Round(dataset=view, size="1x", agent=None)
+        source = round_.wcat_root / "home" / ".local/share/WireCat"
+        (source / "models" / "text").mkdir(parents=True)
+        (source / "models" / "text" / "m.onnx").write_text("m")
+        (source / "wirecat.db").write_text("db")
+        folder = round_.empty_store()
+        assert (folder / "models" / "text" / "m.onnx").stat().st_nlink == 2
+        assert not (folder / "wirecat.db").exists()
+        assert r3.idk_result(r3.ROWS["trivial-idk"], "k1")["answer"] == r3.IDK_ANSWER
+        assert not r3.ROWS["empty-store"].ranked
+        assert not r3.ROWS["trivial-idk"].ranked
+
+
 def describe_human_agreement():
     def it_draws_a_blind_stratified_sample_and_scores_each_judge(tmp_path: Path):
         stage = tmp_path / "run-1"
@@ -285,20 +341,98 @@ def describe_human_agreement():
                 (stage / "verdicts" / judge / f"{q}.json").write_text(json.dumps({"verdicts": verdicts}))
         (stage / "sheets.json").write_text(json.dumps(sheets))
         (stage / "blind-map.json").write_text(json.dumps(mapping))
-        sheet, key = report3.owner_sample([stage], seed="s", size=10)
+        sheet, key = report3.owner_sample([stage], seed="s")
         assert len(sheet) == 10
-        assert set(sheet[0]) == {"id", "asked", "key", "answer"}
-        assert {k["row"] for k in key.values()} == {"wcat-b", "mem0-default"}
-        assert len({tuple(k["verdicts"].values()) for k in key.values()}) >= 3
+        assert set(sheet[0]) == {"id", "asked", "key", "source", "answer"}
+        pairs = [tuple(k["verdicts"].values()) for k in key.values()]
+        # Six judge splits exist (q2, q3, q4, q8, q9, q10): all are in, then right and wrong in turn.
+        assert sum(len(set(p)) > 1 for p in pairs) == 6
+        assert pairs.count(("correct", "correct")) == 2
+        assert pairs.count(("wrong", "wrong")) == 2
         grades = {i: k["verdicts"]["claude"] for i, k in key.items()}
         agreement = report3.judge_agreement(key, grades)
-        assert agreement["items"] == 10
-        assert agreement["claude"]["kappa_labels"] == 1.0
+        assert agreement["claude"]["text"] == "10 of 10"
+        assert agreement["gpt"]["text"] == "4 of 10"
+        assert "small check" in agreement["label"]
+
+    def it_grades_with_one_key_writes_each_grade_at_once_and_resumes(tmp_path: Path):
+        spec = importlib.util.spec_from_file_location("grader", REPO / "scripts" / "memory-r3" / "grade-judges.py")
+        assert spec
+        assert spec.loader
+        grader = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(grader)
+        items = tmp_path / "sheet.jsonl"
+        items.write_text(
+            "".join(
+                json.dumps({"id": f"H0{n}", "asked": "q?", "key": "k", "source": "mail", "answer": "a"}) + "\n"
+                for n in (1, 2, 3)
+            )
+        )
+        grades = tmp_path / "grades.csv"
+        shown: list[str] = []
+        keys = iter(["\r", "x", "\x1b", "\x03"])
+        assert grader.run(items, grades, lambda: next(keys), shown.append) == 1
+        assert [r.split(",")[:2] for r in grades.read_text().splitlines()] == [
+            ["id", "grade"],
+            ["H01", "correct"],
+            ["H02", "wrong"],
+        ]
+        assert any("Press Enter (correct) or Esc (wrong)." in s for s in shown)
+        assert not any("wcat-b" in s or "verdict" in s for s in shown)
+        shown.clear()
+        assert grader.run(items, grades, lambda: "\n", shown.append) == 0
+        assert sum("Item " in s for s in shown) == 1
+        assert grades.read_text().splitlines()[-1].startswith("H03,correct,")
 
     def it_reports_mean_correctness_beside_the_majority():
         run = {"claude": {("r", "q"): {"verdict": "correct"}}, "gpt": {("r", "q"): {"verdict": "correct"}}}
         wrong = {"claude": {("r", "q"): {"verdict": "wrong"}}, "gpt": {("r", "q"): {"verdict": "wrong"}}}
         assert report3.mean_correct([run, wrong, run]) == {("r", "q"): pytest.approx(2 / 3)}
+
+
+def describe_import_entries():
+    entry = {"command": ["wcat", "import", "{profile}", "{path}"], "profile": "work", "path": "mail/work.mbox"}
+
+    def it_fills_the_placeholders_and_keeps_the_cli_name():
+        assert runner_.filled(entry) == ["wcat", "import", "work", "/native/mail/work.mbox"]
+        assert stores_.dispatched(runner_.filled(entry)) == ["import", "work", "/native/mail/work.mbox"]
+        assert stores_.dispatched(["tg", "x"]) == ["tg", "x"]
+
+    def it_repeats_until_the_reply_says_done_or_the_limit():
+        replies = iter([{"item": {"left": 2}}, {"item": {"left": 0}}])
+        until = {**entry, "repeat_until": {"left": 0}}
+        assert runner_.repeated(until, lambda _c: (0, next(replies)))[2:] == (2, True)
+        assert runner_.repeated({**until, "max_runs": 3}, lambda _c: (0, {"item": {"left": 1}}))[2:] == (3, False)
+        assert runner_.repeated(until, lambda _c: (1, {}))[2:] == (1, True)
+        assert runner_.repeated(entry, lambda _c: (0, {"item": "text"}))[2:] == (1, True)
+
+    def it_runs_an_export_profile_entry_in_its_jail(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        seen: list[list[str]] = []
+
+        def fake(argv: list[str], **_: Any) -> Any:
+            seen.append(argv)
+            left = 0 if len(seen) > 1 else 1
+            return SimpleNamespace(stdout=f'progress\n{{"item": {{"left": {left}}}}}', stderr="", returncode=0)
+
+        monkeypatch.setattr(runner_.subprocess, "run", fake)
+        profile = runner_.Profile(tmp_path / "p", tmp_path, engines=tmp_path)
+        calls = profile.entry({**entry, "repeat_until": {"left": 0}})
+        assert [c.reply for c in calls] == [{"item": {"left": 1}}, {"item": {"left": 0}}]
+        assert seen[0][-5:] == ["--wcat-dispatch", "import", "work", "/native/mail/work.mbox", "--json"]
+        assert profile.query("select 1") == []
+        with pytest.raises(ValueError, match="not a WireCat CLI"):
+            profile.argv(["rm", "-r"])
+        monkeypatch.setattr(
+            runner_.subprocess, "run", lambda *_a, **_k: SimpleNamespace(stdout="{}", stderr="", returncode=0)
+        )
+        with pytest.raises(RuntimeError, match="still not done after 2 runs"):
+            profile.entry({**entry, "repeat_until": {"left": 0}, "max_runs": 2})
+
+    def it_reports_a_build_entry_that_never_finishes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        build = stores_.R3WcatBuild(tmp_path, tmp_path, tmp_path, tmp_path)
+        monkeypatch.setattr(build, "run", lambda _n, _a: (0, {"item": {"left": 1}}, 0.5))
+        row = build.entry(tmp_path, {**entry, "repeat_until": {"left": 0}, "max_runs": 2})
+        assert row == {"exit": 0, "runs": 2, "seconds": 1.0, "error": "repeat_until not met"}
 
 
 def describe_sealed_sets():
@@ -519,13 +653,24 @@ def describe_dry_stage():
         r3.link_view(world["native"], r3.STORES / "1x" / "ceiling" / "archive")
         agent = FakeAgent()
         args = round_py.argparse.Namespace(
-            size="1x", set="dev", pilot=False, rows="ceiling,gate-key,gate-none", questions="k1,k4", name="pilot"
+            size="1x",
+            set="dev",
+            pilot=False,
+            rows="ceiling,gate-key,gate-none,trivial-idk",
+            questions="k1,k4",
+            name="pilot",
         )
         assert round_py.stage(args, agent, fake_judge) == 0
         folder = r3.RUNS / "1x" / "dev" / "pilot"
         tables = json.loads((folder / "tables.json").read_text())
         assert all(p.startswith(r3.AS_OF) for p in agent.prompts)
+        # trivial-idk runs no session; every sheet carries two planted wrong answers.
         assert len(agent.prompts) == 6
+        assert tables["splits"]["trivial-idk"]["answerable"] == {"n": 1, "right": 0}
+        assert tables["planted"]["claude"] == {"n": 4, "passed": 4}
+        mapping = json.loads((folder / "blind-map.json").read_text())
+        assert {r for letters in mapping.values() for r in letters.values()} >= {"planted-1", "planted-2"}
+        assert set(tables["by_overlap"]["ceiling"]) == set(report3.OVERLAP_BUCKETS)
         assert tables["splits"]["ceiling"]["answerable"] == {"n": 1, "right": 1}
         assert tables["splits"]["ceiling"]["unanswerable"]["n"] == 1
         assert tables["splits"]["ceiling"]["evidence_seen_by_call_5"] == 1

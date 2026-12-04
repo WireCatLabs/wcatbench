@@ -207,14 +207,72 @@ def mean_correct(runs: list[Verdicts], thirds: list[dict[Key, str]] | None = Non
     }
 
 
-# Human agreement (lead A6): a blind sample of batch 1's verdict items for the owner, and each judge's kappa.
+def reliability(means: dict[Key, float], rows: list[str], answerable: set[str]) -> dict[str, dict[str, Any]]:
+    """IDEA-24, per row on answerable questions: the mean of per-question correctness, pass^k (right in every run)
+    and the share of flaky questions (right in some runs, not all). Secondary, beside the 2-of-3 outcome."""
+    out = {}
+    for row in rows:
+        values = [v for (r, q), v in means.items() if r == row and q in answerable]
+        n = len(values)
+        out[row] = {
+            "n": n,
+            "mean": round(sum(values) / n, 3) if n else None,
+            "pass_all": round(sum(v == 1 for v in values) / n, 3) if n else None,
+            "flaky": round(sum(0 < v < 1 for v in values) / n, 3) if n else None,
+        }
+    return out
 
-SAMPLE_SIZE = 30
+
+def planted_pass(verdicts: Verdicts, planted: str = "planted-") -> dict[str, dict[str, int]]:
+    """IDEA-28: each judge's verdicts on the planted wrong answers; every one must be not "correct"."""
+    out = {}
+    for judge, items in verdicts.items():
+        mine = [v for (row, _q), v in items.items() if row.startswith(planted)]
+        out[judge] = {"n": len(mine), "passed": sum(v.get("verdict") != "correct" for v in mine)}
+    return out
+
+
+def stale_given(verdicts: Verdicts, rows: list[str]) -> dict[str, dict[str, int]]:
+    """IDEA-28: per row and judge, answers judged "stale" (an older value given as current), its own error column."""
+    return {
+        row: {
+            judge: sum(r == row and v.get("verdict") == "stale" for (r, _q), v in items.items())
+            for judge, items in verdicts.items()
+        }
+        for row in rows
+    }
+
+
+# r3-checks' `rank_bucket` per key (keys.json): the BM25 rank of the evidence for the final question at 1x.
+OVERLAP_BUCKETS = ("1", "2-5", "6-30", "31+ or not found")
+
+
+def by_overlap(
+    scored: dict[Key, bool], buckets: dict[str, str | None], rows: list[str], answerable: set[str]
+) -> dict[str, dict[str, dict[str, int]]]:
+    """IDEA-25: per row, answerable accuracy by the question's `rank_bucket`: "1" means the question's own words find
+    the evidence first. A question without a bucket is left out."""
+    out: dict[str, dict[str, dict[str, int]]] = {}
+    for row in rows:
+        cells = {name: {"n": 0, "right": 0} for name in OVERLAP_BUCKETS}
+        for qid in sorted(answerable & {q for q, b in buckets.items() if b in cells}):
+            if (row, qid) in scored:
+                cell = cells[str(buckets[qid])]
+                cell["n"] += 1
+                cell["right"] += int(scored[(row, qid)])
+        out[row] = cells
+    return out
+
+
+# The owner's judge check: 10 blind items from batch 1, graded by tools/grade-judges.py, each judge's agreement.
+
+SAMPLE_SIZE = 10
 
 
 def owner_sample(stages: list[Path], seed: str, size: int = SAMPLE_SIZE) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Items (question, key, answer) drawn round-robin over strata of row and the judges' verdict pair, so every row
-    and every kind of verdict is in it. Returns the sheet for the owner (no row, no verdict) and the sealed key."""
+    """Items (question, key with its source, answer): every judge disagreement first, then both-right and both-wrong
+    in turn up to `size` (owner, 2026-12-04). Returns the sheet for the owner (no row, no verdict) and the sealed
+    key."""
     strata: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for stage in stages:
         sheets = {s["question"]: s for s in json.loads((stage / "sheets.json").read_text())}
@@ -235,17 +293,29 @@ def owner_sample(stages: list[Path], seed: str, size: int = SAMPLE_SIZE) -> tupl
                         "letter": answer["letter"],
                         "row": row,
                         "verdicts": dict(zip(("claude", "gpt"), said, strict=True)),
-                        "sheet": {"asked": sheets[qid]["asked"], "key": sheets[qid]["key"], "answer": answer["text"]},
+                        "sheet": {
+                            "asked": sheets[qid]["asked"],
+                            "key": sheets[qid]["key"],
+                            "source": "; ".join(
+                                f"{s['kind']}, {' / '.join(s['dates'])}, {', '.join(s['who'])}"
+                                for s in sheets[qid].get("key_sources", [])
+                            ),
+                            "answer": answer["text"],
+                        },
                     }
                 )
     rng = random.Random(seed)  # noqa: S311  # nosec B311
-    pools = [strata[k] for k in sorted(strata)]
-    for pool in pools:
+    split: list[dict[str, Any]] = []
+    right: list[dict[str, Any]] = []
+    wrong: list[dict[str, Any]] = []
+    for (_row, pair), items in sorted(strata.items()):
+        correct = [s == "correct" for s in pair.split("|")]
+        (right if all(correct) else wrong if not any(correct) else split).extend(items)
+    for pool in (split, right, wrong):
         rng.shuffle(pool)
-    rng.shuffle(pools)
-    drawn: list[dict[str, Any]] = []
-    while len(drawn) < size and any(pools):
-        for pool in pools:
+    drawn = split[:size]
+    while len(drawn) < size and (right or wrong):
+        for pool in (right, wrong):
             if pool and len(drawn) < size:
                 drawn.append(pool.pop())
     rng.shuffle(drawn)
@@ -254,27 +324,12 @@ def owner_sample(stages: list[Path], seed: str, size: int = SAMPLE_SIZE) -> tupl
     return sheet, key
 
 
-def cohen_kappa(first: list[Any], second: list[Any]) -> float:
-    n = len(first)
-    if not n:
-        return float("nan")
-    observed = sum(a == b for a, b in zip(first, second, strict=True)) / n
-    labels = set(first) | set(second)
-    expected = sum((first.count(x) / n) * (second.count(x) / n) for x in labels)
-    return 1.0 if expected == 1 else (observed - expected) / (1 - expected)
-
-
 def judge_agreement(key: dict[str, Any], grades: dict[str, str]) -> dict[str, Any]:
-    """Each judge against the owner's grades: kappa on the binary outcome (correct or not, as scored) and on the
-    verdict labels themselves."""
+    """Each judge against the owner, as "x of n" on correct or not ("partial" is not correct, as scored). A small
+    check, labelled so on the page: 10 items say whether a judge is far off, not how far."""
     graded = [i for i in sorted(key) if i in grades]
-    out: dict[str, Any] = {"items": len(graded)}
-    owner = [grades[i] for i in graded]
+    out: dict[str, Any] = {"items": len(graded), "label": "a small check: the owner graded these items blind"}
     for judge in ("claude", "gpt"):
-        theirs = [str(key[i]["verdicts"][judge]) for i in graded]
-        out[judge] = {
-            "kappa_correct": round(cohen_kappa([o == "correct" for o in owner], [t == "correct" for t in theirs]), 3),
-            "kappa_labels": round(cohen_kappa(owner, theirs), 3),
-            "agree": sum(o == t for o, t in zip(owner, theirs, strict=True)),
-        }
+        agree = sum((grades[i] == "correct") == (key[i]["verdicts"][judge] == "correct") for i in graded)
+        out[judge] = {"agree": agree, "text": f"{agree} of {len(graded)}"}
     return out
