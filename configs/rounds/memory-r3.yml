@@ -65,11 +65,12 @@ preregistration:
       held-out and never tested. The BM25 gate thresholds are reported as a property of the question set.
     command: round.py stage --set gate-dropped --rows wcat-b,<primary rival>,ceiling (other rows refused)
   human_agreement:
-    ruling: lead, 2026-12-04 (A6)
+    ruling: lead A6, cut by the owner 2026-12-04 to 10 items and counts, not kappa
     what: >-
-      `round.py owner-sample` draws 30 verdict items from batch 1 (question, key, answer), blind: no row, no verdict,
-      stratified round-robin over row and the judges' verdict pair. The owner grades them; `round.py owner-kappa`
-      reports Cohen's kappa of each judge against the owner (correct or not, and on the labels). Reported, does not
+      `round.py owner-sample` draws 10 items from batch 1 (question, key with its source, answer), blind: no row, no
+      verdict. Every item the two judges split on goes in first, then both-right and both-wrong in turn up to 10.
+      The owner grades them with tools/grade-judges.py (Enter correct, Esc wrong); `round.py owner-agreement`
+      reports each judge as "x of 10" agreement with the owner, labelled a small check on the page. It does not
       change any verdict.
   secondary_metric: >-
     Per question and row, the mean correctness over the 3 runs (Miller), reported beside the 2-of-3 outcome. An
@@ -277,14 +278,28 @@ mem0_budget:
     memories (round 2 saw 15,122 stored in one org, so none is enforced at 10,000), nor what counts as a retrieval
     (search only, or also get and list): SG-store's list call (one per 100 memories) is budgeted as retrievals to be
     safe. docs.mem0.ai/platform/features/byok: without a key adds run on "Mem0's default model" (not named).
-  window: >-
-    The new org's 30 days start at its sign-up. Build it only when the 1x corpus is frozen; the 10x build must also
-    fall inside those 30 days, or it needs an LLM key (a paid API, not allowed this round) or a second new org.
+  org:
+    ruling: owner, 2026-12-04 (NEED-R3-2 = A, relayed by the lead)
+    what: >-
+      One org, the current one (keyring account of round 2). Round 2's Mem0 users are deleted first; mem0-default
+      builds one memory-r3 store there that serves dev, batch 1 and batch 2. No new org, no second org.
+    v2_users: >-
+      From round 2's build records (stores/<size>/<row>/build.json, counts at build time): r2-1x-d49a1cda-raw 1,498,
+      r2-10x-3e811c73-raw 14,991, r2-1x-d49a1cda-best 1, r2-1x-d49a1cda-best2 4. Live counts are read before and
+      after the deletion. The Zep Cloud user is kept; nothing else is touched.
+    published_v2: >-
+      The cli-testing memory-r2 page needs no live store: collect.py copies reports, tables and session CSVs from the
+      run folders into results/ and calls no Mem0 API (read 2026-12-04).
+    preconditions: >-
+      Open before mem0-default can build there (round config `current_org` below): (1) the org's BYOK key is an
+      OpenRouter model and the project has custom instructions; mem0-default needs Mem0's own model and no
+      instructions, so both are removed in the dashboard first. (2) Without a key the free plan's adds work only in
+      the first 30 days from sign-up (docs.mem0.ai/platform/pricing); round 2 signed up before 2026-12-01, so the
+      sign-up date decides whether adds still work. If the 30 days are over, the plan is not workable without a key.
   current_org: >-
     Over its memory count in round 2 (15,122 of 10,000 on 2026-12-01), BYOK set to an OpenRouter model (round 2
-    AM-19) and project custom instructions set. Not Mem0's default model, and the BYOK provider is not on the
-    allowed list for this round. Its 10,000 reads (about 1,500 used) are not usable for mem0-default.
-  new_org: required for mem0-default (Mem0's own model, no custom instructions; owner allows a new org)
+    AM-19) and project custom instructions set. With the key the plan gives 10,000 reads a month (about 1,500 used),
+    but the key's provider is not on this round's allowed list and its model is not Mem0's default.
   adds_1x: >-
     about 2,400 adds (one per v3 unit; estimate from DESIGN 1.3: about 1,040 automated-mail threads, 150 human
     threads, 430 chat-days, 70 calendar units, 150 call-log days, 290 statement days, 250 documents, transcripts,
@@ -295,11 +310,12 @@ mem0_budget:
     SG-store about 73 per stage that runs it (3 oracle searches plus the windowed export: 70 list calls at 2,400
     memories, measured on a fake with the archive's date spread, tests/test_memory_r3.py); 4 stages (pilot, dev,
     batch 1, batch 2) about 290. Pilot about 10, dev about 290 (70 x 4.1), held-out about 860 (210 x 4.1). About
-    1,450 reads in all, over a new org's 1,000 a month; batch 1's held-out sessions alone are about 580.
+    1,450 reads in all; batch 1's held-out sessions alone are about 580.
   verdict: >-
-    A new org covers the build, pilot, SG-store, dev and batch 1 at 1x (about 1,000 reads with care), not batch 2 in
-    the same month. Needs the owner's choice (NEED in the report): a second new org for batch 2 (built the same way,
-    about 2,400 adds), dev for mem0-default cut to a few questions, or paid overage (price not on the pricing page).
+    One org for both batches. Reads remaining after the deletion: the deletion frees stored memories, not reads;
+    the month's reads are what the dashboard shows when the build starts (about 1,500 of 10,000 used with the key on
+    2026-12-01). With the key removed the free plan's 1,000 a month applies and about 1,450 do not fit in one month:
+    then batch 2 moves to the next calendar month, or mem0-default's dev is cut to a few questions.
 
 openviking_build:
   timed_pilot: round.py openviking-pilot builds the first 40 units into stores/v3-pilot, times it and extrapolates

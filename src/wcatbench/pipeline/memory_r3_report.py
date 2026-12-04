@@ -207,14 +207,15 @@ def mean_correct(runs: list[Verdicts], thirds: list[dict[Key, str]] | None = Non
     }
 
 
-# Human agreement (lead A6): a blind sample of batch 1's verdict items for the owner, and each judge's kappa.
+# The owner's judge check: 10 blind items from batch 1, graded by tools/grade-judges.py, each judge's agreement.
 
-SAMPLE_SIZE = 30
+SAMPLE_SIZE = 10
 
 
 def owner_sample(stages: list[Path], seed: str, size: int = SAMPLE_SIZE) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Items (question, key, answer) drawn round-robin over strata of row and the judges' verdict pair, so every row
-    and every kind of verdict is in it. Returns the sheet for the owner (no row, no verdict) and the sealed key."""
+    """Items (question, key with its source, answer): every judge disagreement first, then both-right and both-wrong
+    in turn up to `size` (owner, 2026-12-04). Returns the sheet for the owner (no row, no verdict) and the sealed
+    key."""
     strata: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for stage in stages:
         sheets = {s["question"]: s for s in json.loads((stage / "sheets.json").read_text())}
@@ -235,17 +236,29 @@ def owner_sample(stages: list[Path], seed: str, size: int = SAMPLE_SIZE) -> tupl
                         "letter": answer["letter"],
                         "row": row,
                         "verdicts": dict(zip(("claude", "gpt"), said, strict=True)),
-                        "sheet": {"asked": sheets[qid]["asked"], "key": sheets[qid]["key"], "answer": answer["text"]},
+                        "sheet": {
+                            "asked": sheets[qid]["asked"],
+                            "key": sheets[qid]["key"],
+                            "source": "; ".join(
+                                f"{s['kind']}, {' / '.join(s['dates'])}, {', '.join(s['who'])}"
+                                for s in sheets[qid].get("key_sources", [])
+                            ),
+                            "answer": answer["text"],
+                        },
                     }
                 )
     rng = random.Random(seed)  # noqa: S311  # nosec B311
-    pools = [strata[k] for k in sorted(strata)]
-    for pool in pools:
+    split: list[dict[str, Any]] = []
+    right: list[dict[str, Any]] = []
+    wrong: list[dict[str, Any]] = []
+    for (_row, pair), items in sorted(strata.items()):
+        correct = [s == "correct" for s in pair.split("|")]
+        (right if all(correct) else wrong if not any(correct) else split).extend(items)
+    for pool in (split, right, wrong):
         rng.shuffle(pool)
-    rng.shuffle(pools)
-    drawn: list[dict[str, Any]] = []
-    while len(drawn) < size and any(pools):
-        for pool in pools:
+    drawn = split[:size]
+    while len(drawn) < size and (right or wrong):
+        for pool in (right, wrong):
             if pool and len(drawn) < size:
                 drawn.append(pool.pop())
     rng.shuffle(drawn)
@@ -254,27 +267,12 @@ def owner_sample(stages: list[Path], seed: str, size: int = SAMPLE_SIZE) -> tupl
     return sheet, key
 
 
-def cohen_kappa(first: list[Any], second: list[Any]) -> float:
-    n = len(first)
-    if not n:
-        return float("nan")
-    observed = sum(a == b for a, b in zip(first, second, strict=True)) / n
-    labels = set(first) | set(second)
-    expected = sum((first.count(x) / n) * (second.count(x) / n) for x in labels)
-    return 1.0 if expected == 1 else (observed - expected) / (1 - expected)
-
-
 def judge_agreement(key: dict[str, Any], grades: dict[str, str]) -> dict[str, Any]:
-    """Each judge against the owner's grades: kappa on the binary outcome (correct or not, as scored) and on the
-    verdict labels themselves."""
+    """Each judge against the owner, as "x of n" on correct or not ("partial" is not correct, as scored). A small
+    check, labelled so on the page: 10 items say whether a judge is far off, not how far."""
     graded = [i for i in sorted(key) if i in grades]
-    out: dict[str, Any] = {"items": len(graded)}
-    owner = [grades[i] for i in graded]
+    out: dict[str, Any] = {"items": len(graded), "label": "a small check: the owner graded these items blind"}
     for judge in ("claude", "gpt"):
-        theirs = [str(key[i]["verdicts"][judge]) for i in graded]
-        out[judge] = {
-            "kappa_correct": round(cohen_kappa([o == "correct" for o in owner], [t == "correct" for t in theirs]), 3),
-            "kappa_labels": round(cohen_kappa(owner, theirs), 3),
-            "agree": sum(o == t for o, t in zip(owner, theirs, strict=True)),
-        }
+        agree = sum((grades[i] == "correct") == (key[i]["verdicts"][judge] == "correct") for i in graded)
+        out[judge] = {"agree": agree, "text": f"{agree} of {len(graded)}"}
     return out

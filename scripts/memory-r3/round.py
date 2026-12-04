@@ -19,6 +19,7 @@ store. Sessions are pruned as they finish (memory_r3.prune). Results go to <RUNS
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import random
 import sys
@@ -263,28 +264,27 @@ def stage(args: argparse.Namespace, agent_: Any = None, judge: Any = None) -> in
 
 
 HUMAN = r3.RUNS / "human-agreement"
+GRADER = r3.TOOLS / "grade-judges.py"
 
 
 def owner_sample(args: argparse.Namespace) -> int:
-    """Lead A6: 30 blind items from batch 1 for the owner to grade. The sheet has no row and no verdict; the key
-    beside it is sealed (0600) until the grades are in."""
+    """The owner's judge check: 10 blind items from batch 1 in sheet.jsonl, which tools/grade-judges.py reads. No
+    row and no verdict in it; the key beside it is sealed (0600) until the grades are in."""
     base = r3.RUNS / args.size / args.set
     stages = [base / n for n in args.stages.split(",") if n]
     sheet, key = report3.owner_sample(stages, seed=f"{args.set}:{args.stages}")
     HUMAN.mkdir(parents=True, exist_ok=True)
-    (HUMAN / "sheet.json").write_text(json.dumps(sheet, ensure_ascii=False, indent=1))
+    (HUMAN / "sheet.jsonl").write_text("".join(json.dumps(item, ensure_ascii=False) + "\n" for item in sheet))
     (HUMAN / "key.json").write_text(json.dumps(key, ensure_ascii=False, indent=1))
     (HUMAN / "key.json").chmod(0o600)
-    grades = HUMAN / "grades.json"
-    if not grades.exists():
-        grades.write_text(json.dumps({item["id"]: "" for item in sheet}, indent=1))
-    print(f"{len(sheet)} items: {HUMAN / 'sheet.json'}; grade each correct, partial or wrong in {grades}")
+    print(f"{len(sheet)} items in {HUMAN / 'sheet.jsonl'}; the owner runs python3 {GRADER}")
     return 0
 
 
-def owner_kappa(args: argparse.Namespace) -> int:
+def owner_agreement(args: argparse.Namespace) -> int:
     key = json.loads((HUMAN / "key.json").read_text())
-    grades = {k: v for k, v in json.loads((HUMAN / "grades.json").read_text()).items() if v}
+    with (HUMAN / "grades.csv").open() as handle:
+        grades = {row["id"]: row["grade"] for row in csv.DictReader(handle)}
     result = report3.judge_agreement(key, grades)
     (HUMAN / "agreement.json").write_text(json.dumps(result, indent=1))
     print(json.dumps(result, indent=1))
@@ -307,7 +307,7 @@ def main(argv: list[str] | None = None) -> int:
             "bank-build",
             "stage",
             "owner-sample",
-            "owner-kappa",
+            "owner-agreement",
         ],
     )
     parser.add_argument("--size", required=True)
@@ -353,8 +353,8 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(rivals.bank_build(round_of(args)), indent=1)[:2000])
     elif args.step == "owner-sample":
         return owner_sample(args)
-    elif args.step == "owner-kappa":
-        return owner_kappa(args)
+    elif args.step == "owner-agreement":
+        return owner_agreement(args)
     else:
         return stage(args)
     return 0

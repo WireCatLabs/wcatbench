@@ -286,15 +286,48 @@ def describe_human_agreement():
                 (stage / "verdicts" / judge / f"{q}.json").write_text(json.dumps({"verdicts": verdicts}))
         (stage / "sheets.json").write_text(json.dumps(sheets))
         (stage / "blind-map.json").write_text(json.dumps(mapping))
-        sheet, key = report3.owner_sample([stage], seed="s", size=10)
+        sheet, key = report3.owner_sample([stage], seed="s")
         assert len(sheet) == 10
-        assert set(sheet[0]) == {"id", "asked", "key", "answer"}
-        assert {k["row"] for k in key.values()} == {"wcat-b", "mem0-default"}
-        assert len({tuple(k["verdicts"].values()) for k in key.values()}) >= 3
+        assert set(sheet[0]) == {"id", "asked", "key", "source", "answer"}
+        pairs = [tuple(k["verdicts"].values()) for k in key.values()]
+        # Six judge splits exist (q2, q3, q4, q8, q9, q10): all are in, then right and wrong in turn.
+        assert sum(len(set(p)) > 1 for p in pairs) == 6
+        assert pairs.count(("correct", "correct")) == 2
+        assert pairs.count(("wrong", "wrong")) == 2
         grades = {i: k["verdicts"]["claude"] for i, k in key.items()}
         agreement = report3.judge_agreement(key, grades)
-        assert agreement["items"] == 10
-        assert agreement["claude"]["kappa_labels"] == 1.0
+        assert agreement["claude"]["text"] == "10 of 10"
+        assert agreement["gpt"]["text"] == "4 of 10"
+        assert "small check" in agreement["label"]
+
+    def it_grades_with_one_key_writes_each_grade_at_once_and_resumes(tmp_path: Path):
+        spec = importlib.util.spec_from_file_location("grader", REPO / "scripts" / "memory-r3" / "grade-judges.py")
+        assert spec
+        assert spec.loader
+        grader = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(grader)
+        items = tmp_path / "sheet.jsonl"
+        items.write_text(
+            "".join(
+                json.dumps({"id": f"H0{n}", "asked": "q?", "key": "k", "source": "mail", "answer": "a"}) + "\n"
+                for n in (1, 2, 3)
+            )
+        )
+        grades = tmp_path / "grades.csv"
+        shown: list[str] = []
+        keys = iter(["\r", "x", "\x1b", "\x03"])
+        assert grader.run(items, grades, lambda: next(keys), shown.append) == 1
+        assert [r.split(",")[:2] for r in grades.read_text().splitlines()] == [
+            ["id", "grade"],
+            ["H01", "correct"],
+            ["H02", "wrong"],
+        ]
+        assert any("Press Enter (correct) or Esc (wrong)." in s for s in shown)
+        assert not any("wcat-b" in s or "verdict" in s for s in shown)
+        shown.clear()
+        assert grader.run(items, grades, lambda: "\n", shown.append) == 0
+        assert sum("Item " in s for s in shown) == 1
+        assert grades.read_text().splitlines()[-1].startswith("H03,correct,")
 
     def it_reports_mean_correctness_beside_the_majority():
         run = {"claude": {("r", "q"): {"verdict": "correct"}}, "gpt": {("r", "q"): {"verdict": "correct"}}}
