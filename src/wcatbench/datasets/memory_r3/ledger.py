@@ -1621,14 +1621,35 @@ UK_BANK_HOLIDAYS = tuple(
 MONTH_WORDS = {"easter": (3, 4), "may": (5,), "spring": (5,), "august": (8,), "summer": (8,), "christmas": (12,)}
 
 
+NAMED_HOLIDAYS = {
+    "good friday": lambda h: h.month in (3, 4) and h.weekday() == 4,
+    "easter monday": lambda h: h.month in (3, 4) and h.weekday() == 0,
+    "boxing day": lambda h: h.month == 12 and h.day >= 26,
+    "christmas day": lambda h: h.month == 12 and h.day == 25,
+    "new year": lambda h: h.month == 1,
+}
+
+
 def bank_holiday_date(day: date, words: str) -> date:
+    named = next((test for name, test in NAMED_HOLIDAYS.items() if name in words), None)
+    if named is not None:
+        holiday = min((h for h in UK_BANK_HOLIDAYS if named(h)), key=lambda h: abs((h - day).days))
+        return relative_to_holiday(holiday, words, skip=("friday" if "good friday" in words else "monday"))
     months = next((m for w, m in MONTH_WORDS.items() if re.search(rf"\b{w}\b", words)), None)
     options = [h for h in UK_BANK_HOLIDAYS if months is None or h.month in months] or list(UK_BANK_HOLIDAYS)
     if not re.search(r"christmas|boxing|new year|good friday", words):
         # Plain "the bank holiday" is a Monday one in speech, and the rest of G3 reads it as a Monday.
         options = [h for h in options if h.weekday() == 0] or options
     holiday = min(options, key=lambda h: abs((h - day).days))
-    want = named_weekday(words.replace("bank holiday", "").replace("bank-holiday", ""))
+    return relative_to_holiday(holiday, words)
+
+
+def relative_to_holiday(holiday: date, words: str, skip: str = "") -> date:
+    """The holiday itself, or the weekday the words name before, after or in its weekend; that weekday is kept."""
+    rest = words.replace("bank holiday", "").replace("bank-holiday", "")
+    if skip:
+        rest = rest.replace(f"easter {skip}", "").replace(f"good {skip}", "")
+    want = named_weekday(rest)
     if want is None or want == holiday.weekday():
         return holiday
     if "before" in words:

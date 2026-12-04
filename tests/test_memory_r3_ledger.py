@@ -15,7 +15,11 @@ from wcatbench.datasets.memory_r3.ledger import bank_holiday_date, round_count, 
         (date(2026, 5, 10), "the friday before the bank holiday", date(2026, 5, 1)),
         (date(2025, 5, 22), "the tuesday after the may bank holiday", date(2025, 5, 27)),
         (date(2025, 4, 16), "the bank holiday", date(2025, 4, 21)),
-        (date(2026, 12, 20), "boxing day bank holiday", date(2026, 12, 25)),
+        (date(2026, 12, 20), "boxing day bank holiday", date(2026, 12, 28)),
+        (date(2025, 4, 15), "easter monday bank holiday cover", date(2025, 4, 21)),
+        (date(2025, 4, 25), "good friday bank holiday", date(2025, 4, 18)),
+        (date(2025, 4, 10), "the thursday before the easter monday bank holiday", date(2025, 4, 17)),
+        (date(2025, 8, 20), "saturday of the bank holiday weekend", date(2025, 8, 23)),
     ],
 )
 def test_bank_holidays_are_real_days(near: date, words: str, want: date) -> None:
