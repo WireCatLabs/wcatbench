@@ -122,16 +122,18 @@ amendments:
 
 contestant:
   wcat:
-    package: "@wirecat/wirecat@3.10.21"
-    frozen_from: >-
-      the 1x store build (the lead's freeze; latest on npm at that moment). 3.10.21 is a placeholder: on 2026-12-04
-      npm has 3.10.22 with cli-core 3.12.5; the brief prefers the first release that depends on cli-core 3.12.8 or
-      later (fixes BUG-5). WCATBENCH_R3_WCAT_VERSION selects the install; the lead fills the number here at the
-      freeze.
-    tools: {tg-cli: 0.144.3, mail-cli: 0.43.3, files-cli: 0.6.6, whatsapp-cli: 0.55.2, slack-cli: 0.8.1, zoom-cli: 0.86.7}
-    install: ~/.cache/wcat-bench2/tools/wcat-3.10.21 (shared with the export agent, never rewritten); the harness
-      mounts relocated copies of its .bin wrappers (tools/r3/wcat-3.10.21-bin) over /opt/wcat/node_modules/.bin
-    engines: tools/wcat-3.10.21-engines (unpdf), copied into the store's WireCat folder before the first import
+    package: "@wirecat/wirecat@3.10.24"
+    frozen: >-
+      2026-12-04, before any store build (lead, AM-1's version X). wcat-b's 1x store, held-out batches 1 and 2 and
+      10x all run on 3.10.24; a later version on the held-out set is dev history (DESIGN 7.2).
+      WCATBENCH_R3_WCAT_VERSION defaults to it.
+    tools: >-
+      files-cli 0.6.8; every CLI's version is in the install's pins.json (r3-export), which is the record of truth and
+      is copied into each store's built.json at the build.
+    install: ~/.cache/wcat-bench2/tools/wcat-3.10.24, installed by r3-export (shared, never rewritten); the harness
+      mounts relocated copies of its .bin wrappers (tools/r3/wcat-3.10.24-bin) over /opt/wcat/node_modules/.bin
+    engines: tools/wcat-3.10.24-engines (unpdf) when r3-export provides it, copied into the store's WireCat folder
+      before the first import
     embedding_model: embeddinggemma (wcat models download, the build's only network step)
     store: stores/v3/<size>/wcat-b/store, built by memory_r3_stores.R3WcatBuild from native/<size>/imports.json,
       entries run in list order as the export wrote them, in a jail with no network, TZ=UTC, D-Bus disabled
@@ -156,12 +158,13 @@ prompt:
 
 rows:
   wcat-b:
-    memory: wcat 3.10.21 over the native imports (DESIGN 3), its own skill (`wcat skill install --for all`)
+    memory: wcat 3.10.24 over the native imports (DESIGN 3), its own skill (`wcat skill install --for all`)
     ranked: true
     note: >-
-      wcat 3.10.21's `wcat search` has no Slack provider, so the session may run the CLIs the store was built with
-      (wcat, slk, tg, mail, files, zm); each call counts as a memory call (lead, 2026-12-04). The gap is a WireCat
-      finding, reported. The tool sentence names `wcat` only, as WireCat ships.
+      Changed at the 3.10.24 freeze: Slack is now in `wcat search all`. The session still may run the CLIs the store
+      was built with (wcat, slk, tg, mail, files, zm) with their read verbs as shipped; the skill decides which it
+      uses. Each call counts as a memory call (lead, 2026-12-04). The tool sentence names `wcat` only, as WireCat
+      ships.
   mem0-default:
     memory: >-
       Mem0 hosted, free plan, at its documented default: extraction on (infer=True), Mem0's own model (a fresh

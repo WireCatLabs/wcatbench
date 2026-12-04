@@ -1,8 +1,9 @@
 """memory-r3 call counting on top of round 2's, which stays byte for byte as it was: its file's hash is round 2's
 counting hash (memory_r2_provenance.counting_sha), so every v3 difference lives here.
 
-- slk and zm are memory CLIs: wcat 3.10.21's search has no Slack provider, so wcat-b may run the CLIs its store was
-  built with (lead, 2026-12-04). Their shims log and stop them like any memory CLI.
+- slk and zm are memory CLIs: wcat-b may run the CLIs its store was built with, read verbs as shipped (lead,
+  2026-12-04; kept at the 3.10.24 freeze, which put Slack into `wcat search all`). Their shims log and stop them like
+  any memory CLI.
 - A read of the row's own guide files by any reader (awk, python3, a shell loop) is orientation, and its output adds
   no pages in the big-output form, as a Hermes skill page does not (Memory Bank audit DEBT-1).
 """

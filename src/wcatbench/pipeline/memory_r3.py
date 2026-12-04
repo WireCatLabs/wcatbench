@@ -58,7 +58,7 @@ STORES = Path(os.environ.get("WCATBENCH_R3_STORES", str(ROOT / "stores" / "v3"))
 RUNS = Path(os.environ.get("WCATBENCH_R3_RUNS", str(ROOT / "runs" / "v3")))
 TOOLS = ROOT / "tools"
 # Pinned at the lead's freeze (latest npm when the store is built); a later version is a new row and an amendment.
-WCAT_VERSION = os.environ.get("WCATBENCH_R3_WCAT_VERSION", "3.10.21")
+WCAT_VERSION = os.environ.get("WCATBENCH_R3_WCAT_VERSION", "3.10.24")
 WCAT_PREFIX = TOOLS / f"wcat-{WCAT_VERSION}"
 # The shared install is used by the export agent's import smoke as it is; the harness mounts relocated copies of its
 # wrappers over it instead of rewriting them in place.

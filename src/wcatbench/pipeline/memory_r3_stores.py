@@ -160,6 +160,10 @@ class R3WcatBuild:
             "seconds": round(time.perf_counter() - started, 1),
             "bytes": sum(p.stat().st_size for p in self.root.rglob("*") if p.is_file() and not p.is_symlink()),
             "at": datetime.now(UTC).isoformat(),
+            # The frozen install's own record of every CLI version (r3-export's pins.json), kept with the store.
+            "pins": json.loads((self.prefix / "pins.json").read_text())
+            if (self.prefix / "pins.json").exists()
+            else None,
         }
         done.write_text(json.dumps(built, ensure_ascii=False, indent=1))
         return built
