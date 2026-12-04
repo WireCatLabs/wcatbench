@@ -152,6 +152,21 @@ def role_cues(data: Round, evidence: set[str], copies: set[str]) -> dict[str, An
     return out
 
 
+def auc_problems(gated: dict[str, Any], max_auc: float) -> list[str]:
+    """Lead amendment 2026-12-04, before round 16: per family and per kind the gate is two-sided. An AUC far below
+    0.5 separates evidence as well as one far above it (round 15 WhatsApp at 10x: 0.23). "all" stays one-sided."""
+    low = round(1 - max_auc, 2)
+    out = []
+    for name, auc in gated.items():
+        if not isinstance(auc, float):
+            continue
+        if auc > max_auc:
+            out.append(f"{name}: AUC {auc} above {max_auc}")
+        elif name != "all" and auc < low:
+            out.append(f"{name}: AUC {auc} below {low} (inverted)")
+    return out
+
+
 def gv1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
     data = load(size_dir, sealed_dir)
     rules = config()["GV1"]
@@ -186,16 +201,20 @@ def gv1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
             _matrix(data, subset, [f for f in FAMILIES if f != "kind"]), y[idx], [groups[i] for i in idx], rules
         )
     value["by_kind"] = by_kind
+    value["by_kind counts: evidence, other, units (reported)"] = {
+        kind: [
+            int(sum(y[i] for i, r in enumerate(records) if group_of(r) == kind)),
+            sum(1 for i, r in enumerate(records) if group_of(r) == kind and not y[i]),
+            len({groups[i] for i, r in enumerate(records) if group_of(r) == kind}),
+        ]
+        for kind in by_kind
+    }
     gated = (
         {"all": value["all"]}
         | {f"family {f}": v for f, v in value["by_family"].items()}
         | {f"kind {k}": v for k, v in by_kind.items()}
     )
-    problems = [
-        f"{name}: AUC {auc} above {rules['max_auc']}"
-        for name, auc in gated.items()
-        if isinstance(auc, float) and auc > rules["max_auc"]
-    ]
+    problems = auc_problems(gated, rules["max_auc"])
     untested = [name for name, auc in gated.items() if isinstance(auc, str)]
     value["not tested (too few)"] = untested
     report = "no group had enough records to test" if all(isinstance(a, str) for a in gated.values()) else None
@@ -209,6 +228,7 @@ def gv1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
             not problems,
             {
                 "max_auc": rules["max_auc"],
+                "family and kind": f"two-sided, |AUC - 0.5| <= {round(rules['max_auc'] - 0.5, 2)}",
                 "folds": "StratifiedGroupKFold by unit; the style family on LLM-written records, by arc",
             },
             value,

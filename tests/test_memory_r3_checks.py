@@ -515,6 +515,13 @@ def describe_scripted_bands() -> None:
         noise = value["cues_by_role (reported)"]["all"]["noise"]
         assert noise["digit"] > 0
         assert noise["correction"] > 0
+        assert value["by_kind counts: evidence, other, units (reported)"]
+
+    def it_gv1_fails_a_family_or_kind_far_below_half_but_not_all() -> None:
+        giveaway = sys.modules["r3checks.giveaway"]
+        gated = {"all": 0.25, "family style": 0.31, "kind message.whatsapp": 0.23, "kind document": 0.66}
+        problems = giveaway.auc_problems(gated, 0.7)
+        assert problems == ["kind message.whatsapp: AUC 0.23 below 0.3 (inverted)"]
 
     def it_gv_leaves_records_tagged_only_as_copies_out_of_both_classes(small: dict[str, Path]) -> None:
         quote = "fine by me.\n\n> sorry, kitchen is £4,200 after the discount"
