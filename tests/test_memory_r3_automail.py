@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import random
 import re
+from datetime import datetime, timedelta
 from typing import Any
 
 from wcatbench.datasets.memory_r3 import assemble
@@ -85,6 +86,98 @@ def test_a_key_value_with_no_slot_is_reported_not_appended() -> None:
     asm.ctx.facts["f1"]["value"] = {"type": "count", "v": 7}
     assert asm.auto_mail(spec("ms-org-sunny", [{"fact": "f1", "role": "states"}])) == []
     assert asm.misfit == [{"unit": "u1", "sender": "ms-org-sunny", "slots": ["count"]}]
+
+
+def kinded() -> assemble.Assembler:
+    templates = {
+        "ms-org-sunny": {
+            "vocabulary": TEMPLATE["vocabulary"],
+            "templates": [
+                {
+                    "id": "c1",
+                    "kind": "confirmation",
+                    "subject": "Booked: {item}",
+                    "body": "Your {item} on {date} is booked. Status: {text}. Places: {count}.",
+                    "text": ["confirmed"],
+                    "item": ["craft workshop"],
+                    "count_low": 1,
+                    "count_high": 4,
+                    "carries": ["fee:text"],
+                },
+                {
+                    "id": "c2",
+                    "kind": "cancellation",
+                    "subject": "Cancelled: {item}",
+                    "body": "We received your note on {date_past}. Your {item} is {text}. 3 session(s) refunded.",
+                    "text": ["cancelled"],
+                    "item": ["craft workshop"],
+                    "carries": ["fee:text"],
+                },
+            ],
+        }
+    }
+    for entry in templates.values():
+        for t in entry["templates"]:
+            t["slots"] = sorted(set(re.findall(r"\{(\w+)\}", t["subject"] + t["body"])))
+    return assemble.Assembler(Ctx(), {}, templates, seed=7)  # type: ignore[arg-type]
+
+
+def test_a_cancelled_value_goes_to_a_cancellation_and_a_status_to_the_carrying_template() -> None:
+    asm = kinded()
+    asm.ctx.facts["f1"]["value"] = {"type": "text", "v": "cancelled"}
+    asm.templates["ms-org-sunny"]["templates"][0]["carries"] = []
+    [rec] = asm.auto_mail(spec("ms-org-sunny", [{"fact": "f1", "role": "corrects"}]))
+    assert rec["metadata"]["template"] == "c2"
+    assert "is cancelled. 3 sessions refunded." in rec["text"]
+    asm.templates["ms-org-sunny"]["templates"][0]["carries"] = ["fee:text"]
+    asm.templates["ms-org-sunny"]["templates"][1]["carries"] = []
+    [rec] = asm.auto_mail(spec("ms-org-sunny", [{"fact": "f1", "role": "corrects"}]))
+    assert rec["metadata"]["template"] == "c2"
+    assert asm.uncarried == 1
+
+
+def test_filler_follows_the_template_and_dates_follow_the_wording() -> None:
+    asm = kinded()
+    for n in range(30):
+        mail = spec("ms-org-sunny", [])
+        mail["slots"][0] |= {"id": f"r{n}", "template_draw": 0.0}
+        [rec] = asm.auto_mail(mail)
+        if rec["metadata"]["template"] == "c1":
+            assert "Status: confirmed." in rec["text"]
+            assert 1 <= int(re.search(r"Places: (\d+)", rec["text"]).group(1)) <= 4  # type: ignore[union-attr]
+    cancel = asm.templates["ms-org-sunny"]["templates"][1]
+    sender = asm.ctx.senders["ms-org-sunny"]
+    for n in range(30):
+        fills = asm.auto_values(spec("ms-org-sunny", [])["slots"][0] | {"id": f"r{n}"}, sender, {}, cancel)
+        assert fills["text"] == "cancelled"
+        assert fills["date_past"] in days(-20, -1)
+        assert fills["date"] in days(1, 20)
+
+
+def days(first: int, last: int) -> set[str]:
+    sent = datetime.fromisoformat("2025-10-03T09:00:00")
+    return {
+        assemble.date_text(sent + timedelta(days=n), style)
+        for n in range(first, last + 1)
+        for style in range(len(assemble.DATE_STYLES))
+    }
+
+
+def test_author_and_message_id_follow_the_visible_sender() -> None:
+    mail = spec("ms-grocer", [])
+    mail["slots"][0] |= {"author": "ms-other", "native": {"message_id": "<abc@mail.other.example>"}}
+    asm = assembler()
+    [rec] = asm.auto_mail(mail)
+    assert rec["author_id"] == "ms-grocer"
+    assert rec["metadata"]["native"]["message_id"] == "<abc@mail.greenbasket.example>"
+    assert asm.repointed == {"author": 1, "message_id": 1}
+
+
+def test_tidy_fixes_plurals_and_doubled_words() -> None:
+    assert assemble.tidy("30 booking(s) and 1 item(s)") == "30 bookings and 1 item"
+    assert assemble.tidy("You were assigned the assigned learning module.") == (
+        "You were assigned the learning module."
+    )
 
 
 def test_prices_look_like_prices() -> None:
