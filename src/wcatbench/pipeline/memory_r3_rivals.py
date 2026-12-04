@@ -171,6 +171,42 @@ COST_GAP_SECONDS = 600
 SPEND_LOG = "spend-log.csv"
 
 
+# The owner's OpenRouter key for this benchmark, the one Mem0's BYOK tab holds (keys.md: synthetic data only). Its
+# spend is read with the key itself; the key is resolved in-process and never printed.
+OPENROUTER_KEY_URL = "https://openrouter.ai/api/v1/key"
+OPENROUTER_ACCOUNT = os.environ.get("WCATBENCH_R3_OPENROUTER_ACCOUNT", "wirecat-bench")
+# Mem0 extracts after the adds report done, and OpenRouter books the spend later still (round 2, FIND-138: $0.05 read
+# right after, $4.26 spent). The after-read waits until the figure holds for USAGE_STEADY reads USAGE_POLL apart.
+USAGE_POLL = 60.0
+USAGE_STEADY = 3
+USAGE_MAX_WAIT = 1800.0
+
+
+def openrouter_usage() -> float:
+    """The key's total spend in USD so far (`data.usage`, openrouter.ai/docs/api/api-reference/api-keys)."""
+    import httpx
+
+    key = service_key("openrouter", OPENROUTER_ACCOUNT)
+    reply = httpx.get(OPENROUTER_KEY_URL, headers={"Authorization": f"Bearer {key}"}, timeout=30)
+    if reply.status_code != 200:
+        raise PermanentError(f"OpenRouter key usage: HTTP {reply.status_code}")
+    return float(reply.json()["data"]["usage"])
+
+
+def settled_usage(read: Callable[[], float] | None, poll: float | None = None) -> float:
+    """The spend once it stops moving: USAGE_STEADY equal reads in a row, or the last read after USAGE_MAX_WAIT."""
+    read = read or openrouter_usage
+    poll = USAGE_POLL if poll is None else poll
+    last, same = read(), 1
+    deadline = time.monotonic() + USAGE_MAX_WAIT
+    while same < USAGE_STEADY and time.monotonic() < deadline:
+        time.sleep(poll)
+        now = read()
+        same = same + 1 if abs(now - last) < 1e-9 else 1
+        last = now
+    return last
+
+
 def spend_start(root: Path, slug: str) -> datetime:
     """Refuses a run that starts within COST_GAP_SECONDS of another model's last run."""
     path = root / SPEND_LOG
@@ -184,15 +220,18 @@ def spend_start(root: Path, slug: str) -> datetime:
     return now
 
 
-def spend_end(root: Path, slug: str, step: str, user: str, started: datetime, outcome: str) -> None:
+def spend_end(
+    root: Path, slug: str, step: str, user: str, started: datetime, outcome: str, usd: float | None = None
+) -> None:
     path = root / SPEND_LOG
     root.mkdir(parents=True, exist_ok=True)
     new = not path.exists()
     with path.open("a", newline="") as handle:
         writer = csv.writer(handle)
         if new:
-            writer.writerow(["slug", "step", "user", "start", "end", "outcome"])
-        writer.writerow([slug, step, user, started.isoformat(), datetime.now(UTC).isoformat(), outcome])
+            writer.writerow(["slug", "step", "user", "start", "end", "outcome", "provider_usd"])
+        spent = "" if usd is None else f"{usd:.6f}"
+        writer.writerow([slug, step, user, started.isoformat(), datetime.now(UTC).isoformat(), outcome, spent])
     logger.info("Mem0 {} {} from {} ({}), times in {}", slug, step, started.isoformat(), outcome, path)
 
 
@@ -298,11 +337,13 @@ def cost_pilot(
     store: Any = None,
     poll: float = 10.0,
     plan: dict[str, dict[str, Any]] | None = None,
+    usage: Callable[[], float] | None = None,
+    usage_poll: float | None = None,
 ) -> dict[str, Any]:
     """One model's pilot: send the 20 sampled adds with extraction on as `r3-cost-<slug>`, wait for the event feed to
-    finish them, and write `<root>/<slug>/cost.csv` (one row per add; provider_usd is left for the owner, who reads
-    it on the provider's dashboard when the API does not return it). Never resumes: a second run would pay twice and
-    mix two models in one user."""
+    finish them, and write `<root>/<slug>/cost.csv`, one row per add. The spend is the OpenRouter key's usage after
+    the run settles minus before it; OpenRouter counts per key, not per add, so each processed add's provider_usd is
+    an equal share of that total. Never resumes: a second run would pay twice and mix two models in one user."""
     if not SLUG.fullmatch(slug) or not model:
         raise PermanentError("give --slug (lower-case letters and digits) and --model, the model the org's BYOK uses")
     folder, user = root / slug, f"{COST_USER_PREFIX}{slug}"
@@ -318,7 +359,8 @@ def cost_pilot(
     store = store or build.store()
     path = folder / "cost.csv"
     started = spend_start(root, slug)
-    outcome = "stopped"
+    outcome, spent = "stopped", None
+    before = settled_usage(usage, usage_poll)
     logger.info("Mem0 cost pilot: {} adds as {} with {}; status file {}", len(sample), user, model, path)
     try:
         sent, refused, events, seen = send_and_wait(build, store, sample, poll)
@@ -326,6 +368,9 @@ def cost_pilot(
         memories = stores_.windowed(
             lambda page, body: store.api.request("POST", f"/v3/memories/?page={page}&page_size=100", body), user
         )
+        spent = settled_usage(usage, usage_poll) - before
+        processed = sum(str(e.get("status")) in ("SUCCEEDED", "FAILED") for e in events.values())
+        share = f"{spent / processed:.6f}" if processed else ""
         with path.open("w", newline="") as handle:
             writer = csv.DictWriter(handle, fieldnames=COST_COLUMNS)
             writer.writeheader()
@@ -346,14 +391,14 @@ def cost_pilot(
                         "latency_s": latency(event, sent[rid], seen[rid]) if rid in seen else "",
                         "input_tokens": tokens_in(event, TOKEN_KEYS["input_tokens"]) or "",
                         "output_tokens": tokens_in(event, TOKEN_KEYS["output_tokens"]) or "",
-                        "provider_usd": "",
+                        "provider_usd": share if event.get("status") in ("SUCCEEDED", "FAILED") else "",
                         "detail": refused.get(rid, ""),
                     }
                 )
                 handle.flush()
         (folder / "events.jsonl").write_text("".join(json.dumps(e, default=str) + "\n" for e in events.values()))
     finally:
-        spend_end(root, slug, "pilot", user, started, outcome)
+        spend_end(root, slug, "pilot", user, started, outcome, spent)
         if own:
             store.close()
     states = [r["status"] for r in csv.DictReader(path.read_text().splitlines())]
@@ -372,8 +417,9 @@ def cost_pilot(
         "states": {s: states.count(s) for s in sorted(set(states))},
         "check": {k: checked[k] for k in ("memories", "zero_memory_adds", "raw_copies", "event_types", "models_named")},
         "coverage": checked.get("coverage"),
+        "provider_usd": spent,
         "csv": str(path),
-        "next": f"the owner reads the cost on the provider's dashboard; then mem0-cost-estimate --slug {slug} --usd N",
+        "next": f"mem0-cost-estimate --slug {slug} (provider_usd from the key's usage; --usd overrides it)",
     }
     (folder / "pilot.json").write_text(json.dumps(result, ensure_ascii=False, indent=1))
     return result
@@ -518,7 +564,14 @@ def memory_coverage(
 
 
 def cost_smoke(
-    dataset: Path, root: Path, slug: str, model: str, store: Any = None, poll: float = 10.0
+    dataset: Path,
+    root: Path,
+    slug: str,
+    model: str,
+    store: Any = None,
+    poll: float = 10.0,
+    usage: Callable[[], float] | None = None,
+    usage_poll: float | None = None,
 ) -> dict[str, Any]:
     """Before a model's 20 adds: 2 of them (the first two of the sample) under a smoke user of their own, through the
     same check. Each attempt gets a new user, so a failed attempt never mixes into the next."""
@@ -533,7 +586,8 @@ def cost_smoke(
     own = store is None
     store = store or build.store()
     started = spend_start(root, slug)
-    outcome = "stopped"
+    outcome, spent = "stopped", None
+    before = settled_usage(usage, usage_poll)
     logger.info("Mem0 smoke test: {} adds as {} with {}", len(units), user, model)
     try:
         _, refused, events, _ = send_and_wait(build, store, units, poll)
@@ -541,11 +595,16 @@ def cost_smoke(
         memories = stores_.windowed(
             lambda page, body: store.api.request("POST", f"/v3/memories/?page={page}&page_size=100", body), user
         )
+        spent = settled_usage(usage, usage_poll) - before
     finally:
-        spend_end(root, slug, "smoke", user, started, outcome)
+        spend_end(root, slug, "smoke", user, started, outcome, spent)
         if own:
             store.close()
-    checked = extraction_check(units, refused, events, memories, model) | {"user": user, "model": model}
+    checked = extraction_check(units, refused, events, memories, model) | {
+        "user": user,
+        "model": model,
+        "provider_usd": spent,
+    }
     text = json.dumps(checked, ensure_ascii=False, indent=1)
     (folder / f"smoke-{attempt}.json").write_text(text)
     (folder / "smoke.json").write_text(text)

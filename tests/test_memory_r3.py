@@ -984,18 +984,27 @@ def describe_rivals():
         assert json.loads((tmp_path / "ov" / "v3-pilot-1x" / "pilot-estimate.json").read_text())["runs"]
 
 
+@pytest.fixture(autouse=True)
+def no_real_spend_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test reads the owner's OpenRouter key: the spend reader is a constant and its polls do not wait."""
+    monkeypatch.setattr(rivals, "openrouter_usage", lambda: 0.0)
+    monkeypatch.setattr(rivals, "USAGE_POLL", 0.0)
+
+
 class FakeMem0:
     """Mem0's add, event feed and memory list, with an extraction that finishes at once and reports its tokens.
     `status` FAILED is round 2's out-of-credits extraction; `raw` keeps the text as sent."""
 
     def __init__(self, status: str = "SUCCEEDED", raw: bool = False, model: str = "") -> None:
         self.adds: list[dict[str, Any]] = []
+        self.sent = 0
         self.api = self
         self.status, self.raw, self.model = status, raw, model
 
     def request(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
         if path == "/v3/memories/add/":
             self.adds.append(body or {})
+            self.sent += 1
             return {"status": "PENDING"}
         if path.startswith("/v3/memories/"):
             user = next(f["user_id"] for f in (body or {})["filters"]["AND"] if "user_id" in f)
@@ -1037,6 +1046,8 @@ def describe_mem0_cost_pilot():
         dataset = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
         root = tmp_path / "cost"
         stores = {"luna": FakeMem0(), "dsflash": FakeMem0()}
+        # The key's spend: 0.002 USD per add any model extracted so far.
+        monkeypatch.setattr(rivals, "openrouter_usage", lambda: 0.002 * sum(s.sent for s in stores.values()))
         for slug, store in stores.items():
             if slug == "dsflash":
                 with pytest.raises(PermanentError, match="wait"):
@@ -1064,6 +1075,10 @@ def describe_mem0_cost_pilot():
             ("dsflash", "pilot", "sent"),
         ]
         assert all(r["start"] <= r["end"] for r in spends)
+        assert [round(float(r["provider_usd"]), 6) for r in spends] == [0.004, 0.016, 0.004, 0.016]
+        shares = [r["provider_usd"] for r in csv.DictReader((root / "luna" / "cost.csv").read_text().splitlines())]
+        assert shares == ["0.002000"] * 8
+        assert rivals.cost_estimate(root, "luna", 0, {"1x": dataset})["pilot_usd"] == pytest.approx(0.016)
         assert [a["metadata"]["rid"] for a in stores["luna"].adds] == [
             a["metadata"]["rid"] for a in stores["dsflash"].adds
         ]
@@ -1073,7 +1088,7 @@ def describe_mem0_cost_pilot():
             "4.0",
             "900",
             "120",
-            "",
+            "0.002000",
         )
         with pytest.raises(PermanentError):
             rivals.cost_pilot(dataset, root, "luna", "model luna", store=FakeMem0(), poll=0)
