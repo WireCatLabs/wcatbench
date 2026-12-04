@@ -120,6 +120,42 @@ def describe_answers() -> None:
         append_record(small["size_dir"], record("aeaeaeaeae", "the boiler visit is on 14 March after all"))
         assert any("aeaeaeaeae" in p for p in problems("A1", small))
 
+    def it_a1_ignores_a_value_in_a_frame_line_or_a_quoted_copy(small: dict[str, Path]) -> None:
+        framed = {
+            "acbcbcbcbc": "Re: kitchen\nHi Kate,\n\nfine by me.\n\n> sorry, kitchen is £4,200 after the discount",
+            "acdcdcdcdc": "Priya Shah: right, the club dinner list is still open",
+            "acecececec": "Re: dinner\nHi Priya Shah and Sam,\n\nthe club dinner list is open.\n\nPriya Shah",
+        }
+        for rid, body in framed.items():
+            append_record(small["size_dir"], record(rid, body))
+        assert not [p for p in problems("A1", small) if any(rid in p for rid in framed)]
+
+    def it_a1_counts_a_value_only_beside_a_subject_named_by_scattered_words(small: dict[str, Path]) -> None:
+        loose = "piano lessons are off this week. Separately, the open swim at the pool is at 5:15pm"
+        weak = "weak_value_hits_outside_evidence (reported)"
+        before = run("A1", small)["value"][weak]
+        append_record(small["size_dir"], record("afafafafaf", loose))
+        out = run("A1", small)
+        assert not [p for p in out["problems"] if "afafafafaf" in p]
+        assert out["value"][weak] > before
+
+    def it_a1_reads_a_spoken_date_and_a_task_comment_as_held_by_evidence(small: dict[str, Path]) -> None:
+        rows = read_corpus(small["size_dir"])
+        held = [r for r in rows if "14 March" in r["text"]]
+        for row in held:
+            row["text"] = row["text"].replace("14 March", "Sat 14th")
+        write_corpus(small["size_dir"], rows)
+        assert not [p for p in problems("A1", small) if p.startswith("f_04: no evidence")]
+        for row in held:
+            row.update(kind="task", text=f"Boiler visit {RECORD_SENTINEL}")
+            row["metadata"]["comments"] = [{"author": "Kate Morgan", "text": "engineer comes on 14 March"}]
+        write_corpus(small["size_dir"], rows)
+        assert not [p for p in problems("A1", small) if p.startswith("f_04: no evidence")]
+        for row in held:
+            row["metadata"]["comments"] = []
+        write_corpus(small["size_dir"], rows)
+        assert [p for p in problems("A1", small) if p.startswith("f_04: no evidence")]
+
     def it_a4_finds_a_value_outside_its_subject_range(small: dict[str, Path]) -> None:
         path = small["sealed"] / "ledger.jsonl"
         rows = [json.loads(line) for line in path.read_text().splitlines()]
