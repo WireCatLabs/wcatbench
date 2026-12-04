@@ -612,7 +612,9 @@ def merge(
                 "personal": f"{slug(first)}{slug(last)}{draw.randint(10, 89)}@mailbox.example",
             }
         else:
-            if "work_mail" in sources:
+            # Work people are invited to meetings (RISK-8), so each has a work address even if no mail of theirs is
+            # in the corpus; this takes no draw, so every other account keeps its value.
+            if "work_mail" in sources or person.get("relation") in WORK_RELATIONS:
                 domain = (org or employer)["domain"]
                 accounts["email"]["work"] = f"{slug(first)}.{slug(last)}@{domain}.example"
             if "personal_mail" in sources:
@@ -677,7 +679,7 @@ def merge(
                         "id": sub["id"],
                         "key": sub["id"],
                         "name": sub["name"],
-                        "aliases": sub.get("aliases", []),
+                        "aliases": subject_aliases(sub["name"], sub.get("aliases") or []),
                         "arc": arc["id"],
                     }
                 )
@@ -743,6 +745,17 @@ def merge(
     }
 
 
+def subject_aliases(name: str, aliases: list[str]) -> list[str]:
+    """A one-word alias ("the trip", "the route", "marshals") names half the matters in the world, so A1 found it in
+    other subjects' records; only longer aliases stay. A subject left with none gets its name in the other form, with
+    or without "the"."""
+    kept = [a for a in aliases if len(re.sub(r"^the ", "", a, flags=re.IGNORECASE).split()) > 1]
+    if kept:
+        return kept
+    bare = re.sub(r"^the ", "", name, flags=re.IGNORECASE)
+    return [bare if bare != name else f"the {name}"]
+
+
 def normalise_plan(fact: dict[str, Any]) -> dict[str, Any]:
     """Kinds outside the §4.4 buckets are dropped (the ledger then picks one by domain); a money or count range that
     starts at 0 starts at 1, so no price is drawn as £0."""
@@ -771,15 +784,12 @@ def pool_surname(value: Any, pool: dict[str, Any]) -> Any:
     return f"{match.group(1)} {pool['surnames'][index]['name']}"
 
 
-# The persona is British but the roster was drawn from the US Census list (Resendiz, Guidry, Stjohn). Owner's ruling
-# (ASK-1): ~70 % of surnames from the ONS list of England and Wales, ~30 % stay Census, so the world still has the
-# mixed surnames of a UK town and office without redrawing the roster the G1 arcs were written against.
-UK_SHARE = 0.7
+# The persona is British but the roster was drawn from the US Census list (Resendiz, Guidry, Stjohn). ASK-1 first kept
+# ~30 % Census surnames for a mixed UK town; the second pilot review (RISK-3) found 11 % of people still read as US
+# (Yarbrough, Boudreaux, Zepeda), so every surname off the ONS list is remapped. The owner's family name stays: it is
+# the persona's name in every brief, and Drummond is a British name anyway.
 HONORIFICS = {"Mr", "Mrs", "Ms", "Miss", "Dr", "Mx"}
-
-
-def unit(tag: str) -> float:
-    return int(hashlib.sha256(tag.encode()).hexdigest()[:13], 16) / 16**13
+WORK_RELATIONS = {"report", "colleague", "manager", "executive", "client", "supplier"}
 
 
 def given_names(people: list[dict[str, Any]], pool: dict[str, Any]) -> set[str]:
@@ -793,8 +803,9 @@ def given_names(people: list[dict[str, Any]], pool: dict[str, Any]) -> set[str]:
 
 def surname_map(people: list[dict[str, Any]], pool: dict[str, Any], given: set[str], seed: int) -> dict[str, str]:
     """Old surname -> new one, decided per surname (so people who share a surname still share one) by a hash of the
-    seed and the surname, so reruns agree. A surname already on the UK list stays. A new surname is not a given name,
-    not any other surname in the world, and makes no famous full name for anyone who carries it."""
+    seed and the surname, so reruns agree. A surname already on the UK list stays, and so does the owner's. A new
+    surname is not a given name, not any other surname in the world, and makes no famous full name for anyone who
+    carries it."""
     british = list(pool.get("surnames_uk") or [])
     if not british:
         return {}
@@ -804,7 +815,8 @@ def surname_map(people: list[dict[str, Any]], pool: dict[str, Any], given: set[s
         firsts.setdefault(last, []).append(first)
     uk = set(british)
     famous = famous_names()
-    taken = {s for s in firsts if s in uk or unit(f"{seed}:surname:{s}") >= UK_SHARE}
+    owner = {p["name"].split(" ", 1)[1] for p in people if p["id"] == "owner"}
+    taken = {s for s in firsts if s in uk or s in owner}
     mapping = {}
     for old in sorted(set(firsts) - taken):
         for new in sorted(british, key=lambda n: hashlib.sha256(f"{seed}:{old}:{n}".encode()).hexdigest()):

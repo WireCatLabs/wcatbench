@@ -55,3 +55,9 @@ def test_surname_that_is_a_word_or_given_name_needs_context() -> None:
     assert rename("Linda Her said Her mum called") == "Linda Ward said Her mum called"
     assert rename("Carter Benedict met Sam Carter and Mrs Carter") == "Carter Benedict met Sam Price and Mrs Price"
     assert rename("the Carter family") == "the Price family"
+
+
+def test_one_word_subject_aliases_are_dropped_but_one_alias_stays() -> None:
+    assert world.subject_aliases("the trip money", ["the trip", "the school trip fund"]) == ["the school trip fund"]
+    assert world.subject_aliases("the slide deck", ["the slides", "the deck"]) == ["slide deck"]
+    assert world.subject_aliases("ticket backlog", ["the queue"]) == ["the ticket backlog"]

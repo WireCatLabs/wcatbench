@@ -728,7 +728,10 @@ class Ledger:
                     continue
                 if container.get("type") == "dm":
                     score -= 25
-            if spec.get("domain") and spec["domain"] != arc["domain"] and spec["kind"] != "document":
+            if spec.get("domain") and spec["domain"] != arc["domain"]:
+                if spec["kind"] == "calendar":
+                    # Review 2 RISK-5: knee physio on "1:1 Samuel", a work cohort on "Kids with their dad".
+                    continue
                 score += 40
             if spec["kind"] == "mail" and spec.get("mail_type") == "human":
                 # Each thread got about one fact whatever its length, so a one-mail thread was 91 % evidence and a

@@ -35,6 +35,9 @@ TASKS = (1000, 100)
 CALENDAR_ONEOFF = (400, 300)
 SERIES_OPEN_SHARE = 0.2
 SERIES_COUNT = (4, 16)
+# Work one-off events by kind (solo hold, 1:1, small meeting); a meeting has invitees (RISK-8).
+ONEOFF_MEETINGS = (20, 30, 50)
+SOLO_SERIES = {"Focus time"}
 
 # Chat-day sizes (low, high, mode) and container weights per chat type.
 DAY_SIZE = {
@@ -61,9 +64,9 @@ OWNER_SHARE = {
 QUOTE_SHARE = {"dm": 0.08, "group": 0.20, "group_dm": 0.20, "large_group": 0.30, "channel": 0.0, "slack_channel": 0.0}
 MEDIA_SHARE = {"dm": 0.12, "group": 0.22, "group_dm": 0.1, "large_group": 0.18, "channel": 0.3, "slack_channel": 0.08}
 SLACK_THREAD_SHARE = 0.25
-# Bots post only in work channels, so the per-channel share is set above R2's 4-14 % of all Slack messages.
-# Per channel message; R2's band is 0.04-0.14 over all Slack rows, and the pilot measured 0.15-0.17 at 0.14.
-SLACK_BOT_SHARE = 0.10
+# Per work-channel message. Bots post only in work channels, so this is set above the ~0.09 wanted over all Slack
+# rows of full 1x (R2's band is 0.04-0.14). The pilot's share swings with which channel-days it holds.
+SLACK_BOT_SHARE = 0.12
 EDIT_SHARE = 0.03
 DOC_FORMATS = {"docx": 0.35, "xlsx": 0.25, "pdf": 0.25, "pptx": 0.05, "md": 0.10}
 HEX = "0123456789abcdef"
@@ -390,11 +393,19 @@ class Builder:
     def calendar(self) -> None:
         draw = self.draw
         world = self.world
+        # Attendees come from a side stream, so adding them leaves every other draw of the plan as it was.
+        side = random.Random(f"{self.seed}:attendees")  # noqa: S311  # nosec B311
         reports = [p for p in world["people"] if p.get("relation") == "report"][:5]
         colleagues = [p["id"] for p in world["people"] if p.get("relation") in ("colleague", "report", "manager")]
         clients = [o for o in world["orgs"] if o.get("kind") == "client"]
         suppliers = [o for o in world["orgs"] if o.get("kind") == "supplier"]
         kids = [p for p in world["people"] if p.get("relation") == "child"]
+        ex = [p["id"] for p in world["people"] if p.get("relation") == "ex_partner"]
+
+        def org_people(org: dict[str, Any]) -> list[str]:
+            staff = [p["id"] for p in world["people"] if p.get("org") == org["id"]]
+            return side.sample(staff, min(len(staff), 3)) + side.sample(colleagues, 1)
+
         series: list[tuple[str, str, str, int, int, list[str]]] = []
         for p in reports:
             series.append(
@@ -419,16 +430,9 @@ class Builder:
             ("Quality calibration", "FREQ=MONTHLY;BYDAY=2TU", 60),
             ("Focus time", "FREQ=WEEKLY;BYDAY=FR", 120),
         ):
-            series.append(
-                (
-                    "work",
-                    title,
-                    rule,
-                    minutes,
-                    rhythm.start_minute(draw, "work", True),
-                    draw.sample(colleagues, min(4, len(colleagues))),
-                )
-            )
+            minute = rhythm.start_minute(draw, "work", True)
+            team = draw.sample(colleagues, min(4, len(colleagues)))
+            series.append(("work", title, rule, minutes, minute, [] if title in SOLO_SERIES else team))
         for org in clients:
             series.append(
                 (
@@ -437,7 +441,7 @@ class Builder:
                     "FREQ=MONTHLY;INTERVAL=3;BYDAY=2WE",
                     60,
                     rhythm.start_minute(draw, "work", True),
-                    [],
+                    org_people(org),
                 )
             )
             series.append(
@@ -447,7 +451,7 @@ class Builder:
                     "FREQ=WEEKLY;BYDAY=TU",
                     30,
                     rhythm.start_minute(draw, "work", True),
-                    [],
+                    org_people(org)[:2],
                 )
             )
         for org in suppliers:
@@ -458,12 +462,13 @@ class Builder:
                     "FREQ=WEEKLY;INTERVAL=2;BYDAY=TH",
                     30,
                     rhythm.start_minute(draw, "work", True),
-                    [],
+                    org_people(org)[:2],
                 )
             )
+        # A child's activity names the child in its title; children have no address to invite.
         for kid in kids:
             first = kid["name"].split()[0]
-            series.append(("family", f"Swimming - {first}", "FREQ=WEEKLY;BYDAY=TH", 45, 17 * 60 + 15, [kid["id"]]))
+            series.append(("family", f"Swimming - {first}", "FREQ=WEEKLY;BYDAY=TH", 45, 17 * 60 + 15, []))
             series.append(
                 (
                     "family",
@@ -471,7 +476,7 @@ class Builder:
                     "FREQ=WEEKLY;BYDAY=" + draw.choice(("MO", "WE", "SA")),
                     60,
                     16 * 60 + 30,
-                    [kid["id"]],
+                    [],
                 )
             )
         for title, rule, minutes, start in (
@@ -484,7 +489,7 @@ class Builder:
             ("Yoga", "FREQ=WEEKLY;BYDAY=SA", 60, 9 * 60 + 30),
             ("Mum's call", "FREQ=WEEKLY;BYDAY=SU", 30, 18 * 60),
         ):
-            series.append(("family", title, rule, minutes, start, []))
+            series.append(("family", title, rule, minutes, start, ex if title == "Kids with their dad" else []))
         for cal, title, base_rule, minutes, start, attendees in series:
             rule, instances = series_span(draw, base_rule, start)
             moment = instances[0]
@@ -499,14 +504,17 @@ class Builder:
                 title=title,
                 rrule=rule,
                 sizes=["1x", "10x"],
+                domain="work" if cal == "work" else "private",
             )
             all_day = minutes == 0
+            kind = "solo" if not attendees else "one_to_one" if title.startswith("1:1") else "group"
             slot = self.slot(
                 spec,
                 moment,
                 "owner",
                 len=60,
                 attendees=attendees,
+                meeting=kind,
                 duration_min=minutes,
                 all_day=all_day,
                 recurrence_id=None,
@@ -534,6 +542,7 @@ class Builder:
                     "owner",
                     len=40,
                     attendees=attendees,
+                    meeting=kind,
                     duration_min=minutes,
                     all_day=all_day,
                     recurrence_id=rhythm.iso(original),
@@ -551,17 +560,31 @@ class Builder:
         while written < CALENDAR_ONEOFF[0]:
             cal = "work" if draw.random() < 0.6 else "family"
             day = rhythm.pick_day(draw, "work" if cal == "work" else "private")
-            spec = self.unit("calendar", cal, f"calendar-{cal}", f"cal-{cal}", day, series=False)
+            spec = self.unit(
+                "calendar",
+                cal,
+                f"calendar-{cal}",
+                f"cal-{cal}",
+                day,
+                series=False,
+                domain="work" if cal == "work" else "private",
+            )
             for _ in range(draw.choice((1, 1, 1, 2, 3))):
                 all_day = cal == "family" and draw.random() < 0.2
                 minutes = 0 if all_day else draw.choice((15, 15, 30, 30, 45, 60, 90))
                 start = 0 if all_day else rhythm.start_minute(draw, "work" if cal == "work" else "private", True)
+                kind, attendees = "solo", []
+                if cal == "work":
+                    kind = side.choices(("solo", "one_to_one", "group"), ONEOFF_MEETINGS)[0]
+                    size = {"solo": 0, "one_to_one": 1}.get(kind, side.choice((2, 2, 3, 3, 4, 5)))
+                    attendees = side.sample(colleagues, size)
                 slot = self.slot(
                     spec,
                     rhythm.local(day, start),
                     "owner",
                     len=80,
-                    attendees=[],
+                    attendees=attendees,
+                    meeting=kind,
                     duration_min=minutes,
                     all_day=all_day,
                     recurrence_id=None,
@@ -740,7 +763,7 @@ class Builder:
         while files < DOCUMENTS[0]:
             chain = chains < CHAINS[0] and draw.random() < 0.25
             account = "drive" if draw.random() < 0.75 else "local"
-            domain = "work" if account == "drive" or draw.random() < 0.4 else "private"
+            domain = "work" if draw.random() < (0.8 if account == "drive" else 0.4) else "private"
             day = rhythm.pick_day(draw, domain)
             fmt = draw.choices(formats, shares)[0]
             spec = self.unit(
@@ -780,8 +803,9 @@ class Builder:
                 )
                 copy["copy_of_slot"] = 0
                 files += 1
+            place = folder(draw, domain, account)
             for s in spec["slots"]:
-                s["native"] = {"folder": folder(draw, domain, account)}
+                s["native"] = {"folder": place}
             self.close(spec)
 
     def transcripts(self) -> None:
@@ -1014,6 +1038,92 @@ def author_ids(units: list[dict[str, Any]], world: dict[str, Any], seed: int) ->
             for s in spec["slots"]:
                 uid = people.get(s["author"], {}).get("accounts", {}).get("slack_user_id", {}).get(workspace)
                 s["native"]["user_id"] = uid or draw_id(f"slack-{workspace}", s["author"])
+    finish(units, world, seed)
+
+
+def finish(units: list[dict[str, Any]], world: dict[str, Any], seed: int) -> None:
+    """What depends on G3: a document's folder follows its final domain, a one-off event sits on the calendar of its
+    matter and invites that matter's people, and every event was created some days before it starts. Runs at G2 and
+    again after G3 (both through author_ids), with one stream per unit, so it gives the same result every time."""
+    people = {p["id"]: p for p in world["people"]}
+    arcs = {a["id"]: a for a in world.get("arcs") or []}
+    plan_arc = {p["plan"]: p["arc"] for p in world.get("fact_plans") or [] if "plan" in p}
+    for spec in units:
+        if spec["kind"] not in ("document", "calendar"):
+            continue
+        draw = random.Random(f"{seed}:finish:{spec['unit']}")  # noqa: S311  # nosec B311
+        arc = arcs.get(spec.get("arc") or "")
+        if spec["kind"] == "document":
+            domain = arc["domain"] if arc else spec.get("domain") or "work"
+            spec["domain"] = domain
+            place = (spec["slots"][0].get("native") or {}).get("folder")
+            if place not in FOLDERS[(spec["account"], domain)]:
+                place = draw.choice(FOLDERS[(spec["account"], domain)])
+            for s in spec["slots"]:
+                s.setdefault("native", {})["folder"] = place
+            continue
+        if not spec.get("series"):
+            event_calendar(spec, arcs, plan_arc, people, draw)
+        created(spec, draw)
+
+
+def slot_arc(slot: dict[str, Any], plan_arc: dict[str, str]) -> str | None:
+    for entry in slot.get("facts") or []:
+        if entry.get("role") != "background" and entry.get("plan") in plan_arc:
+            return plan_arc[entry["plan"]]
+    return None
+
+
+def event_calendar(
+    spec: dict[str, Any],
+    arcs: dict[str, dict[str, Any]],
+    plan_arc: dict[str, str],
+    people: dict[str, dict[str, Any]],
+    draw: random.Random,
+) -> None:
+    """A one-off event day whose facts all belong to matters of the other domain moves to that calendar (a client
+    session sat on the Family calendar); a work meeting of a matter invites that matter's work people."""
+    sizes = {s["slot"]: len(s.get("attendees") or []) for s in spec["slots"]}
+    domains = {arcs[a]["domain"] for a in (slot_arc(s, plan_arc) for s in spec["slots"]) if a in arcs}
+    if len(domains) == 1:
+        domain = domains.pop()
+        cal = "work" if domain == "work" else "family"
+        if cal != spec["sub"]:
+            spec |= {"sub": cal, "account": f"calendar-{cal}", "container": f"cal-{cal}", "domain": domain}
+            for s in spec["slots"]:
+                s["native"]["calendar_name"] = "Work" if cal == "work" else "Family"
+                s["attendees"], s["meeting"] = [], "solo"
+                if cal == "work":
+                    s["meeting"] = draw.choices(("solo", "one_to_one", "group"), ONEOFF_MEETINGS)[0]
+                    sizes[s["slot"]] = {"solo": 0, "one_to_one": 1}.get(s["meeting"], draw.choice((2, 2, 3, 3, 4, 5)))
+    if spec["sub"] != "work":
+        return
+    staff = sorted(p for p, v in people.items() if v.get("relation") in WORK_INVITEES)
+    for s in spec["slots"]:
+        want = sizes[s["slot"]]
+        if not want:
+            continue
+        arc = arcs.get(slot_arc(s, plan_arc) or spec.get("arc") or "")
+        own = [p for p in (arc or {}).get("people") or [] if people.get(p, {}).get("relation") in WORK_INVITEES]
+        keep = [p for p in s.get("attendees") or [] if p in people and p not in own]
+        pool = own + keep + [p for p in staff if p not in own and p not in keep]
+        s["attendees"] = sorted(draw.sample(own, min(len(own), want))) if own else []
+        s["attendees"] += [p for p in pool if p not in s["attendees"]][: want - len(s["attendees"])]
+
+
+def created(spec: dict[str, Any], draw: random.Random) -> None:
+    """ICS CREATED (DEBT-3): an event is put in the calendar one to three weeks ahead, in the day; an override keeps
+    its series' value."""
+    first = datetime.fromisoformat(spec["slots"][0]["time"])
+    master: str | None = None
+    for s in spec["slots"]:
+        if spec.get("series") and master is not None:
+            s["native"]["created"] = master
+            continue
+        start = first if spec.get("series") else datetime.fromisoformat(s["time"])
+        moment = start - timedelta(days=draw.randint(1, 21))
+        stamp = rhythm.iso(rhythm.local(moment.date(), draw.randint(8 * 60, 21 * 60)))
+        s["native"]["created"] = master = min(stamp, rhythm.iso(AS_OF))
 
 
 def chat_type(ctype: str) -> str:
@@ -1053,22 +1163,26 @@ def version_labels(draw: random.Random, n: int) -> list[str]:
     return [*style[: n - 1], style[-2] if n < len(style) else style[-1]] if n > 1 else [""]
 
 
+# Folders by account and domain (RISK-5: a custody note sat in Shared/Finance, a conference talk in Kids).
+FOLDERS = {
+    ("local", "work"): ("Documents/Work", "Downloads", "Desktop"),
+    ("local", "private"): ("Documents", "Downloads", "Documents/House", "Documents/Kids", "Desktop"),
+    ("drive", "work"): (
+        "Customer Ops",
+        "Customer Ops/Support",
+        "Customer Ops/Onboarding",
+        "Shared/Finance",
+        "Customer Ops/Hiring",
+        "Shared/Vendors",
+        "My Drive",
+    ),
+    ("drive", "private"): ("My Drive", "My Drive/Home", "My Drive/Running Club", "My Drive/School"),
+}
+WORK_INVITEES = world_mod.WORK_RELATIONS
+
+
 def folder(draw: random.Random, domain: str, account: str) -> str:
-    if account == "local":
-        return draw.choice(("Documents", "Downloads", "Documents/House", "Documents/Kids", "Desktop"))
-    if domain == "work":
-        return draw.choice(
-            (
-                "Customer Ops",
-                "Customer Ops/Support",
-                "Customer Ops/Onboarding",
-                "Shared/Finance",
-                "Customer Ops/Hiring",
-                "Shared/Vendors",
-                "My Drive",
-            )
-        )
-    return draw.choice(("My Drive", "My Drive/Home", "My Drive/Running Club", "My Drive/School"))
+    return draw.choice(FOLDERS[(account, domain)])
 
 
 FIRST = [
