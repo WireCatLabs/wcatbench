@@ -25,12 +25,80 @@ from .giveaway import (
     GREP_FIXED,
     GREP_VALUE_FORMS,
     NGRAM,
+    VALUE_FIXED,
     copy_only_ids,
     evidence_ids,
     is_llm_written,
 )
 
 POOLED = "pooled small cells"
+# Owner amendment 2026-12-04 (after G8): the shapes a value takes. Other records may carry them too, so a cell of these
+# fails on lift only when the background of its kind lacks the form, repeats one value, or repeats the evidence's value
+# only beside it. Wording patterns ("the figure", "make that", correction words) still fail on lift.
+WHOLE_VALUE = {"£ amount": r"£\d[\d,]*(?:\.\d\d)?(?:k|m)?"}
+
+
+class ValueForms:
+    """Per kind: background units carrying a value form, the most common background value's share, and evidence
+    units whose value appears in background only inside their own arc."""
+
+    def __init__(self, strata: Strata, texts: list[str], rules: dict[str, Any]) -> None:
+        self.strata = strata
+        self.texts = texts
+        self.rules = rules
+        self.kind = [group_of(r) for r in strata.rows]
+        self.sides: dict[str, dict[tuple[str, str], list[int]]] = {"evidence": {}, "background": {}}
+        for groups in strata.units.values():
+            for side, units in groups.items():
+                for unit, idx in units.items():
+                    for i in idx:
+                        self.sides[side].setdefault((self.kind[i], unit), []).append(i)
+
+    def measure(self, name: str, pattern: str) -> dict[str, dict[str, Any]]:
+        rx = re.compile(WHOLE_VALUE.get(name, pattern), re.I)
+        found = [[m.group(0).lower() for m in rx.finditer(t)] for t in self.texts]
+        arcs_of: dict[str, set[str]] = {}
+        for (_kind, unit), idx in self.sides["background"].items():
+            for i in idx:
+                for v in found[i]:
+                    arcs_of.setdefault(v, set()).add(self.strata.arc[unit])
+        out: dict[str, dict[str, Any]] = {}
+        for kind in sorted(set(self.kind)):
+            bg = [idx for (k, _u), idx in self.sides["background"].items() if k == kind]
+            occurrences = Counter(v for idx in bg for i in idx for v in found[i])
+            hits = sum(1 for idx in bg if any(found[i] for i in idx))
+            near = ev_hits = 0
+            for (k, unit), idx in self.sides["evidence"].items():
+                values = {v for i in idx for v in found[i]}
+                if k != kind or not values:
+                    continue
+                ev_hits += 1
+                near += any(arcs_of.get(v) == {self.strata.arc[unit]} for v in values)
+            out[kind] = {
+                "background share": round(hits / len(bg), 3) if bg else 0.0,
+                "top value share": round(max(occurrences.values()) / sum(occurrences.values()), 2)
+                if occurrences
+                else None,
+                "near-only repeats": [near, ev_hits],
+            }
+        return out
+
+    def excuse(self, name: str, kinds: list[str], measured: dict[str, dict[str, Any]]) -> str | None:
+        """None when every kind passes its floor; else why the cell still fails."""
+        floors = self.rules["value_floors"].get(name) or {}
+        for kind in kinds:
+            m = measured.get(kind) or {}
+            floor = floors.get(kind)
+            near, ev_hits = m.get("near-only repeats", [0, 0])
+            if floor is None:
+                return f"{kind} has no floor for this form"
+            if m.get("background share", 0.0) < floor:
+                return f"{kind} background share {m.get('background share')} under floor {floor}"
+            if m.get("top value share") is None or m["top value share"] >= self.rules["max_top_value_share"]:
+                return f"{kind} background repeats one value ({m.get('top value share')})"
+            if near >= self.rules["min_near"] and near / ev_hits > self.rules["max_near_share"]:
+                return f"{kind} {near}/{ev_hits} evidence values appear in background only in their own arc"
+        return None
 
 
 def unit_key(data: Round, record: dict[str, Any]) -> str:
@@ -138,6 +206,10 @@ def gv3(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
     pooled: list[tuple[str, str, dict[str, Any], list[bool]]] = []
     problems: list[str] = []
     failed: list[dict[str, Any]] = []
+    forms = ValueForms(strata, texts, rules)
+    measured: dict[str, dict[str, dict[str, Any]]] = {}
+    excused: list[dict[str, Any]] = []
+    sources = GREP_FIXED | GREP_VALUE_FORMS
     for family, table in (("fixed", GREP_FIXED), ("value form", GREP_VALUE_FORMS)):
         for name, pattern in table.items():
             rx = re.compile(pattern, re.I)
@@ -159,10 +231,16 @@ def gv3(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
             )
             for cell in cells:
                 if failing(cell):
-                    problems.append(_problem(family, name, cell))
-                    failed.append(
-                        {"family": family, "pattern": name, **cell, **describe(strata, matched, cell["stratum"])}
-                    )
+                    row = {"family": family, "pattern": name, **cell, **describe(strata, matched, cell["stratum"])}
+                    if is_value_form(family, name):
+                        measured[name] = measured.get(name) or forms.measure(name, pattern)
+                        why = forms.excuse(name, cell_kinds(strata, matched, cell["stratum"]), measured[name])
+                        if why is None:
+                            excused.append(row)
+                            continue
+                        row["floor"] = why
+                    problems.append(_problem(family, name, cell) + (f" ({row['floor']})" if "floor" in row else ""))
+                    failed.append(row)
 
     per_text = []
     for t in texts:
@@ -199,7 +277,15 @@ def gv3(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
         row = {"family": family, "pattern": name, **cell, "p": float(f"{p:.3g}")}
         pooled_rows.append(row)
         if cell["lift"] > rules["max_lift"] and p < pooled_alpha and cell["arcs"] >= rules["min_arcs"]:
-            problems.append(_problem(family, name, cell) + f", p {row['p']}")
+            if is_value_form(family, name):
+                measured[name] = measured.get(name) or forms.measure(name, sources[name])
+                why = forms.excuse(name, cell_kinds(strata, matched, None), measured[name])
+                if why is None:
+                    excused.append(row | describe(strata, matched))
+                    continue
+                row["floor"] = why
+            reason = f" ({row['floor']})" if "floor" in row else ""
+            problems.append(_problem(family, name, cell) + f", p {row['p']}{reason}")
             failed.append(row | describe(strata, matched))
     pooled_rows.sort(key=lambda r: -r["lift"])
 
@@ -215,6 +301,8 @@ def gv3(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
         else None,
         "patterns": patterns,
         "failing cells (reported)": failed,
+        "value-form cells passed on their kind's floor (reported)": excused,
+        "value forms by kind (reported)": measured,
         "top 10 n-gram cells by lift (reported)": ngrams[:10],
         "pooled: fixed and value forms": [r for r in pooled_rows if r["family"] != "word n-gram"],
         "pooled: top 10 n-grams by lift (reported)": [r for r in pooled_rows if r["family"] == "word n-gram"][:10],
@@ -231,6 +319,21 @@ def gv3(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
     }
     report = f"{ev_n} evidence records, below {rules['min_evidence']}" if ev_n < rules["min_evidence"] else None
     return write(data, result("GV-3", not problems, threshold, value, len(strata.rows), problems, report))
+
+
+def is_value_form(family: str, name: str) -> bool:
+    return family == "value form" or (family == "fixed" and name in VALUE_FIXED)
+
+
+def cell_kinds(strata: Strata, matched: list[bool], stratum: str | None) -> list[str]:
+    """The kinds of the cell's matching evidence records (all strata when none is named)."""
+    return sorted(
+        {
+            group_of(r)
+            for i, r in enumerate(strata.rows)
+            if matched[i] and strata.is_evidence[i] and stratum in (None, strata.stratum[i])
+        }
+    )
 
 
 def _share(matched: list[bool], is_evidence: list[bool], side: bool) -> float | None:

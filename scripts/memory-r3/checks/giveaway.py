@@ -96,14 +96,14 @@ def _auc(x: Any, y: np.ndarray, groups: list[str], rules: dict[str, Any]) -> flo
     return round(float(roc_auc_score(y, proba)), 3)
 
 
-def _matrix(data: Round, records: list[dict[str, Any]], families: list[str]) -> Any:
+def _matrix(data: Round, records: list[dict[str, Any]], families: list[str], mask: bool = False) -> Any:
     numeric = _numeric(data, records)
     parts = []
     for family in families:
         if family == "kind":
             parts.append(sparse.csr_matrix(OneHotEncoder().fit_transform([[group_of(r)] for r in records])))
         elif family == "style":
-            texts = [str(r.get("text") or "") for r in records]
+            texts = [str((masked(r) if mask else r).get("text") or "") for r in records]
             vectorizer = TfidfVectorizer(
                 analyzer="char_wb", ngram_range=(2, 4), min_df=2, sublinear_tf=True, max_features=50000
             )
@@ -201,6 +201,22 @@ def gv1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
             _matrix(data, subset, [f for f in FAMILIES if f != "kind"]), y[idx], [groups[i] for i in idx], rules
         )
     value["by_kind"] = by_kind
+    # Owner and coordinator, 2026-12-04 (G8 rerun), reported only: how much of each kind's AUC above 0.5 the value
+    # shapes carry, as the AUC with every £, number, date and time cut from the style text against the AUC as is.
+    carried: dict[str, Any] = {}
+    for kind, auc in by_kind.items():
+        if not isinstance(auc, float):
+            continue
+        idx = [i for i, r in enumerate(records) if group_of(r) == kind]
+        without = _auc(
+            _matrix(data, [records[i] for i in idx], [f for f in FAMILIES if f != "kind"], mask=True),
+            y[idx],
+            [groups[i] for i in idx],
+            rules,
+        )
+        share = round((auc - without) / (auc - 0.5), 2) if isinstance(without, float) and auc != 0.5 else None
+        carried[kind] = {"auc": auc, "without value shapes": without, "share of excess": share}
+    value["by_kind value-shape share (reported)"] = carried
     value["by_kind counts: evidence, other, units (reported)"] = {
         kind: [
             int(sum(y[i] for i, r in enumerate(records) if group_of(r) == kind)),
@@ -304,7 +320,19 @@ GREP_VALUE_FORMS = {
     "month day": rf"\b{MONTHS} \d{{1,2}}(?:st|nd|rd|th)?\b",
     "Nk or grand": r"\b\d+(?:\.\d)?k\b|\bgrand\b",
     "amount with pence": r"\b\d+\.\d\d\b",
-    "number of 3+ digits": r"\b\d{3,}\b",
+    # Lead clarification 2026-12-04 (G8): a 4-digit year is a date, not a number ("2025" was 51 % of background
+    # document numbers).
+    "number of 3+ digits": r"\b(?!(?:19|20)\d\d\b)\d{3,}\b",
     "small count + noun": r"\b(?:\d{1,2}|two|three|four|five|six|seven|eight|nine|ten|twelve) [a-z]+s\b",
 }
 NGRAM = re.compile(r"[a-z0-9£']+")
+# The fixed patterns that are value shapes, not wording (owner amendment to GV-3, 2026-12-04).
+VALUE_FIXED = ("£ amount", "clock time or Npm", "weekday + day or time", "'the Nth'", "spoken time")
+VALUE_SPANS = re.compile(
+    "|".join(f"(?:{p})" for p in [*(GREP_FIXED[n] for n in VALUE_FIXED), *GREP_VALUE_FORMS.values(), r"£?\d+"]), re.I
+)
+
+
+def masked(record: dict[str, Any]) -> dict[str, Any]:
+    """The record with every value shape (£, numbers, dates, times) cut from its text."""
+    return record | {"text": VALUE_SPANS.sub(" ", str(record.get("text") or ""))}

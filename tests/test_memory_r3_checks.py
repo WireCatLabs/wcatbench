@@ -541,6 +541,20 @@ def describe_scripted_bands() -> None:
         problems = run("GV-3", small)["problems"]
         assert not any("£ amount" in p for p in problems), problems
 
+    def it_gv3_fails_a_value_form_the_background_of_its_kind_lacks(small: dict[str, Path]) -> None:
+        seed_money_stratum(small, ["a_01", "a_02", "a_03", "a_04"], "the bill came to £4")
+        problems = run("GV-3", small)["problems"]
+        assert any("£ amount" in p and "under floor" in p for p in problems), problems
+
+    def it_gv3_passes_a_value_form_the_background_carries_with_other_values(small: dict[str, Path]) -> None:
+        seed_money_stratum(small, ["a_01", "a_02", "a_03", "a_04"], "the bill came to £4")
+        for n in range(4):
+            edit_record(small, f"c2c2c2c2{n:02d}", lambda row, n=n: row.update(text=f"paid £{n}7 for lunch"))
+        out = run("GV-3", small)
+        assert not any("£ amount" in p for p in out["problems"]), out["problems"]
+        passed = out["value"]["value-form cells passed on their kind's floor (reported)"]
+        assert any(c["pattern"] == "£ amount" for c in passed)
+
     def it_r6_fails_a_calendar_without_attendees_at_any_size(small: dict[str, Path]) -> None:
         out = run("R6", small)
         assert out["value"]["one_to_one_share"] is None
@@ -556,6 +570,7 @@ def describe_scripted_bands() -> None:
         assert noise["digit"] > 0
         assert noise["correction"] > 0
         assert value["by_kind counts: evidence, other, units (reported)"]
+        assert "by_kind value-shape share (reported)" in value
 
     def it_gv1_fails_a_family_or_kind_far_below_half_but_not_all() -> None:
         giveaway = sys.modules["r3checks.giveaway"]
