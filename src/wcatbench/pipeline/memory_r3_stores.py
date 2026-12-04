@@ -18,6 +18,7 @@ import csv
 import html
 import json
 import mailbox
+import os
 import random
 import re
 import shutil
@@ -48,6 +49,7 @@ NODE_INSIDE = "/opt/node"
 # The export agent's rule: every CLI run in a moved HOME, no D-Bus, UTC (time comes from the files' own offsets).
 BUILD_ENV = inside_env() | {"TZ": "UTC"}
 EMBED_RUNS = 500
+PROGRESS = '"event":"progress"'
 
 
 @dataclass
@@ -61,6 +63,7 @@ class R3WcatBuild:
     bin: Path
     node: Path
     engines: Path | None = None
+    models: Path | None = None
 
     @property
     def home(self) -> Path:
@@ -95,7 +98,9 @@ class R3WcatBuild:
         )
         reply = last_json(done.stdout)
         if done.returncode and not reply:
-            reply = {"error": (done.stderr or done.stdout)[-400:]}
+            # A download prints a progress line per chunk; the reason is the last line that is not one.
+            lines = [ln for ln in (done.stderr + "\n" + done.stdout).splitlines() if ln.strip() and PROGRESS not in ln]
+            reply = {"error": (lines[-1] if lines else "")[-400:]}
         return done.returncode, reply, round(time.perf_counter() - started, 1)
 
     def build(self, native: Path) -> dict[str, Any]:
@@ -108,6 +113,11 @@ class R3WcatBuild:
         engines = self.home / ".local/share/WireCat/engines"
         if self.engines and self.engines.exists() and not engines.exists():
             shutil.copytree(self.engines, engines, symlinks=True)
+        # The embedding model from a shared folder by hard link (237 MB per store otherwise); the download below then
+        # only checks it. A 2026-12-04 build lost its network mid-download (8.6 of 219 MB).
+        models = self.home / ".local/share/WireCat/models"
+        if self.models and self.models.exists() and not models.exists():
+            shutil.copytree(self.models, models, symlinks=True, copy_function=os.link)
         status = self.root / "status.csv"
         logger.info("wcat-b build status file: {}", status)
         finished = done_entries(status)
@@ -205,6 +215,28 @@ class R3WcatBuild:
             else:
                 raise PermanentError(f"wcat {' '.join(command[:3])} still had work left after {EMBED_RUNS} runs")
         return out
+
+
+def download_models(into: Path, prefix: Path, bin_: Path, node: Path, tries: int = 3) -> dict[str, Any]:
+    """`wcat models download embeddinggemma` once, in a throwaway HOME with network, kept at `into` for every
+    store build. Tried again on a failure: one run lost its network mid-download."""
+    if (into / "text" / "embeddinggemma").exists():
+        return {"models": str(into), "downloaded": False}
+    scratch = into.parent / f".{into.name}.download"
+    empty = into.parent / f".{into.name}.empty"
+    empty.mkdir(parents=True, exist_ok=True)
+    try:
+        build = R3WcatBuild(scratch, prefix, bin_, node)
+        build.home.mkdir(parents=True, exist_ok=True)
+        for attempt in range(1, tries + 1):
+            code, reply, seconds = build.run(empty, ["models", "download", "embeddinggemma"], network=True)
+            if code == 0:
+                shutil.move(str(build.home / ".local/share/WireCat/models"), str(into))
+                return {"models": str(into), "downloaded": True, "attempts": attempt, "seconds": seconds}
+        raise PermanentError(f"wcat models download failed {tries} times: {json.dumps(reply)[:300]}")
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+        empty.rmdir()
 
 
 def item_of(reply: dict[str, Any]) -> dict[str, Any]:
@@ -341,6 +373,9 @@ def tree_items(root: Path) -> list[str]:
 
 
 MEM0_PAGE = 100
+# Mem0 stamps a memory's created_at with its add's `timestamp`, the unit's own date (mem0-missing-records.md), so
+# the export spans the archive (from 2024-12-01), not the build.
+MEM0_EARLIEST = datetime(2024, 1, 1, tzinfo=UTC)
 
 
 def mem0_memories(user: str, account: str) -> list[dict[str, Any]]:
@@ -380,7 +415,10 @@ def windowed(request: Callable[[int, dict[str, Any]], dict[str, Any]], user: str
         return out
 
     total = int(request(1, body()).get("count") or 0)
-    found = {str(m.get("id")): m for m in window(datetime(2000, 1, 1, tzinfo=UTC), datetime(2100, 1, 1, tzinfo=UTC))}
+    # A narrow span keeps the halving short (each split costs a retrieval); a memory outside it shows as a count
+    # mismatch, never as a silent miss.
+    span = (MEM0_EARLIEST, datetime.now(UTC) + timedelta(days=1))
+    found = {str(m.get("id")): m for m in window(*span)}
     if len(found) != total:
         raise PermanentError(f"Mem0 export gave {len(found)} distinct memories, Mem0 counts {total}")
     return list(found.values())
@@ -556,7 +594,8 @@ def wcat_search(round_: Any) -> Callable[[str], str]:
         home = round_.stores / "wcat-b" / "homes" / "wcat-b"
         jail = round_.wcat_jail(home)
         done = subprocess.run(  # noqa: S603  # nosec B603
-            jail.command([f"{r2.LAUNCHER_INSIDE}/wcat", "search", query, "--limit", "10"]),
+            # wcat 3.10.21 refuses a bare `wcat search <q>` ("search has all, messages, …"): `search all` is the verb.
+            jail.command([f"{r2.LAUNCHER_INSIDE}/wcat", "search", "all", query, "--limit", "10"]),
             capture_output=True,
             text=True,
             timeout=600,

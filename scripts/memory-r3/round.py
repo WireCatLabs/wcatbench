@@ -27,6 +27,8 @@ from typing import Any
 
 from wcatbench.agents.hermes import HermesAgent
 from wcatbench.core.relay import Relay
+from wcatbench.pipeline import memory_r2 as r2
+from wcatbench.pipeline import memory_r2_calls as r2_calls
 from wcatbench.pipeline import memory_r2_openviking as viking
 from wcatbench.pipeline import memory_r3 as r3
 from wcatbench.pipeline import memory_r3_count as count_
@@ -47,17 +49,32 @@ def corpus_of(size: str) -> Path:
     return r3.DATA / "corpus" / size / "corpus.jsonl"
 
 
+SEALED_SETS = ("heldout", "gate-dropped")
+# The rows of the easy stratum (lead A1): wcat-b, the primary rival and the ceiling.
+GATE_DROPPED_ROWS = {"wcat-b", "mem0-default", "mem0-raw", "openviking-b", "ceiling"}
+
+
+def sealed(name: str) -> bool:
+    return name.startswith(SEALED_SETS)
+
+
 def questions_of(name: str) -> Path:
-    return r3.DATA / "sealed" / "heldout" if name == "heldout" else r3.DATA / "questions" / name
+    """dev under questions/; held-out batches (`heldout-1`, `heldout-2`) under sealed/; the gate-dropped stratum is
+    one file per set (sealed/gate-dropped/<set>.json, the three question files as lists), unpacked beside it."""
+    if name.startswith("gate-dropped"):
+        of_set = name.removeprefix("gate-dropped").lstrip("-") or "heldout"
+        source = r3.DATA / "sealed" / "gate-dropped" / f"{of_set}.json"
+        return r3.unpack_set(source, r3.DATA / "sealed" / "gate-dropped" / name)
+    return r3.DATA / "sealed" / name if sealed(name) else r3.DATA / "questions" / name
 
 
 def view_of(args: argparse.Namespace) -> Path:
-    base = r3.DATA / "sealed" / "views" if args.set == "heldout" else r3.DATA / "views"
+    base = r3.DATA / "sealed" / "views" if sealed(args.set) else r3.DATA / "views"
     return base / f"{args.size}-{args.set}"
 
 
 def heldout(args: argparse.Namespace) -> bool:
-    return bool(args.set == "heldout")
+    return sealed(args.set)
 
 
 def agent() -> HermesAgent:
@@ -139,6 +156,18 @@ def pilot_gate(args: argparse.Namespace, runs: Path, rows: list[str], questions:
     return problems
 
 
+def v3_calls(result: dict[str, Any]) -> dict[str, Any]:
+    """The pilot gate reads `calls`: give it v3's counts (refusals cost 0, guide reads are orientation), not round
+    2's, with the stop recomputed from them."""
+    counts = result.get("r3")
+    if not counts:
+        return result
+    memory, orientation = int(counts["memory"]), int(counts["orientation"])
+    over = memory + max(0, orientation - r2_calls.FREE_ORIENTATION) > r2_calls.HARD_STOP
+    calls = dict(result.get("calls") or {}) | {"memory": memory, "orientation": orientation, "over_stop": over}
+    return result | {"calls": calls}
+
+
 def joint_sheets(
     bank: judge3.R3Bank, results: list[dict[str, Any]], questions: list[str], seed: str
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, str]]]:
@@ -156,11 +185,14 @@ def joint_sheets(
 
 def stage(args: argparse.Namespace, agent_: Any = None, judge: Any = None) -> int:
     rows = rows_of(args)
+    if args.set.startswith("gate-dropped") and not set(rows) <= GATE_DROPPED_ROWS:
+        raise SystemExit(f"the gate-dropped stratum runs only {sorted(GATE_DROPPED_ROWS)} (lead A1)")
     questions = args.questions.split(",")
     base = r3.RUNS / args.size / args.set
     folder = base / args.name
     folder.mkdir(parents=True, exist_ok=True)
-    round_ = round_of(args, agent_, run=base / "sessions")
+    # Sessions per stage: run 2 of a set must not reuse run 1's cached sessions.
+    round_ = round_of(args, agent_, run=folder / "sessions")
     bank = judge3.R3Bank(round_.dataset)
     blocked = [f"key lint: {p}" for p in judge3.key_lint(bank, questions)]
     blocked += [f"SG-pilot: {p}" for p in pilot_gate(args, base, rows, questions)]
@@ -195,6 +227,7 @@ def stage(args: argparse.Namespace, agent_: Any = None, judge: Any = None) -> in
     tables: dict[str, Any] = {
         "splits": report3.split_scores(results, scored, answerable, rows, wrong=report3.confidently_wrong([verdicts])),
         "judge_splits": len(report3.splits(verdicts)),
+        "mean_correct": {f"{r}|{q}": v for (r, q), v in sorted(report3.mean_correct([verdicts]).items())},
         "sg_store": stored,
         "skills": r3.skill_problems(results),
     }
@@ -206,7 +239,14 @@ def stage(args: argparse.Namespace, agent_: Any = None, judge: Any = None) -> in
                 replies[(r["row"], r["question"])] = "\n".join(r3.tool_outputs(home / "state.db"))
         waived = {row: config.waiver(row, "pilot") for row in rows if config.waiver(row, "pilot")}
         pilot = setup_.pilot_record(
-            folder, str(round_.dataset), results, verdicts, replies, answerable, config.bounds, waived
+            folder,
+            str(round_.dataset),
+            [v3_calls(r) for r in results],
+            verdicts,
+            replies,
+            answerable,
+            config.bounds,
+            waived,
         )
         for row, record in pilot["rows"].items():
             missing = [p for p in tables["skills"] if p.startswith(f"{row}/")]
@@ -220,6 +260,35 @@ def stage(args: argparse.Namespace, agent_: Any = None, judge: Any = None) -> in
     (folder / "tables.json").write_text(json.dumps(tables, ensure_ascii=False, indent=1, default=str))
     print(folder / "tables.json")
     return 0
+
+
+HUMAN = r3.RUNS / "human-agreement"
+
+
+def owner_sample(args: argparse.Namespace) -> int:
+    """Lead A6: 30 blind items from batch 1 for the owner to grade. The sheet has no row and no verdict; the key
+    beside it is sealed (0600) until the grades are in."""
+    base = r3.RUNS / args.size / args.set
+    stages = [base / n for n in args.stages.split(",") if n]
+    sheet, key = report3.owner_sample(stages, seed=f"{args.set}:{args.stages}")
+    HUMAN.mkdir(parents=True, exist_ok=True)
+    (HUMAN / "sheet.json").write_text(json.dumps(sheet, ensure_ascii=False, indent=1))
+    (HUMAN / "key.json").write_text(json.dumps(key, ensure_ascii=False, indent=1))
+    (HUMAN / "key.json").chmod(0o600)
+    grades = HUMAN / "grades.json"
+    if not grades.exists():
+        grades.write_text(json.dumps({item["id"]: "" for item in sheet}, indent=1))
+    print(f"{len(sheet)} items: {HUMAN / 'sheet.json'}; grade each correct, partial or wrong in {grades}")
+    return 0
+
+
+def owner_kappa(args: argparse.Namespace) -> int:
+    key = json.loads((HUMAN / "key.json").read_text())
+    grades = {k: v for k, v in json.loads((HUMAN / "grades.json").read_text()).items() if v}
+    result = report3.judge_agreement(key, grades)
+    (HUMAN / "agreement.json").write_text(json.dumps(result, indent=1))
+    print(json.dumps(result, indent=1))
+    return 0 if result["items"] else 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -237,6 +306,8 @@ def main(argv: list[str] | None = None) -> int:
             "openviking-build",
             "bank-build",
             "stage",
+            "owner-sample",
+            "owner-kappa",
         ],
     )
     parser.add_argument("--size", required=True)
@@ -245,9 +316,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--rows", default="")
     parser.add_argument("--questions", default="")
     parser.add_argument("--name", default="pilot", help="stage: the run's folder name")
+    parser.add_argument("--stages", default="", help="owner-sample: the batch-1 run folders, comma-separated")
     args = parser.parse_args(argv)
     if args.step == "tools":
         print(json.dumps(r3.build_pyx(), indent=1))
+        r3.relocated_bin(r3.WCAT_PREFIX, r3.WCAT_BIN)
+        print(json.dumps(stores_.download_models(r3.MODELS, r3.WCAT_PREFIX, r3.WCAT_BIN, r2.NODE), indent=1))
     elif args.step == "view":
         print(r3.dataset_view(corpus_of(args.size), questions_of(args.set), view_of(args)))
     elif args.step == "build":
@@ -277,6 +351,10 @@ def main(argv: list[str] | None = None) -> int:
             viking.stop(root)
     elif args.step == "bank-build":
         print(json.dumps(rivals.bank_build(round_of(args)), indent=1)[:2000])
+    elif args.step == "owner-sample":
+        return owner_sample(args)
+    elif args.step == "owner-kappa":
+        return owner_kappa(args)
     else:
         return stage(args)
     return 0

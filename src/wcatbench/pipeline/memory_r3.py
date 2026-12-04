@@ -64,6 +64,8 @@ WCAT_PREFIX = TOOLS / f"wcat-{WCAT_VERSION}"
 WCAT_BIN = TOOLS / "r3" / f"wcat-{WCAT_VERSION}-bin"
 # The unpdf engine files-cli needs to read a PDF with no network (export agent, 2026-12-04).
 ENGINES = TOOLS / f"wcat-{WCAT_VERSION}-engines"
+# WireCat's models folder (embeddinggemma), hard-linked into each store; `round.py tools` fills it.
+MODELS = TOOLS / "r3" / "wcat-models"
 SHIMS = Path(os.environ.get("WCATBENCH_R3_SHIMS", str(TOOLS / "r3" / "shim")))
 # A venv on the system python with python-docx and openpyxl, mounted read-only for every row: the ceiling needs them
 # to read .docx and .xlsx (DESIGN 3, REV-7), and every row gets the same python (parity).
@@ -196,6 +198,21 @@ def tree_digest(root: Path) -> str:
 
 
 # The questions as the round-2 machinery reads them: a folder with corpus.jsonl, questions.json, keys.json, key.json.
+
+
+def unpack_set(source: Path, into: Path) -> Path:
+    """A question set kept as one file ({"questions": [...], "keys": [...], "key": [...]}, the shapes of the three
+    files) as the folder the views link to; sealed like its source."""
+    if not source.exists():
+        raise PermanentError(f"no question set at {source}")
+    parts = json.loads(source.read_text())
+    into.mkdir(parents=True, exist_ok=True)
+    into.chmod(0o700)
+    for name in ("questions", "keys", "key"):
+        target = into / f"{name}.json"
+        target.write_text(json.dumps(parts[name], ensure_ascii=False, indent=1))
+        target.chmod(0o600)
+    return into
 
 
 def dataset_view(corpus: Path, questions: Path, into: Path) -> Path:
@@ -431,7 +448,7 @@ class R3Round(R2Round):
         if self.native is None or not (self.native / "imports.json").exists():
             raise PermanentError(f"no native export at {self.native} (imports.json missing)")
         counts = link_view(self.native, self.ceiling_root())
-        built = stores_.R3WcatBuild(self.wcat_root, self.PREFIX, WCAT_BIN, r2.NODE, ENGINES).build(self.native)
+        built = stores_.R3WcatBuild(self.wcat_root, self.PREFIX, WCAT_BIN, r2.NODE, ENGINES, MODELS).build(self.native)
         r2.settle(self.wcat_root / "home" / ".local/share/WireCat" / "wirecat.db")
         self.templates()
         return {"wcat": built, "ceiling": counts}

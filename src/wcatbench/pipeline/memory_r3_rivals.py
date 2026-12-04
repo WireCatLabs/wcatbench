@@ -157,12 +157,13 @@ BANK_PROMPT = (
 
 
 def owner(world: Path) -> tuple[str, str]:
-    """The owner's name and pronoun from the generator's world (world.json merged, else roster.json)."""
+    """The owner's name and pronoun from the generator's world: roster.json holds the owner as a person; world.json
+    may name only the owner's id."""
     for name in ("world.json", "roster.json"):
         path = world / name
         if path.exists():
             found = json.loads(path.read_text()).get("owner") or {}
-            if found.get("name"):
+            if isinstance(found, dict) and found.get("name"):
                 return str(found["name"]), {"f": "her", "m": "his"}.get(str(found.get("gender")), "their")
     raise FileNotFoundError(f"no owner in {world}/world.json or roster.json")
 

@@ -254,6 +254,74 @@ def describe_v2_untouched():
     def it_keeps_round_2s_counting_module_byte_for_byte():
         assert hashlib.sha256(Path(memory_r2_calls.__file__).read_bytes()).hexdigest() == R2_CALLS_SHA256
 
+    def it_reads_the_round_config_with_its_preregistration():
+        import yaml
+
+        config = yaml.safe_load((REPO / "configs" / "rounds" / "memory-r3.yml").read_text())
+        assert config["preregistration"]["primary"]["comparison"].startswith("wcat-b against mem0-default")
+        assert set(config["preregistration"]["batches"]) >= {"batch_1", "batch_2", "spare", "scheduling"}
+        assert set(config["rows"]) >= {"wcat-b", "mem0-default", "memory-bank-src", "openviking-b", "ceiling"}
+
+
+def describe_human_agreement():
+    def it_draws_a_blind_stratified_sample_and_scores_each_judge(tmp_path: Path):
+        stage = tmp_path / "run-1"
+        (stage / "verdicts" / "claude").mkdir(parents=True)
+        (stage / "verdicts" / "gpt").mkdir(parents=True)
+        sheets, mapping = [], {}
+        for n in range(12):
+            q = f"q{n}"
+            sheets.append(
+                {
+                    "question": q,
+                    "asked": f"ask {n}",
+                    "key": "k",
+                    "answers": [{"letter": "A", "text": "a"}, {"letter": "B", "text": "b"}],
+                }
+            )
+            mapping[q] = {"A": "wcat-b", "B": "mem0-default"}
+            for judge, said in (("claude", "correct" if n % 2 else "wrong"), ("gpt", "correct" if n % 3 else "wrong")):
+                verdicts = [{"letter": "A", "verdict": said}, {"letter": "B", "verdict": "wrong"}]
+                (stage / "verdicts" / judge / f"{q}.json").write_text(json.dumps({"verdicts": verdicts}))
+        (stage / "sheets.json").write_text(json.dumps(sheets))
+        (stage / "blind-map.json").write_text(json.dumps(mapping))
+        sheet, key = report3.owner_sample([stage], seed="s", size=10)
+        assert len(sheet) == 10
+        assert set(sheet[0]) == {"id", "asked", "key", "answer"}
+        assert {k["row"] for k in key.values()} == {"wcat-b", "mem0-default"}
+        assert len({tuple(k["verdicts"].values()) for k in key.values()}) >= 3
+        grades = {i: k["verdicts"]["claude"] for i, k in key.items()}
+        agreement = report3.judge_agreement(key, grades)
+        assert agreement["items"] == 10
+        assert agreement["claude"]["kappa_labels"] == 1.0
+
+    def it_reports_mean_correctness_beside_the_majority():
+        run = {"claude": {("r", "q"): {"verdict": "correct"}}, "gpt": {("r", "q"): {"verdict": "correct"}}}
+        wrong = {"claude": {("r", "q"): {"verdict": "wrong"}}, "gpt": {("r", "q"): {"verdict": "wrong"}}}
+        assert report3.mean_correct([run, wrong, run]) == {("r", "q"): pytest.approx(2 / 3)}
+
+
+def describe_sealed_sets():
+    def it_unpacks_the_gate_dropped_file_and_refuses_other_rows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        source = tmp_path / "sealed" / "gate-dropped" / "heldout.json"
+        source.parent.mkdir(parents=True)
+        source.write_text(json.dumps({"questions": [{"id": "g1"}], "keys": [], "key": []}))
+        monkeypatch.setattr(r3, "DATA", tmp_path)
+        round_py = round_script()
+        folder = round_py.questions_of("gate-dropped")
+        assert json.loads((folder / "questions.json").read_text()) == [{"id": "g1"}]
+        assert round_py.sealed("heldout-2")
+        assert not round_py.sealed("dev")
+        assert "gate-key" not in round_py.GATE_DROPPED_ROWS
+
+
+def describe_pilot_counts():
+    def it_gives_the_pilot_gate_v3_counts_with_the_stop_recomputed():
+        round_py = round_script()
+        result = {"calls": {"memory": 9, "orientation": 6, "over_stop": True}, "r3": {"memory": 3, "orientation": 6}}
+        assert round_py.v3_calls(result)["calls"] == {"memory": 3, "orientation": 6, "over_stop": False}
+        assert round_py.v3_calls({"calls": {"memory": 1}}) == {"calls": {"memory": 1}}
+
 
 def describe_export_view():
     def it_leaves_out_the_import_list_and_wirecat_formats_made_from_a_user_export(world: dict[str, Path]):
@@ -463,7 +531,7 @@ def describe_dry_stage():
         assert tables["splits"]["ceiling"]["evidence_seen_by_call_5"] == 1
         pilot = json.loads((folder / "pilot.json").read_text())
         assert pilot["rows"]["ceiling"]["passed"], pilot["rows"]["ceiling"]
-        trial = r3.RUNS / "1x" / "dev" / "sessions" / "trials" / "ceiling" / "k1"
+        trial = folder / "sessions" / "trials" / "ceiling" / "k1"
         assert (trial / "transcript.db.gz").exists()
         assert not (trial / "hermes-home-after").exists()
         result = json.loads((trial / "result.json").read_text())
@@ -610,13 +678,17 @@ def describe_store_reading():
         assert stores_.rids("not json") == set()
 
     def it_exports_mem0_in_one_page_windows_and_fails_when_ids_and_count_differ():
-        from datetime import datetime
+        from datetime import UTC, datetime, timedelta
 
+        # 2,400 memories, 20 per add, every add stamped with its unit's date over the two-year archive.
+        start = datetime(2024, 12, 1, 9, tzinfo=UTC)
         memories = [
-            {"id": f"m{n}", "created_at": f"2026-12-04T10:{n // 60:02d}:{n % 60:02d}+00:00"} for n in range(250)
+            {"id": f"m{n}", "created_at": (start + timedelta(hours=6 * (n // 20))).isoformat()} for n in range(2400)
         ]
+        calls: list[int] = []
 
         def request(page: int, body: dict[str, Any]) -> dict[str, Any]:
+            calls.append(page)
             when = [f["created_at"] for f in body["filters"]["AND"] if "created_at" in f]
             inside = [
                 m
@@ -630,12 +702,14 @@ def describe_store_reading():
                 "next": start + stores_.MEM0_PAGE < len(inside),
             }
 
-        assert len(stores_.windowed(request, "u")) == 250
+        assert len(stores_.windowed(request, "u")) == 2400
+        # The retrieval cost of one SG-store export (round config mem0_budget.reads_1x).
+        assert len(calls) <= 120, len(calls)
 
         def short(page: int, body: dict[str, Any]) -> dict[str, Any]:
-            return request(page, body) | ({"count": 251} if len(body["filters"]["AND"]) == 1 else {})
+            return request(page, body) | ({"count": 2401} if len(body["filters"]["AND"]) == 1 else {})
 
-        with pytest.raises(stores_.PermanentError, match="250 distinct memories, Mem0 counts 251"):
+        with pytest.raises(stores_.PermanentError, match="2400 distinct memories, Mem0 counts 2401"):
             stores_.windowed(short, "u")
 
 
