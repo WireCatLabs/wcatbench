@@ -28,6 +28,8 @@ STOP_MESSAGE = "Лимит обращений к памяти исчерпан (
 MEMORY_CLIS = frozenset(
     {"wcat", "wcat-wirecat", "wcat-tg", "wcat-mail", "wcat-files", "wcat-wa", "wcat-max", "tg", "mail", "files", "wa"}
     | {"max", "cli-dev", "mem0", "ov", "hindsight", "mempalace", "bm", "graphiti", "zepctl", "zep", "supermemory"}
+    # memory-r3: wcat 3.10.21's search does not read Slack, so wcat-b may run the CLIs its store was built with.
+    | {"slk", "zm", "wcat-slk", "wcat-zm"}
 )
 READERS = frozenset(
     {"rg", "grep", "egrep", "fgrep", "jq", "python3", "python", "node", "awk", "gawk", "mawk", "perl", "sqlite3"}
@@ -241,7 +243,9 @@ sys.exit(done.returncode)
 '''
 
 
-def shim_text(name: str, real: str) -> str:
+def shim_text(
+    name: str, real: str, stop: str = STOP_MESSAGE, guide_readers: frozenset[str] = GUIDE_READERS
+) -> str:
     return SHIM.format(
         name=name,
         real=real,
@@ -251,28 +255,34 @@ def shim_text(name: str, real: str) -> str:
         help_words=sorted(HELP_WORDS),
         hard_stop=HARD_STOP,
         free=FREE_ORIENTATION,
-        guide_readers=sorted(GUIDE_READERS),
+        guide_readers=sorted(guide_readers),
         guide_arg=GUIDE_ARG,
-        stop=STOP_MESSAGE,
+        stop=stop,
     )
 
 
 def install_shims(
-    folder: Path, cli_bin: str, readers_bin: str = "/usr/bin", real: dict[str, str] | None = None
+    folder: Path,
+    cli_bin: str,
+    readers_bin: str = "/usr/bin",
+    real: dict[str, str] | None = None,
+    stop: str = STOP_MESSAGE,
+    guide_readers: frozenset[str] = GUIDE_READERS,
 ) -> list[str]:
     """One shim per memory CLI (pointing into `cli_bin` as the jail sees it) and per reader; `real` names the
     programs that live elsewhere. The same folder serves every row, so the tool list does not differ; a program a
-    row lacks answers "command not found"."""
+    row lacks answers "command not found". `stop` is the hard stop's text in the round's language."""
     folder.mkdir(parents=True, exist_ok=True)
     real = real or {}
     names = []
     for name in sorted(MEMORY_CLIS):
-        write_executable(folder / name, shim_text(name, real.get(name, f"{cli_bin}/{name}")))
+        write_executable(folder / name, shim_text(name, real.get(name, f"{cli_bin}/{name}"), stop, guide_readers))
         names.append(name)
     for name in sorted(READERS):
         # /usr/bin/awk is a link into /etc/alternatives, which the jail does not mount: point at the program itself.
         default = os.path.realpath(f"{readers_bin}/{name}") if Path(f"{readers_bin}/{name}").exists() else ""
-        write_executable(folder / name, shim_text(name, real.get(name, default or f"{readers_bin}/{name}")))
+        target = real.get(name, default or f"{readers_bin}/{name}")
+        write_executable(folder / name, shim_text(name, target, stop, guide_readers))
         names.append(name)
     return names
 
@@ -296,9 +306,16 @@ class MemoryView:
     relative: tuple[str, ...] = ()
     in_workspace: bool = False
     guides: tuple[str, ...] = ()
+    # memory-r3 (Memory Bank audit DEBT-1): a guide read by any reader is orientation, and its output adds no pages
+    # in the big-output form, as a Hermes skill page does not. memory-r2 keeps cat/head/tail/sed and charged pages.
+    any_guide_reader: bool = False
 
     def env(self) -> str:
         return ":".join(self.roots)
+
+    @property
+    def guide_readers(self) -> frozenset[str]:
+        return READERS | SHELLS if self.any_guide_reader else GUIDE_READERS
 
 
 @dataclass
@@ -456,8 +473,7 @@ def classify_piece(piece: str, view: MemoryView, depth: int = 0, cwd: str = WORK
         return "free"
     head = Path(words[0]).name
     rest = words[1:]
-    named = [w for w in rest if not w.startswith("-") and not re.fullmatch(GUIDE_ARG, w)]
-    if head in GUIDE_READERS and view.guides and named and all(absolute(w, cwd) in view.guides for w in named):
+    if guide_read(head, rest, view, cwd):
         return "orientation"
     if head in ("source", ".") and references(piece, view, cwd):
         return "memory"
@@ -497,6 +513,25 @@ def classify_piece(piece: str, view: MemoryView, depth: int = 0, cwd: str = WORK
     if references(piece, view, cwd) and head not in ("cd", "pushd", "echo", "printf", "export", "mkdir", "test", "["):
         return "memory"
     return "free"
+
+
+def guide_read(head: str, rest: list[str], view: MemoryView, cwd: str) -> bool:
+    """A read of the row's own instructions only (the files its managed block names)."""
+    named = [w for w in rest if not w.startswith("-") and not re.fullmatch(GUIDE_ARG, w)]
+    return (
+        head in view.guide_readers
+        and bool(view.guides)
+        and bool(named)
+        and all(absolute(w, cwd) in view.guides for w in named)
+    )
+
+
+def guide_only(command: str, view: MemoryView, cwd: str = WORKDIR) -> bool:
+    """Every piece of a terminal call is a guide read: its output is instructions, not the store."""
+    pieces = split_top(command)
+    return bool(pieces) and all(
+        (words := words_of(p)) and guide_read(Path(words[0]).name, words[1:], view, cwd) for p in pieces
+    )
 
 
 def reads_stdin(piece: str) -> bool:
@@ -684,7 +719,8 @@ def count_session(state_db: Path, shim_log: Path, view: MemoryView) -> Count:
         elif pages and call.tool not in HERMES_ORIENTATION:
             # A Hermes skill page is the agent reading instructions, not the store: an 18,172-character
             # `hermes-agent` page cost wcat-a two calls at 10x and gate-none one at 1x (AM-13).
-            big += pages
+            if not (view.any_guide_reader and guide_only(call.command, view, call.workdir or WORKDIR)):
+                big += pages
     return Count(
         memory=memory,
         orientation=orientation,

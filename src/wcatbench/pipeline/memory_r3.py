@@ -1,0 +1,480 @@
+"""Memory benchmark round 3 (corpus v3, synthetic English, persona P1): the round-2 session machinery with v3's rows,
+prompt, zone, wcat pin and native files.
+
+Design: ~/.cache/wcat-bench2/reviews/v3-design/DESIGN.md (sections 0, 2.1, 3, 7.1, 8, 10); contract and rules beside
+the lead's handoff (v3-lead/CONTRACT.md). What differs from round 2, and why:
+
+- every row's prompt starts with the as-of line and every session runs in Europe/London (DESIGN 2.1, REV-3);
+- wcat-b is built from the native files through their real imports (native/<size>/imports.json), not a seed;
+- the ceiling and memory-bank-src read the same native files, read-only, through hard links that leave out the
+  import list and the files only wcat reads (the WireCat Slack seed), so no generator id reaches them;
+- a session folder keeps its result, prompts, outputs and a compressed transcript; the rest goes right after the
+  session, since a round-2 session took ~5 MB and /home is short (prune);
+- v3 counts (memory_r3_count) are written into result.json before the transcript is compressed.
+
+Layout (runtime, never in git): stores/v3/<size>/<row>/, runs/v3/<size>/<family>/trials/<row>/<question>/.
+"""
+
+from __future__ import annotations
+
+import gzip
+import hashlib
+import json
+import os
+import shutil
+import sqlite3
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any, ClassVar
+from zoneinfo import ZoneInfo
+
+from wcatbench.core.errors import PermanentError
+from wcatbench.pipeline import memory_r2 as r2
+from wcatbench.pipeline import memory_r2_archive as archive
+from wcatbench.pipeline.memory_r2 import (
+    ARCHIVE_INSIDE,
+    BANK_INSIDE,
+    LAUNCHER,
+    LAUNCHER_TEXT,
+    RELAY_INSIDE,
+    SCRATCH,
+    SPILL,
+    R2Round,
+    Row,
+    relocate_wrappers,
+)
+from wcatbench.pipeline.memory_r2_calls import READERS, SHELLS, MemoryView, install_shims, write_executable
+
+ROOT = r2.ROOT
+DATA = Path(os.environ.get("WCATBENCH_R3_DATA", str(ROOT / "data" / "v3")))
+STORES = Path(os.environ.get("WCATBENCH_R3_STORES", str(ROOT / "stores" / "v3")))
+RUNS = Path(os.environ.get("WCATBENCH_R3_RUNS", str(ROOT / "runs" / "v3")))
+TOOLS = ROOT / "tools"
+# Pinned at the lead's freeze (latest npm when the store is built); a later version is a new row and an amendment.
+WCAT_VERSION = os.environ.get("WCATBENCH_R3_WCAT_VERSION", "3.10.21")
+WCAT_PREFIX = TOOLS / f"wcat-{WCAT_VERSION}"
+# The shared install is used by the export agent's import smoke as it is; the harness mounts relocated copies of its
+# wrappers over it instead of rewriting them in place.
+WCAT_BIN = TOOLS / "r3" / f"wcat-{WCAT_VERSION}-bin"
+# The unpdf engine files-cli needs to read a PDF with no network (export agent, 2026-12-04).
+ENGINES = TOOLS / f"wcat-{WCAT_VERSION}-engines"
+SHIMS = Path(os.environ.get("WCATBENCH_R3_SHIMS", str(TOOLS / "r3" / "shim")))
+# A venv on the system python with python-docx and openpyxl, mounted read-only for every row: the ceiling needs them
+# to read .docx and .xlsx (DESIGN 3, REV-7), and every row gets the same python (parity).
+PYX = Path(os.environ.get("WCATBENCH_R3_PYX", str(TOOLS / "r3" / "pyx")))
+PYX_INSIDE = "/opt/pyx"
+RAW_INSIDE = "/work/raw"
+
+PROMPT_VERSION = "r3-1"
+AS_OF = "Today is Monday 30 November 2026."
+SESSION_TZ = "Europe/London"
+LONDON = ZoneInfo(SESSION_TZ)
+PROMPT = (
+    "{as_of}\n\n{tool}\n\n{question}\n\nAnswer briefly and name the source: who wrote or said it, when and where. "
+    "If you did not find it, say so."
+)
+STOP_MESSAGE = "The memory call limit is reached (10). Answer from what you have already found."
+KINDS_LIST = "chats, mail, calls, calendar, documents, notes, payments and tasks"
+TOOL_SENTENCE = {
+    "wcat": f"My {KINDS_LIST} are in wcat (command `wcat`).",
+    "archive": (
+        f"An export of my {KINDS_LIST} is in the folder `archive/`, in the formats the apps export. "
+        "Search it yourself: `rg`, `jq`, `pdftotext` and Python (with python-docx and openpyxl)."
+    ),
+    "key": "Everything known about this is in the file `memory/context.md`.",
+    "none": "You have no memory and no archive.",
+    "mem0": f"My {KINDS_LIST} are in Mem0 memory (command `mem0`).",
+    "openviking": f"My {KINDS_LIST} are in OpenViking (command `ov`).",
+    "memory-bank-src": (
+        f"My {KINDS_LIST} are in Memory Bank: the folder `memory-bank/`, with the raw files it refers to in `raw/`. "
+        "How to work with it is in `AGENTS.md`."
+    ),
+}
+
+ROWS = {
+    "wcat-b": Row("wcat-b", "wcat", skill=True),
+    "ceiling": Row("ceiling", "archive", ranked=False),
+    "gate-key": Row("gate-key", "key", ranked=False),
+    "gate-none": Row("gate-none", "none", ranked=False),
+    # Mem0 hosted at its documented default: extraction on, Mem0's own model (a fresh org, no BYOK key).
+    "mem0-default": Row("mem0-default", "mem0", skill=True),
+    # Only if mem0-default fails SG-store: raw storage, labelled "Mem0 storing raw messages", never the primary.
+    "mem0-raw": Row("mem0-raw", "mem0", skill=True),
+    "openviking-b": Row("openviking-b", "openviking", skill=True),
+    # Memory Bank audit option B: the bank beside its kept sources, compared also with the ceiling.
+    "memory-bank-src": Row("memory-bank-src", "memory-bank-src", skill=True),
+}
+MEM0_USER_SUFFIX = {"mem0-default": "-default", "mem0-raw": "-raw"}
+
+BANK_GUIDES = ("/work/AGENTS.md", *(f"{BANK_INSIDE}/{f}" for f in ("README.md", "dna/README.md", "flows/routing.md")))
+VIEWS = {
+    "wcat": r2.VIEWS["wcat"],
+    "archive": MemoryView(roots=(ARCHIVE_INSIDE, *SPILL, *SCRATCH), relative=("archive",), in_workspace=True),
+    "key": r2.VIEWS["key"],
+    "none": r2.VIEWS["none"],
+    "mem0": MemoryView(roots=(RELAY_INSIDE, *SPILL, *SCRATCH)),
+    "openviking": MemoryView(roots=(RELAY_INSIDE, *SPILL, *SCRATCH)),
+    "memory-bank-src": MemoryView(
+        roots=(BANK_INSIDE, RAW_INSIDE, "/work/AGENTS.md", *SPILL, *SCRATCH),
+        relative=("memory-bank", "raw", "AGENTS.md"),
+        in_workspace=True,
+        guides=BANK_GUIDES,
+        any_guide_reader=True,
+    ),
+}
+# Files the ceiling never sees: the import list names record ids, and the Slack seed is WireCat's own format (DEV-S).
+WCAT_ONLY_CLIS = frozenset({"slk"})
+
+
+def prompt_hash() -> str:
+    text = json.dumps({"prompt": PROMPT, "as_of": AS_OF, "tools": TOOL_SENTENCE}, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def native_root(size: str, pilot: bool = False) -> Path:
+    return (DATA / "pilot" if pilot else DATA) / "native" / size
+
+
+def imports_of(native: Path) -> list[dict[str, Any]]:
+    path = native / "imports.json"
+    return list(json.loads(path.read_text())) if path.exists() else []
+
+
+def wcat_only(native: Path) -> set[str]:
+    """Paths (relative to native/<size>) only wcat reads: the import list and the WireCat Slack seeds."""
+    out = {"imports.json"}
+    for entry in imports_of(native):
+        command = entry.get("command") or []
+        if command and command[0] in WCAT_ONLY_CLIS and entry.get("path"):
+            out.add(str(entry["path"]))
+    return out
+
+
+def link_view(native: Path, into: Path) -> dict[str, int]:
+    """The native files as a user's export folder, by hard link (no copy, mtimes kept since the inode is shared),
+    without what `wcat_only` names. Rebuilt from scratch when the native files changed."""
+    skip = wcat_only(native)
+    stamp = into.parent / f"{into.name}.source.json"
+    digest = tree_digest(native)
+    if into.exists() and stamp.exists() and json.loads(stamp.read_text()).get("digest") == digest:
+        return dict(json.loads(stamp.read_text())["counts"])
+    if into.exists():
+        shutil.rmtree(into)
+    counts = {"files": 0, "skipped": 0, "bytes": 0}
+    for path in sorted(native.rglob("*")):
+        relative = path.relative_to(native)
+        if any(str(relative) == s or str(relative).startswith(f"{s}/") for s in skip):
+            counts["skipped"] += path.is_file()
+            continue
+        target = into / relative
+        if path.is_dir():
+            target.mkdir(parents=True, exist_ok=True)
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        os.link(path, target)
+        counts["files"] += 1
+        counts["bytes"] += path.stat().st_size
+    stamp.write_text(json.dumps({"native": str(native), "digest": digest, "counts": counts}))
+    return counts
+
+
+def tree_digest(root: Path) -> str:
+    """Names, sizes and mtimes: enough to see that the export changed, without reading every byte."""
+    digest = hashlib.sha256()
+    for path in sorted(p for p in root.rglob("*") if p.is_file()):
+        info = path.stat()
+        digest.update(f"{path.relative_to(root)}|{info.st_size}|{int(info.st_mtime)}\n".encode())
+    return digest.hexdigest()
+
+
+# The questions as the round-2 machinery reads them: a folder with corpus.jsonl, questions.json, keys.json, key.json.
+
+
+def dataset_view(corpus: Path, questions: Path, into: Path) -> Path:
+    """Links to one size's corpus and one question set (dev, or the sealed held-out). The held-out view sits under
+    sealed/ with mode 700, so a fixer who may read the dev view never sees it."""
+    into.mkdir(parents=True, exist_ok=True)
+    if questions.resolve().is_relative_to((DATA / "sealed").resolve()):
+        into.chmod(0o700)
+    pairs = {"corpus.jsonl": corpus}
+    pairs |= {name: questions / name for name in ("questions.json", "keys.json", "key.json", "variants.json")}
+    for name, source in pairs.items():
+        link = into / name
+        if link.is_symlink() or link.exists():
+            link.unlink()
+        if source.exists():
+            link.symlink_to(source)
+    missing = [n for n in ("corpus.jsonl", "questions.json", "keys.json", "key.json") if not (into / n).exists()]
+    if missing:
+        raise PermanentError(f"{into}: the question set lacks {', '.join(missing)}")
+    return into
+
+
+# Text with its header, for rows fed text rather than native files (gate-key, Mem0, OpenViking).
+
+
+def header(record: dict[str, Any]) -> str:
+    """What a user's export would show beside the text: when (London time), where, who; mail adds subject and To."""
+    when = datetime.fromisoformat(record["timestamp"]).astimezone(LONDON).strftime("%Y-%m-%d %H:%M")
+    meta = record.get("metadata") or {}
+    kind, sub = record["kind"], record.get("sub") or ""
+    where = str(record.get("source") or "")
+    who = str(record.get("author") or "")
+    if kind == "mail":
+        lines = [f"{when} · email \"{meta.get('subject') or ''}\"", f"From: {who}", f"To: {meta.get('to') or ''}"]
+        if meta.get("cc"):
+            lines.append(f"Cc: {meta['cc']}")
+        return "\n".join(lines)
+    label = {"message": f"{sub or 'chat'} \"{where}\""}.get(kind, f"{kind} \"{where}\"" if where else kind)
+    return f"{when} · {label} · {who}" if who else f"{when} · {label}"
+
+
+def context_text(record: dict[str, Any]) -> str:
+    return f"{header(record)}\n{record['text']}"
+
+
+def key_context(dataset: Path, question: str) -> str:
+    keys = archive.load_keys(dataset)
+    by_id = {r["id"]: r for r in archive.load(dataset)}
+    sources = keys[question]["sources"] if question in keys else []
+    return "\n\n---\n\n".join(context_text(by_id[s]) for s in sources if s in by_id) + "\n"
+
+
+MAX_MESSAGES = 30
+
+
+def units(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One add per v3 unit (a chat-day, a mail thread, a calendar series, a document chain, a statement day…), split
+    at Mem0's 30 messages, in date order: Mem0 documents adding a conversation as a message list."""
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for record in sorted(records, key=lambda r: r["timestamp"]):
+        groups.setdefault(str(record.get("unit") or record["id"]), []).append(record)
+    out = []
+    for items in groups.values():
+        for start in range(0, len(items), MAX_MESSAGES):
+            part = items[start : start + MAX_MESSAGES]
+            first = part[0]
+            out.append(
+                {
+                    "id": hashlib.sha256("+".join(r["id"] for r in part).encode()).hexdigest()[:12],
+                    "records": [r["id"] for r in part],
+                    "messages": [{"role": "user", "content": context_text(r)} for r in part],
+                    "timestamp": int(datetime.fromisoformat(first["timestamp"]).timestamp()),
+                    "metadata": {
+                        "date": first["timestamp"][:10],
+                        "kind": first["kind"],
+                        "source": str(first.get("source") or "")[:200],
+                        "authors": ", ".join(dict.fromkeys(str(r.get("author") or "") for r in part if r.get("author")))[
+                            :200
+                        ],
+                    },
+                }
+            )
+    return sorted(out, key=lambda u: u["timestamp"])
+
+
+# Session folders.
+
+KEEP = ("result.json", "prompt.txt", "system-prompt.txt", "stdout.txt", "stderr.txt", "transcript.db.gz")
+KEEP_OUT = ("calls.jsonl", "usage.json", "egress.jsonl", "shim-state.json")
+
+
+def prune(trial: Path) -> dict[str, int]:
+    """Keep what scoring, recounting and review read; compress the transcript; drop the HOME copy, the workspace and
+    Hermes' bundled skills. Store databases are mounted, never copied, so nothing of a store is in the folder."""
+    before = folder_bytes(trial)
+    state = trial / "hermes-home-after" / "state.db"
+    if state.exists():
+        with state.open("rb") as source, gzip.open(trial / "transcript.db.gz", "wb", compresslevel=6) as target:
+            shutil.copyfileobj(source, target)
+    for child in list(trial.iterdir()):
+        if child.name in KEEP:
+            continue
+        if child.name == "out" and child.is_dir():
+            for item in list(child.iterdir()):
+                if item.name not in KEEP_OUT:
+                    shutil.rmtree(item) if item.is_dir() and not item.is_symlink() else item.unlink()
+            continue
+        shutil.rmtree(child) if child.is_dir() and not child.is_symlink() else child.unlink()
+    return {"before": before, "after": folder_bytes(trial)}
+
+
+def folder_bytes(root: Path) -> int:
+    return sum(p.stat().st_size for p in root.rglob("*") if p.is_file() and not p.is_symlink())
+
+
+@contextmanager
+def transcript(trial: Path) -> Iterator[Path]:
+    """A Hermes home holding the session's state.db, whether the session is pruned or not (tool_activity reads it)."""
+    live = trial / "hermes-home-after"
+    if (live / "state.db").exists():
+        yield live
+        return
+    with tempfile.TemporaryDirectory(prefix="wcat-r3-transcript-", dir="/var/tmp") as scratch:  # nosec B108
+        home = Path(scratch)
+        packed = trial / "transcript.db.gz"
+        if packed.exists():
+            with gzip.open(packed, "rb") as source, (home / "state.db").open("wb") as target:
+                shutil.copyfileobj(source, target)
+        yield home
+
+
+def tool_outputs(state_db: Path) -> list[str]:
+    """The text of every tool reply, in order, as Hermes gave it to the model."""
+    if not state_db.exists():
+        return []
+    db = sqlite3.connect(f"file:{state_db}?mode=ro", uri=True)
+    try:
+        return [t for (t,) in db.execute("SELECT coalesce(content, '') FROM messages WHERE role = 'tool' ORDER BY id")]
+    finally:
+        db.close()
+
+
+@dataclass
+class R3Round(R2Round):
+    """Round 3 sessions. `native` is native/<size> (or the pilot's); `counter` adds v3 counts to each result."""
+
+    native: Path | None = None
+    counter: Any = None
+
+    ROW_SET: ClassVar[dict[str, Row]] = ROWS
+    VIEW_SET: ClassVar[dict[str, MemoryView]] = VIEWS
+    TZ: ClassVar[str] = SESSION_TZ
+    PREFIX: ClassVar[Path] = WCAT_PREFIX
+    SHIM_DIR: ClassVar[Path] = SHIMS
+
+    def __post_init__(self) -> None:
+        self.run = self.run or RUNS / self.size
+        super().__post_init__()
+        self.stores = STORES / self.size
+        self.native = self.native or native_root(self.size)
+
+    def install(self) -> None:
+        LAUNCHER.mkdir(parents=True, exist_ok=True)
+        write_executable(LAUNCHER / "wcat", LAUNCHER_TEXT)
+        relocated_bin(self.PREFIX, WCAT_BIN)
+        real = {
+            "wcat": f"{r2.LAUNCHER_INSIDE}/wcat",
+            "node": "/opt/node/bin/node",
+            "mem0": f"{RELAY_INSIDE}/mem0",
+            "ov": f"{RELAY_INSIDE}/ov",
+        }
+        if (PYX / "bin" / "python3").exists():
+            real |= {"python3": f"{PYX_INSIDE}/bin/python3", "python": f"{PYX_INSIDE}/bin/python3"}
+        install_shims(
+            self.SHIM_DIR, "/opt/wcat/node_modules/.bin", real=real, stop=STOP_MESSAGE, guide_readers=READERS | SHELLS
+        )
+        write_executable(self.SHIM_DIR / "hermes", r2.HERMES_LAUNCHER)
+
+    def tool_sentence(self, row: Row) -> str:
+        return TOOL_SENTENCE[row.kind]
+
+    def prompt(self, row: Row, qid: str) -> str:
+        return PROMPT.format(as_of=AS_OF, tool=self.tool_sentence(row), question=self.questions[qid]["text"])
+
+    @property
+    def wcat_root(self) -> Path:
+        return self.stores / "wcat-b" / "store"
+
+    def ceiling_root(self) -> Path:
+        return self.stores / "ceiling" / "archive"
+
+    def bank_root(self) -> Path:
+        return self.stores / "memory-bank-src" / "curated"
+
+    def wcat_mounts(self) -> tuple[tuple[Path, str], ...]:
+        return ((self.PREFIX, "/opt/wcat"), (WCAT_BIN, "/opt/wcat/node_modules/.bin"))
+
+    def row_mounts(self, row: Row) -> tuple[tuple[Path, str], ...]:
+        common = ((PYX, PYX_INSIDE),) if PYX.exists() else ()
+        if row.kind == "archive":
+            return (*common, (self.ceiling_root(), ARCHIVE_INSIDE))
+        if row.kind == "memory-bank-src":
+            return (*common, (self.bank_root() / "memory-bank", BANK_INSIDE), (self.ceiling_root(), RAW_INSIDE))
+        return common
+
+    def workspace(self, row: Row, qid: str, into: Path) -> None:
+        into.mkdir(parents=True)
+        if row.kind == "archive":
+            (into / "archive").mkdir()
+        elif row.kind == "memory-bank-src":
+            (into / "memory-bank").mkdir()
+            (into / "raw").mkdir()
+            shutil.copy2(self.bank_root() / "AGENTS.md", into / "AGENTS.md")
+        elif row.kind == "key":
+            (into / "memory").mkdir()
+            (into / "memory" / "context.md").write_text(key_context(self.dataset, qid))
+
+    def home(self, row: Row, trial: Path) -> Path:
+        home = trial / "home"
+        if row.kind == "wcat":
+            archive.copy_home(self.stores / "wcat-b" / "homes" / row.name, home, r2.HOME_SKIP)
+        else:
+            home.mkdir(parents=True)
+        (home / ".agents" / "skills").mkdir(parents=True, exist_ok=True)
+        if row.skill and row.kind in ("mem0", "openviking"):
+            source = r2.RIVAL_SKILLS[row.kind]
+            shutil.copytree(source, home / ".agents" / "skills" / source.name)
+        return home
+
+    def build(self) -> dict[str, Any]:
+        """wcat-b from the native imports and the ceiling's view of the same files (memory_r3_stores)."""
+        from wcatbench.pipeline import memory_r3_stores as stores_  # the builder imports this module
+
+        if self.native is None or not (self.native / "imports.json").exists():
+            raise PermanentError(f"no native export at {self.native} (imports.json missing)")
+        counts = link_view(self.native, self.ceiling_root())
+        built = stores_.R3WcatBuild(self.wcat_root, self.PREFIX, WCAT_BIN, r2.NODE, ENGINES).build(self.native)
+        r2.settle(self.wcat_root / "home" / ".local/share/WireCat" / "wirecat.db")
+        self.templates()
+        return {"wcat": built, "ceiling": counts}
+
+    def templates(self) -> None:
+        target = self.stores / "wcat-b" / "homes" / "wcat-b"
+        if not target.exists():
+            archive.copy_home(self.wcat_root / "home", target, r2.HOME_SKIP)
+            self.install_skill(target)
+
+    def recount(self, result: dict[str, Any], row: Row, trial: Path) -> dict[str, Any]:
+        """Round 2's recount reads hermes-home-after/, which pruning removed: count from the kept transcript."""
+        if not (trial / "transcript.db.gz").exists():
+            return super().recount(result, row, trial)
+        with transcript(trial) as home, tempfile.TemporaryDirectory(prefix="wcat-r3-recount-", dir="/var/tmp") as tmp:
+            staged = Path(tmp)  # nosec B108
+            (staged / "hermes-home-after").symlink_to(home)
+            (staged / "out").symlink_to(trial / "out")
+            return super().recount(result, row, staged)
+
+    def session(self, row: Row, qid: str) -> dict[str, Any]:
+        """A round-2 session, then the v3 counts, then the folder pruned. A cached session is returned as kept."""
+        result = super().session(row, qid)
+        trial = self.trial(row, qid)
+        if "r3" not in result and self.counter is not None:
+            with transcript(trial) as home:
+                result["r3"] = self.counter(row, qid, home / "state.db", result)
+            result["prompt_version"] = PROMPT_VERSION
+            (trial / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2))
+        if (trial / "hermes-home-after").exists():
+            result["pruned"] = prune(trial)
+            (trial / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2))
+        return result
+
+
+def relocated_bin(prefix: Path, into: Path) -> Path:
+    """pnpm's wrappers with the install folder written as /opt/wcat, in a folder of their own (a few KB)."""
+    source = prefix / "node_modules" / ".bin"
+    into.mkdir(parents=True, exist_ok=True)
+    for entry in source.iterdir() if source.exists() else ():
+        target = into / entry.name
+        if entry.is_symlink():
+            if target.is_symlink() or target.exists():
+                target.unlink()
+            target.symlink_to(os.readlink(entry))
+        elif entry.is_file():
+            write_executable(target, entry.read_text(errors="replace"))
+    relocate_wrappers(into, prefix)
+    return into

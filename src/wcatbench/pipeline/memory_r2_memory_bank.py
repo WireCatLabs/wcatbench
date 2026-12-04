@@ -111,8 +111,9 @@ def managed(agents: Path) -> str:
     return "harness"
 
 
-def build(dataset: Path, store: Path, ceiling: Path) -> dict[str, Any]:
-    """One curation session; `store/curated/` holds what the sessions mount. Kept when done, so a rerun skips it."""
+def build(dataset: Path, store: Path, ceiling: Path, text: str | None = None) -> dict[str, Any]:
+    """One curation session; `store/curated/` holds what the sessions mount. Kept when done, so a rerun skips it.
+    `text` replaces the round-2 prompt (memory-r3 keeps the sources beside the bank and words it in English)."""
     done = store / "build.json"
     if done.exists():
         return dict(json.loads(done.read_text()))
@@ -124,7 +125,7 @@ def build(dataset: Path, store: Path, ceiling: Path) -> dict[str, Any]:
     upstream_copy(workspace / UPSTREAM)
     template_files = files_of(workspace / UPSTREAM / "template" / "memory-bank")
     shutil.copytree(ceiling, workspace / "raw")
-    text = prompt(dataset)
+    text = text or prompt(dataset)
     (trial / "prompt.txt").write_text(text)
     last = trial / "last-message.txt"
     started = time.monotonic()

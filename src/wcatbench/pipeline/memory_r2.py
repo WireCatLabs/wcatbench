@@ -28,7 +28,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 from loguru import logger
 
@@ -288,14 +288,14 @@ def install_tools() -> list[str]:
     return [*names, "hermes"]
 
 
-def relocate_wrappers(folder: Path) -> None:
+def relocate_wrappers(folder: Path, prefix: Path = WCAT_PREFIX) -> None:
     """pnpm's wrappers name the install folder in NODE_PATH: write the folder the jail mounts, so `cat $(which
     wcat-wirecat)` shows a user's layout and no host path."""
     for wrapper in folder.iterdir() if folder.exists() else ():
         if wrapper.is_file() and not wrapper.is_symlink():
             text = wrapper.read_text(errors="replace")
-            if str(WCAT_PREFIX) in text:
-                write_executable(wrapper, text.replace(str(WCAT_PREFIX), "/opt/wcat"))
+            if str(prefix) in text:
+                write_executable(wrapper, text.replace(str(prefix), "/opt/wcat"))
 
 
 def wcat_env() -> dict[str, str]:
@@ -357,13 +357,41 @@ class R2Round:
     backoffs: list[str] = field(default_factory=list)
     # The host side of the rivals' CLIs; started by whoever runs their rows, stopped after.
     relay: Relay | None = None
+    # A later round (memory_r3) reuses the session machinery with its own rows, prompt, zone, wcat pin and shims.
+    ROW_SET: ClassVar[dict[str, Row]] = ROWS
+    VIEW_SET: ClassVar[dict[str, MemoryView]] = VIEWS
+    TZ: ClassVar[str] = SESSION_TZ
+    PREFIX: ClassVar[Path] = WCAT_PREFIX
+    SHIM_DIR: ClassVar[Path] = SHIMS
 
     def __post_init__(self) -> None:
         self.run = self.run or RUNS / self.size
         self.run.mkdir(parents=True, exist_ok=True)
         self.stores = STORES / self.size
         self.questions = archive.load_questions(self.dataset)
+        self.install()
+
+    def install(self) -> None:
         install_tools()
+
+    def tool_sentence(self, row: Row) -> str:
+        return TOOL_SENTENCE[row.kind]
+
+    def prompt(self, row: Row, qid: str) -> str:
+        user = zep_.user_of(zep_.root_for(self.size)) if row.kind == "zep" else ""
+        return prompt_for(row, self.questions[qid]["text"], user)
+
+    def wcat_mounts(self) -> tuple[tuple[Path, str], ...]:
+        return ((self.PREFIX, "/opt/wcat"),)
+
+    def row_mounts(self, row: Row) -> tuple[tuple[Path, str], ...]:
+        """What a row's memory adds to its jail, read-only."""
+        if row.kind == "archive":
+            # Read-only over the workspace: a session's write would change the one export every later session reads.
+            return ((self.stores / "ceiling" / "archive", ARCHIVE_INSIDE),)
+        if row.kind == "memory-bank":
+            return ((self.stores / "memory-bank" / "curated" / "memory-bank", BANK_INSIDE),)
+        return ()
 
     # Stores and HOME templates, built once per size.
 
@@ -417,7 +445,7 @@ class R2Round:
         if done.returncode != 0:
             raise PermanentError(f"wcat skill install failed: {done.stdout[-400:]} {done.stderr[-400:]}")
         reply = last_json(done.stdout)
-        pinned = json.loads((WCAT_PREFIX / "node_modules/@wirecat/wirecat/package.json").read_text())["version"]
+        pinned = json.loads((self.PREFIX / "node_modules/@wirecat/wirecat/package.json").read_text())["version"]
         if reply.get("item", {}).get("version") != pinned:
             raise PermanentError(f"wcat skill install ran another wcat than the pinned {pinned}: {reply}")
         (home.parent / "wcat-b.skill-install.json").write_text(json.dumps(reply, ensure_ascii=False, indent=1))
@@ -427,10 +455,10 @@ class R2Round:
         database = self.wcat_root / "home" / ".local/share/WireCat"
         return Jail(
             read_only_at=(
-                (WCAT_PREFIX, "/opt/wcat"),
+                *self.wcat_mounts(),
                 NODE_MOUNT,
                 (LAUNCHER, LAUNCHER_INSIDE),
-                (SHIMS, SHIM_INSIDE),
+                (self.SHIM_DIR, SHIM_INSIDE),
             ),
             writable=((home, INSIDE_HOME),),
             overlays=((database, DB_INSIDE),),
@@ -469,28 +497,23 @@ class R2Round:
 
     def tools(self, row: Row, trial: Path) -> Tools:
         home = self.home(row, trial)
-        view = VIEWS[row.kind]
+        view = self.VIEW_SET[row.kind]
         env = {
             "PATH": session_path(row),
             "HOME": INSIDE_HOME,
-            "TZ": SESSION_TZ,
+            "TZ": self.TZ,
             "WCATBENCH_MEMORY_ROOTS": view.env(),
             "WCATBENCH_MEMORY_GUIDES": ":".join(view.guides),
         }
-        read_only_at: tuple[tuple[Path, str], ...] = ((SHIMS, SHIM_INSIDE),)
+        read_only_at: tuple[tuple[Path, str], ...] = ((self.SHIM_DIR, SHIM_INSIDE), *self.row_mounts(row))
         overlays: tuple[tuple[Path, str], ...] = ()
-        if row.kind == "archive":
-            # Read-only over the workspace: a session's write would change the one export every later session reads.
-            read_only_at += ((self.stores / "ceiling" / "archive", ARCHIVE_INSIDE),)
-        if row.kind == "memory-bank":
-            read_only_at += ((self.stores / "memory-bank" / "curated" / "memory-bank", BANK_INSIDE),)
         if row.kind in RELAYED:
             if self.relay is None:
                 raise PermanentError(f"{row.name}: start the relay (R2Round.relay) before its sessions")
             read_only_at += ((self.relay.folder, RELAY_INSIDE),)
         if row.kind == "wcat":
             env |= wcat_env()
-            read_only_at += ((WCAT_PREFIX, "/opt/wcat"), NODE_MOUNT, (LAUNCHER, LAUNCHER_INSIDE))
+            read_only_at += (*self.wcat_mounts(), NODE_MOUNT, (LAUNCHER, LAUNCHER_INSIDE))
             overlays = ((self.wcat_root / "home" / ".local/share/WireCat", DB_INSIDE),)
         return Tools(
             writable=((home, INSIDE_HOME),),
@@ -518,9 +541,7 @@ class R2Round:
             shutil.move(str(trial), str(trial.with_name(f"{trial.name}.aborted-{int(time.time())}")))
         trial.mkdir(parents=True)
         (trial / "out").mkdir()
-        prompt = prompt_for(
-            row, self.questions[qid]["text"], zep_.user_of(zep_.root_for(self.size)) if row.kind == "zep" else ""
-        )
+        prompt = self.prompt(row, qid)
         (trial / "prompt.txt").write_text(prompt)
         workspace = trial / "workspace"
         self.workspace(row, qid, workspace)
@@ -542,7 +563,7 @@ class R2Round:
         (trial / "stdout.txt").write_text(reply.stdout)
         (trial / "stderr.txt").write_text(reply.stderr)
         after = trial / "hermes-home-after"
-        count = count_session(after / "state.db", trial / "out" / "calls.jsonl", VIEWS[row.kind])
+        count = count_session(after / "state.db", trial / "out" / "calls.jsonl", self.VIEW_SET[row.kind])
         prompts = system_prompts(after)
         if prompts:
             (trial / "system-prompt.txt").write_text("\n\n=====\n\n".join(prompts))
@@ -606,7 +627,7 @@ class R2Round:
             return str(path).replace(str(trial), "<trial>").replace(str(self.stores), "<stores>")
 
         return {
-            "prompt_without_tool": prompt.replace(TOOL_SENTENCE[row.kind], "<tool>"),
+            "prompt_without_tool": prompt.replace(self.tool_sentence(row), "<tool>"),
             "env": dict(tools.env),
             "writable": [(named(a), b) for a, b in tools.writable],
             "read_only_at": [(named(a), b) for a, b in tools.read_only_at],
@@ -620,7 +641,7 @@ class R2Round:
         after = trial / "hermes-home-after" / "state.db"
         if not after.exists():
             return result
-        count = count_session(after, trial / "out" / "calls.jsonl", VIEWS[row.kind])
+        count = count_session(after, trial / "out" / "calls.jsonl", self.VIEW_SET[row.kind])
         result["calls"] |= {
             "memory": count.memory,
             "orientation": count.orientation,
@@ -649,7 +670,7 @@ class R2Round:
         logger.info("status file: {}", status)
         new = not status.exists()
         logged = {line.split(",", 1)[0] for line in status.read_text().splitlines()} if status.exists() else set()
-        units = [(ROWS[r], q) for q in questions for r in rows]
+        units = [(self.ROW_SET[r], q) for q in questions for r in rows]
         started = time.monotonic()
         lock, halt = threading.Lock(), threading.Event()
         results: dict[tuple[str, str], dict[str, Any]] = {}

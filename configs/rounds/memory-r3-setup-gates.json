@@ -1,0 +1,32 @@
+{
+  "about": "memory-r3 setup gates (pipeline/memory_r3_stores.sg_store, pipeline/setup_gates.py). SG-store: coverage (answerable keys' values in the store, bar coverage_min), volume (stored characters as a share of the corpus's, per row), records (C1: every evidence and trap record found) and oracle (C1: 3 queries return the evidence for at least 2). SG-pilot: a stage over 2 questions needs a pilot whose checks passed and whose PILOT-REVIEW.md says GO per row. A waiver names the gate and its reason; the stage report repeats it.",
+  "coverage_min": 0.9,
+  "volume": {
+    "default": [0.05, 50.0],
+    "wcat-b": [0.5, 50.0],
+    "ceiling": [0.8, 5.0],
+    "memory-bank-src": [0.8, 10.0],
+    "mem0-default": [0.01, 5.0],
+    "mem0-raw": [0.3, 5.0],
+    "openviking-b": [0.3, 20.0]
+  },
+  "waivers": {
+    "gate-key": {"all": "control row: its memory is the question's own evidence in memory/context.md, written per question, not a store"},
+    "gate-none": {"all": "control row: no memory by design"}
+  },
+  "pilot": {
+    "max_questions": 2,
+    "waived_families": {
+      "heldout-": "a pilot on the held-out set would spend held-out questions; it stands on the dev pilot's PILOT-REVIEW.md and its own canary"
+    },
+    "bounds": {
+      "min_sessions": 2,
+      "refusals_max": 2,
+      "repeated_error_max": 3,
+      "error_session_share_max": 0.5,
+      "over_stop_share_max": 0.5,
+      "orientation_over_memory_max": 0.5,
+      "free_orientation": 4
+    }
+  }
+}

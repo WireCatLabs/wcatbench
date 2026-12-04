@@ -1,0 +1,192 @@
+"""memory-r3 scoring and the pre-registered tests (DESIGN 7.1, round config `preregistration`).
+
+- Outcome per question and row: correct in at least 2 of 3 runs. A run is correct when both judges say "correct";
+  "partial" is wrong; a split between the judges is settled by a third read, logged, and counts as unresolved
+  (wrong) until one exists (HAR-14).
+- Answerable and unanswerable questions are reported apart; "confidently wrong" on unanswerable is its own count
+  (HAR-9). The tests use answerable questions only.
+- Primary: exact McNemar (two-sided) wcat-b against the primary rival at alpha 0.10. Only if it rejects, the other
+  rivals in a fixed list with Holm at family alpha 0.10. An arc-clustered sign-flip permutation test is reported
+  beside each as a sensitivity check (at most 3 held-out questions per arc).
+- Budgets are named for what they measure (HAR-5): "right within <= k calls" (the session's counted total) and
+  "evidence seen by call k" (memory_r3_count).
+- Rows are compared only on joint sheets: every compared row's answer on the same sheet per question and run.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import random
+from collections import defaultdict
+from collections.abc import Iterable
+from pathlib import Path
+from typing import Any
+
+Key = tuple[str, str]  # (row, question)
+Verdicts = dict[str, dict[Key, dict[str, Any]]]  # judge -> (row, question) -> verdict
+ALPHA = 0.10
+RUNS_NEEDED = 2
+
+
+def run_outcome(verdicts: Verdicts, key: Key, third: dict[Key, str] | None = None) -> bool | None:
+    """True or False when the judges agree (or a third read settled a split), None for an unsettled split."""
+    said = [(v.get(key) or {}).get("verdict") for v in verdicts.values()]
+    if not said or any(s is None for s in said):
+        return None
+    right = [s == "correct" for s in said]
+    if all(right) or not any(right):
+        return all(right)
+    settled = (third or {}).get(key)
+    return None if settled is None else settled == "correct"
+
+
+def splits(verdicts: Verdicts) -> list[Key]:
+    keys = set().union(*(set(v) for v in verdicts.values())) if verdicts else set()
+    out = []
+    for key in sorted(keys):
+        said = {(v.get(key) or {}).get("verdict") == "correct" for v in verdicts.values()}
+        if len(said) > 1:
+            out.append(key)
+    return out
+
+
+def outcomes(runs: list[Verdicts], thirds: list[dict[Key, str]] | None = None) -> dict[Key, bool]:
+    """Correct in at least 2 of the runs (3 per pre-registration); an unsettled split counts as not correct."""
+    thirds = thirds or [{} for _ in runs]
+    keys = set().union(*(set(v) for run in runs for v in run.values()))
+    return {
+        key: sum(bool(run_outcome(run, key, third)) for run, third in zip(runs, thirds, strict=True)) >= RUNS_NEEDED
+        for key in keys
+    }
+
+
+def binom_cdf(k: int, n: int) -> float:
+    return sum(math.comb(n, i) for i in range(k + 1)) / 2**n
+
+
+def mcnemar(b: int, c: int) -> float:
+    """Exact two-sided McNemar on the discordant pairs (b: only the first row right, c: only the second)."""
+    n = b + c
+    return 1.0 if n == 0 else min(1.0, 2 * binom_cdf(min(b, c), n))
+
+
+def holm(pvalues: dict[str, float], alpha: float = ALPHA) -> dict[str, bool]:
+    """Holm step-down at family alpha: which hypotheses are rejected."""
+    order = sorted(pvalues, key=lambda name: pvalues[name])
+    out, going = {}, True
+    for rank, name in enumerate(order):
+        going = going and pvalues[name] <= alpha / (len(order) - rank)
+        out[name] = going
+    return out
+
+
+def arc_permutation(
+    first: dict[str, bool], second: dict[str, bool], arcs: dict[str, str], draws: int = 20000, seed: str = "r3"
+) -> float:
+    """Two-sided p of the difference in correct answers, flipping the sign of each arc's difference at once."""
+    by_arc: dict[str, int] = defaultdict(int)
+    for qid in first.keys() & second.keys():
+        by_arc[arcs.get(qid, qid)] += int(first[qid]) - int(second[qid])
+    diffs = [d for d in by_arc.values() if d]
+    observed = abs(sum(diffs))
+    if not diffs:
+        return 1.0
+    rng = random.Random(seed)  # noqa: S311  # nosec B311
+    hits = sum(abs(sum(d if rng.random() < 0.5 else -d for d in diffs)) >= observed for _ in range(draws))
+    return (hits + 1) / (draws + 1)
+
+
+def compare(
+    primary: str, rivals: list[str], scored: dict[Key, bool], questions: Iterable[str], arcs: dict[str, str]
+) -> dict[str, Any]:
+    """The pre-registered sequence: wcat-b vs `rivals[0]` at alpha; only if it rejects, the rest with Holm."""
+    asked = sorted(questions)
+    rows = {}
+    for rival in rivals:
+        mine = {q: scored.get((primary, q), False) for q in asked}
+        theirs = {q: scored.get((rival, q), False) for q in asked}
+        b = sum(mine[q] and not theirs[q] for q in asked)
+        c = sum(theirs[q] and not mine[q] for q in asked)
+        rows[rival] = {
+            "n": len(asked),
+            "right": [sum(mine.values()), sum(theirs.values())],
+            "discordant": [b, c],
+            "mcnemar_p": round(mcnemar(b, c), 5),
+            "arc_permutation_p": round(arc_permutation(mine, theirs, arcs, seed=f"{primary}-{rival}"), 5),
+        }
+    first = rivals[0] if rivals else ""
+    primary_rejects = bool(first) and rows[first]["mcnemar_p"] <= ALPHA
+    rest = {r: rows[r]["mcnemar_p"] for r in rivals[1:]}
+    rejected = holm(rest) if primary_rejects else dict.fromkeys(rest, False)
+    for rival in rivals:
+        rows[rival]["rejected"] = primary_rejects if rival == first else rejected[rival]
+        rows[rival]["tested"] = rival == first or primary_rejects
+    return {"primary": first, "alpha": ALPHA, "primary_rejects": primary_rejects, "rows": rows}
+
+
+def confidently_wrong(runs: list[Verdicts]) -> dict[Key, bool]:
+    """Both judges say "wrong" (a concrete invented value) in at least 2 runs."""
+    keys = set().union(*(set(v) for run in runs for v in run.values()))
+    return {
+        key: sum(all((v.get(key) or {}).get("verdict") == "wrong" for v in run.values()) for run in runs)
+        >= RUNS_NEEDED
+        for key in keys
+    }
+
+
+def split_scores(
+    results: list[dict[str, Any]],
+    scored: dict[Key, bool],
+    answerable: set[str],
+    rows: list[str],
+    k: int = 5,
+    wrong: dict[Key, bool] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Per row: answerable right, unanswerable right and confidently wrong apart, right within <= k calls and the
+    evidence seen by call k (from the first run's sessions)."""
+    out: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        mine = [r for r in results if r["row"] == row]
+        asked = {r["question"] for r in mine}
+        ans = asked & answerable
+        una = asked - answerable
+        r3 = {r["question"]: r.get("r3") or {} for r in mine}
+        out[row] = {
+            "answerable": {"n": len(ans), "right": sum(scored.get((row, q), False) for q in ans)},
+            "unanswerable": {
+                "n": len(una),
+                "right": sum(scored.get((row, q), False) for q in una),
+                "confidently_wrong": sum((wrong or {}).get((row, q), False) for q in una),
+            },
+            f"right_within_{k}_calls": sum(
+                scored.get((row, q), False) and (r3.get(q, {}).get("counted", 99) <= k) for q in ans
+            ),
+            f"evidence_seen_by_call_{k}": sum(
+                (r3.get(q, {}).get("evidence_seen_at") or 99) <= k for q in ans
+            ),
+        }
+    return out
+
+
+def joint_problems(maps: list[dict[str, dict[str, str]]], rows: list[str]) -> list[str]:
+    """Every compared row must sit on the same sheet per question in every run (blind-map.json per run)."""
+    problems = []
+    for n, mapping in enumerate(maps, 1):
+        for qid, letters in mapping.items():
+            missing = set(rows) - set(letters.values())
+            if missing:
+                problems.append(f"run {n}, {qid}: {', '.join(sorted(missing))} not on the joint sheet")
+    return problems
+
+
+def third_reads(path: Path) -> dict[Key, str]:
+    """`third-reads.jsonl` beside a run's verdicts: {row, question, verdict, reader, why}, one per settled split."""
+    if not path.exists():
+        return {}
+    out = {}
+    for line in path.read_text().splitlines():
+        if line.strip():
+            item = json.loads(line)
+            out[(item["row"], item["question"])] = item["verdict"]
+    return out

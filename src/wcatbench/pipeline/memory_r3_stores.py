@@ -1,0 +1,583 @@
+"""memory-r3 stores: wcat-b built from the native files, each contestant's store read as stored, and SG-store.
+
+SG-store (runbook "Setup gates", DESIGN 8 C1) for every row before any session, from the store itself:
+
+- coverage: the answerable keys' values in what the store holds (setup_gates, the round-2 rule, bar 90%);
+- volume: the stored text against the corpus, in the row's range;
+- records (C1): every evidence and trap record of the set found in the store, by its text (a shingle match, so a
+  format that wraps or escapes text still matches) or, for an extraction store, by the unit it was added in;
+- oracle (C1): 3 questions, the store searched with the evidence record's own words through the row's real search,
+  must return the evidence for at least 2.
+
+A held-out set writes totals only. A store that cannot be read fails closed.
+"""
+
+from __future__ import annotations
+
+import csv
+import html
+import json
+import mailbox
+import random
+import re
+import shutil
+import subprocess  # nosec B404
+import time
+import zipfile
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from email.message import Message
+from pathlib import Path
+from typing import Any
+
+from loguru import logger
+
+from wcatbench.core.errors import PermanentError
+from wcatbench.core.jail import INSIDE_HOME, Jail
+from wcatbench.pipeline import memory_r2 as r2
+from wcatbench.pipeline import memory_r2_stored as stored_
+from wcatbench.pipeline import memory_r3 as r3
+from wcatbench.pipeline import setup_gates as setup_
+from wcatbench.pipeline.memory_r2_archive import inside_env, load, load_plan
+from wcatbench.stores.wcat import last_json
+
+NATIVE_INSIDE = "/native"
+WCAT_INSIDE = "/opt/wcat"
+NODE_INSIDE = "/opt/node"
+# The export agent's rule: every CLI run in a moved HOME, no D-Bus, UTC (time comes from the files' own offsets).
+BUILD_ENV = inside_env() | {"TZ": "UTC"}
+EMBED_RUNS = 500
+
+
+@dataclass
+class R3WcatBuild:
+    """wcat as a user sets it up from exports: each `imports.json` entry run as written, in order, through the pinned
+    `wcat-wirecat --wcat-dispatch`, then embedded until nothing is left. A status CSV per entry (exit, seconds, the
+    count the CLI reported), so a restart skips what is done."""
+
+    root: Path
+    prefix: Path
+    bin: Path
+    node: Path
+    engines: Path | None = None
+
+    @property
+    def home(self) -> Path:
+        return self.root / "home"
+
+    def jail(self, native: Path, network: bool = False) -> Jail:
+        return Jail(
+            read_only_at=(
+                (self.prefix, WCAT_INSIDE),
+                (self.bin, f"{WCAT_INSIDE}/node_modules/.bin"),
+                (self.node, NODE_INSIDE),
+                (native, NATIVE_INSIDE),
+            ),
+            writable=((self.home, INSIDE_HOME),),
+            workdir=NATIVE_INSIDE,
+            env=BUILD_ENV,
+            network=network,
+        )
+
+    def run(self, native: Path, args: list[str], network: bool = False, timeout: int = 7200) -> tuple[int, dict[str, Any], float]:
+        argv = [f"{WCAT_INSIDE}/node_modules/.bin/wcat-wirecat", "--wcat-dispatch", *args, "--json"]
+        started = time.perf_counter()
+        done = subprocess.run(  # noqa: S603  # nosec B603
+            self.jail(native, network).command(argv),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=timeout,
+        )
+        reply = last_json(done.stdout)
+        if done.returncode and not reply:
+            reply = {"error": (done.stderr or done.stdout)[-400:]}
+        return done.returncode, reply, round(time.perf_counter() - started, 1)
+
+    def build(self, native: Path) -> dict[str, Any]:
+        done = self.root / "built.json"
+        if done.exists():
+            return dict(json.loads(done.read_text()))
+        self.home.mkdir(parents=True, exist_ok=True)
+        # files-cli reads PDFs offline only with the unpdf engine in place; it lands in the store's WireCat folder,
+        # which every session sees through its overlay.
+        engines = self.home / ".local/share/WireCat/engines"
+        if self.engines and self.engines.exists() and not engines.exists():
+            shutil.copytree(self.engines, engines, symlinks=True)
+        status = self.root / "status.csv"
+        logger.info("wcat-b build status file: {}", status)
+        finished = done_entries(status)
+        started = time.perf_counter()
+        entries = [e for e in imports(native) if e.get("command")]
+        steps: list[dict[str, Any]] = []
+        # The embedding model wcat ships with; the only step with network, before any data is in the store.
+        code, reply, seconds = self.run(native, ["models", "download", "embeddinggemma"], network=True)
+        steps.append({"step": "models download embeddinggemma", "exit": code, "seconds": seconds})
+        if code:
+            raise PermanentError(f"wcat models download failed: {json.dumps(reply)[:300]}")
+        with status.open("a", newline="") as handle:
+            writer = csv.writer(handle)
+            if not finished:
+                writer.writerow(["id", "status", "detail", "time"])
+            for n, entry in enumerate(entries, 1):
+                ident = entry_id(n, entry)
+                if ident in finished:
+                    continue
+                row = self.entry(native, entry)
+                steps.append({"id": ident, **row})
+                ok = row["exit"] == 0 and not row.get("error")
+                writer.writerow([ident, "done" if ok else "failed", json.dumps(row)[:500], datetime.now(UTC).isoformat()])
+                handle.flush()
+                if n % 10 == 0 or n == len(entries):
+                    logger.info("wcat-b imports {}/{} in {:.0f} s", n, len(entries), time.perf_counter() - started)
+                if not ok:
+                    raise PermanentError(f"wcat-b import {ident} failed: {json.dumps(row)[:400]}")
+        steps += self.embed(native, entries)
+        built = {
+            "entries": len(entries),
+            "records_expected": sum(len(e.get("records") or []) for e in entries),
+            "steps": steps,
+            "seconds": round(time.perf_counter() - started, 1),
+            "bytes": sum(p.stat().st_size for p in self.root.rglob("*") if p.is_file() and not p.is_symlink()),
+            "at": datetime.now(UTC).isoformat(),
+        }
+        done.write_text(json.dumps(built, ensure_ascii=False, indent=1))
+        return built
+
+    def entry(self, native: Path, entry: dict[str, Any]) -> dict[str, Any]:
+        args = argv_of(entry)
+        until = entry.get("repeat_until") or {}
+        runs, total = 0, 0.0
+        while True:
+            code, reply, seconds = self.run(native, args)
+            runs, total = runs + 1, total + seconds
+            item = reply.get("item") if isinstance(reply.get("item"), dict) else {}
+            if code or not until or all(item.get(k) == v for k, v in until.items()):
+                break
+            if runs >= int(entry.get("max_runs") or 1000):
+                return {"exit": code, "runs": runs, "seconds": round(total, 1), "error": "repeat_until not met"}
+        return {
+            "exit": code,
+            "runs": runs,
+            "seconds": round(total, 1),
+            "kind": entry.get("kind"),
+            "records": len(entry.get("records") or []),
+            "reported": reported_count(reply),
+            "error": str(reply.get("error") or "")[:300] if code else "",
+        }
+
+    def embed(self, native: Path, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Each embed run does a bounded share and says what is left (stores/wcat.py sync), per tg profile, then
+        `wcat sync` for the rest."""
+        out = []
+        profiles = sorted({str(e["profile"]) for e in entries if (e.get("command") or [""])[0] == "tg" and e.get("profile")})
+        commands = [["tg", p, "conversations", "embed", "--timeout", "30m"] for p in profiles]
+        commands.append(["sync", "--timeout", "30m"])
+        for command in commands:
+            for runs in range(1, EMBED_RUNS + 1):
+                code, reply, seconds = self.run(native, command)
+                item = reply.get("item") if isinstance(reply.get("item"), dict) else {}
+                parts = [item, *(v for v in item.values() if isinstance(v, dict))]
+                left = sum(int(p["left"]) for p in parts if isinstance(p.get("left"), int | float))
+                if code:
+                    raise PermanentError(f"wcat {' '.join(command[:3])} exited {code}: {json.dumps(reply)[:300]}")
+                if not left:
+                    out.append({"step": " ".join(command[:-2]), "runs": runs, "last_seconds": seconds})
+                    break
+            else:
+                raise PermanentError(f"wcat {' '.join(command[:3])} still had work left after {EMBED_RUNS} runs")
+        return out
+
+
+def imports(native: Path) -> list[dict[str, Any]]:
+    return list(json.loads((native / "imports.json").read_text()))
+
+
+def argv_of(entry: dict[str, Any]) -> list[str]:
+    """`command` as the export wrote it: `wcat …` loses its first word (the dispatcher is wcat), the others keep it."""
+    command = [str(c) for c in entry["command"]]
+    path = f"{NATIVE_INSIDE}/{entry['path']}" if entry.get("path") else ""
+    filled = [c.replace("{profile}", str(entry.get("profile") or "")).replace("{path}", path) for c in command]
+    return filled[1:] if filled[0] == "wcat" else filled
+
+
+def entry_id(n: int, entry: dict[str, Any]) -> str:
+    return f"{n:04d}:{entry.get('kind')}:{entry.get('account')}:{entry.get('path') or '-'}"
+
+
+def done_entries(status: Path) -> set[str]:
+    if not status.exists():
+        return set()
+    with status.open() as handle:
+        return {row["id"] for row in csv.DictReader(handle) if row.get("status") == "done"}
+
+
+COUNT_KEYS = ("imported", "added", "records", "messages", "created", "count", "total", "inserted")
+
+
+def reported_count(reply: dict[str, Any]) -> int | None:
+    """The record count a CLI reports, wherever its reply keeps it (tg, mail, files and wcat records differ)."""
+    item = reply.get("item") if isinstance(reply.get("item"), dict) else reply
+    for key in COUNT_KEYS:
+        value = item.get(key) if isinstance(item, dict) else None
+        if isinstance(value, int):
+            return value
+        if isinstance(value, dict):
+            nested = [v for v in value.values() if isinstance(v, int)]
+            if nested:
+                return sum(nested)
+    return None
+
+
+# Reading what a store holds.
+
+WORDS = re.compile(r"[0-9a-z]+")
+TAGS = re.compile(r"<[^>]+>")
+VTT_TIME = re.compile(r"^\d\d:\d\d(:\d\d)?\.\d{3} --> .*$", re.M)
+XML_TEXT = re.compile(r"<(?:w:t|a:t|t)(?:\s[^>]*)?>([^<]*)</(?:w:t|a:t|t)>")
+
+
+def words(text: str) -> str:
+    """Lower-case words joined by one space: wrapping, escapes and punctuation stop mattering."""
+    return " ".join(WORDS.findall(html.unescape(text).casefold()))
+
+
+def ooxml_text(data: bytes, member_prefix: str) -> str:
+    """Text runs of a .docx (word/), .xlsx (xl/) or .pptx (ppt/) without python-docx: the parts are XML in a zip."""
+    import io
+
+    out = []
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        for name in sorted(archive.namelist()):
+            if name.startswith(member_prefix) and name.endswith(".xml"):
+                out += XML_TEXT.findall(archive.read(name).decode(errors="replace"))
+    return " ".join(html.unescape(t) for t in out)
+
+
+def pdf_text(path: Path) -> str:
+    done = subprocess.run(  # noqa: S603  # nosec B603
+        ["/usr/bin/pdftotext", "-layout", str(path), "-"], capture_output=True, text=True, timeout=120, check=False
+    )
+    return done.stdout
+
+
+def mail_text(message: Message) -> str:
+    parts = [f"{k}: {v}" for k, v in message.items() if k.lower() in ("from", "to", "cc", "subject", "date")]
+    for part in message.walk():
+        if part.get_content_maintype() == "text":
+            payload = part.get_payload(decode=True)
+            if isinstance(payload, bytes):
+                text = payload.decode(part.get_content_charset() or "utf-8", errors="replace")
+                parts.append(TAGS.sub(" ", text) if part.get_content_subtype() == "html" else text)
+    return "\n".join(parts)
+
+
+def file_items(path: Path, data: bytes | None = None, name: str = "") -> list[str]:
+    """One file's text as a user's tool would read it: mail per message, documents through their XML or pdftotext,
+    zips member by member, everything else as text."""
+    name = name or path.name
+    suffix = Path(name).suffix.lower()
+    data = path.read_bytes() if data is None else data
+    if suffix == ".docx":
+        return [ooxml_text(data, "word/")]
+    if suffix == ".xlsx":
+        return [ooxml_text(data, "xl/")]
+    if suffix == ".pptx":
+        return [ooxml_text(data, "ppt/")]
+    if suffix == ".pdf":
+        return [pdf_text(path)] if path.exists() else []
+    if suffix == ".zip":
+        import io
+
+        out: list[str] = []
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            for member in archive.namelist():
+                if not member.endswith("/"):
+                    out += file_items(path, archive.read(member), member)
+        return out
+    if suffix == ".mbox":
+        return [mail_text(m) for m in mailbox.mbox(str(path), create=False)] if path.exists() else []
+    if b"\0" in data[:4096]:
+        return []
+    text = data.decode(errors="replace")
+    if suffix == ".vtt":
+        text = VTT_TIME.sub(" ", text)
+    if suffix == ".ics":
+        text = text.replace("\r\n ", "").replace("\n ", "").replace("\\n", "\n").replace("\\,", ",")
+    return [text]
+
+
+def tree_items(root: Path) -> list[str]:
+    return [item for path in sorted(p for p in root.rglob("*") if p.is_file()) for item in file_items(path)]
+
+
+def mem0_memories(user: str, account: str) -> list[dict[str, Any]]:
+    """Every memory of the user with its metadata (the unit id each add carried), through Mem0's list call."""
+    from wcatbench.core.secrets import service_key
+    from wcatbench.stores.mem0 import Mem0Store
+
+    store = Mem0Store(api_key=service_key("mem0", account), infer=False)
+    store.open(user, Path("/var/tmp"), datetime.now(UTC))  # nosec B108
+    out: list[dict[str, Any]] = []
+    try:
+        page = 1
+        body = {"filters": {"AND": [{"user_id": user}]}, "show_expired": True}
+        while True:
+            reply = store.api.request("POST", f"/v3/memories/?page={page}&page_size=100", body)
+            out += list(reply.get("results") or [])
+            if not reply.get("next"):
+                return out
+            page += 1
+    finally:
+        store.close()
+
+
+@dataclass
+class Held:
+    """What one contestant stores: text items (for coverage and volume) and, for an extraction store, the units
+    that kept at least one memory (for C1)."""
+
+    exported: setup_.Exported
+    units_kept: set[str] | None = None
+
+
+def exporters(round_: Any, user_of: Callable[[str], tuple[str, str]]) -> dict[str, Callable[[], Held]]:
+    """By row name. gate-key and gate-none have no store (waived by the gate file). `user_of(row)` gives a Mem0
+    row's user and the keyring account of its organisation."""
+
+    def mem0(row: str) -> Held:
+        memories = mem0_memories(*user_of(row))
+        kept = {str((m.get("metadata") or {}).get("rid") or "") for m in memories}
+        return Held(setup_.Exported([str(m.get("memory") or "") for m in memories], "memories through its list call"), kept - {""})
+
+    def openviking() -> Held:
+        from wcatbench.pipeline import memory_r2_openviking as viking
+
+        return Held(stored_.openviking(viking.root_for(f"v3-{round_.size}")))
+
+    return {
+        "wcat-b": lambda: Held(stored_.wcat(round_.wcat_root)),
+        "ceiling": lambda: Held(setup_.Exported(tree_items(round_.ceiling_root()), "files of the export, as read")),
+        "memory-bank-src": lambda: Held(
+            setup_.Exported(
+                tree_items(round_.bank_root()) + tree_items(round_.ceiling_root()),
+                "files of the bank, AGENTS.md and the raw files it refers to",
+            )
+        ),
+        "mem0-default": lambda: mem0("mem0-default"),
+        "mem0-raw": lambda: mem0("mem0-raw"),
+        "openviking-b": openviking,
+    }
+
+
+# C1: records.
+
+SHINGLE = 6
+
+
+def shingles(text: str, n: int = 3) -> list[str]:
+    """Up to `n` runs of six words from the start, middle and end of a record; a short record is one run."""
+    found = text.split()
+    if len(found) <= SHINGLE:
+        return [" ".join(found)] if found else []
+    starts = sorted({0, (len(found) - SHINGLE) // 2, len(found) - SHINGLE})[:n]
+    return [" ".join(found[s : s + SHINGLE]) for s in starts]
+
+
+def record_found(record: str, haystack: str) -> bool:
+    runs = shingles(words(record))
+    return bool(runs) and sum(r in haystack for r in runs) >= min(2, len(runs))
+
+
+def records_of(plan: dict[str, dict[str, Any]]) -> tuple[set[str], set[str]]:
+    evidence = {str(r) for slot in plan.values() for r in slot.get("evidence") or []}
+    traps = {str(r) for slot in plan.values() for r in slot.get("traps") or []}
+    return evidence, traps
+
+
+def record_coverage(
+    held: Held, corpus: dict[str, dict[str, Any]], plan: dict[str, dict[str, Any]], unit_of: dict[str, str]
+) -> dict[str, Any]:
+    """C1: each evidence and trap record of the set in the store. An extraction store (Mem0 at its default) cannot
+    hold a record's words; there a record counts when its add kept a memory."""
+    evidence, traps = records_of(plan)
+    wanted = sorted(evidence | traps)
+    if held.units_kept is not None:
+        found = {r for r in wanted if unit_of.get(r) in held.units_kept}
+        method = "the record's add kept at least one memory"
+    else:
+        haystack = "\n".join(words(i) for i in held.exported.items)
+        found = {r for r in wanted if r in corpus and record_found(str(corpus[r].get("text") or ""), haystack)}
+        method = "three six-word runs of the record's text, two of them in the store"
+    return {
+        "method": method,
+        "evidence": len(evidence),
+        "evidence_found": len(evidence & found),
+        "traps": len(traps),
+        "traps_found": len(traps & found),
+        "missing": sorted(set(wanted) - found),
+        "ok": found >= set(wanted) and bool(wanted),
+    }
+
+
+# C1: oracle queries.
+
+STOP_WORDS = frozenset(
+    "the a an and or of to in on at for with is are was were be been it this that i you we they he she my our your "
+    "me us them his her their its as by from not no yes so but if then than there here what when who how can will "
+    "just ok okay do did does have has had".split()
+)
+
+
+def oracle_query(record: str, size: int = 8) -> str:
+    """The evidence record's own words: its first `size` content words, as a user would paste a phrase."""
+    return " ".join([w for w in words(record).split() if w not in STOP_WORDS][:size])
+
+
+def pick_oracles(plan: dict[str, dict[str, Any]], seed: str, n: int = 3) -> list[str]:
+    """Answerable keys from different arcs, by seed."""
+    answerable = sorted(q for q, s in plan.items() if s.get("type") != "unanswerable" and s.get("evidence"))
+    random.Random(seed).shuffle(answerable)  # noqa: S311  # nosec B311
+    out, arcs = [], set()
+    for qid in answerable:
+        arc = plan[qid].get("arc")
+        if arc in arcs and arc is not None:
+            continue
+        out.append(qid)
+        arcs.add(arc)
+        if len(out) == n:
+            break
+    return out
+
+
+def grep_files(items: list[str], query: str) -> str:
+    """A keyword search over files, as `rg -i` with every word would find: the items holding all query words."""
+    needed = query.split()
+    return "\n".join(i for i in (words(x) for x in items) if all(f" {w} " in f" {i} " for w in needed))
+
+
+def oracle(
+    search: Callable[[str], str],
+    plan: dict[str, dict[str, Any]],
+    corpus: dict[str, dict[str, Any]],
+    seed: str,
+    held_units: Callable[[str], set[str]] | None = None,
+    unit_of: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """3 queries; a query passes when its search output holds any of its key's evidence records (by text, or for an
+    extraction store by unit id). Passes at 2 of 3."""
+    rows = []
+    for qid in pick_oracles(plan, seed):
+        records = [corpus[r] for r in plan[qid]["evidence"] if r in corpus]
+        if not records:
+            continue
+        query = oracle_query(str(records[0].get("text") or ""))
+        output = search(query)
+        if held_units is not None and unit_of is not None:
+            units = held_units(output)
+            hit = any(unit_of.get(r["id"]) in units for r in records)
+        else:
+            haystack = words(output)
+            hit = any(record_found(str(r.get("text") or ""), haystack) for r in records)
+        rows.append({"question": qid, "query_words": len(query.split()), "hit": hit, "output_chars": len(output)})
+    hits = sum(r["hit"] for r in rows)
+    return {"queries": rows, "hits": hits, "ok": len(rows) >= 3 and hits >= 2}
+
+
+def rids(output: str) -> set[str]:
+    """The unit ids in a Mem0 search's JSON (memory_r3_rivals.mem0_search)."""
+    try:
+        return {str(item.get("rid")) for item in json.loads(output) if item.get("rid")}
+    except (json.JSONDecodeError, AttributeError, TypeError):
+        return set()
+
+
+def wcat_search(round_: Any) -> Callable[[str], str]:
+    """`wcat search` in a session's own jail, on the build's HOME, as the agent runs it."""
+
+    def search(query: str) -> str:
+        home = round_.stores / "wcat-b" / "homes" / "wcat-b"
+        jail = round_.wcat_jail(home)
+        done = subprocess.run(  # noqa: S603  # nosec B603
+            jail.command([f"{r2.LAUNCHER_INSIDE}/wcat", "search", query, "--limit", "10"]),
+            capture_output=True,
+            text=True,
+            timeout=600,
+            check=False,
+        )
+        return done.stdout
+
+    return search
+
+
+def sg_store(
+    round_: Any,
+    rows: list[str],
+    config: setup_.GateConfig,
+    into: Path,
+    heldout: bool,
+    searches: dict[str, Callable[[str], str]] | None = None,
+    user_of: Callable[[str], tuple[str, str]] | None = None,
+) -> dict[str, Any]:
+    """SG-store for each row: coverage and volume (setup_gates), records and oracle (C1). Writes one file per row
+    and `sg-store.json`; a held-out set keeps totals only."""
+    dataset = round_.dataset
+    corpus_rows = load(dataset)
+    corpus = {str(r["id"]): r for r in corpus_rows}
+    texts = setup_.corpus_texts(corpus_rows)
+    plan = load_plan(dataset)
+    found_needles = setup_.needles(plan, texts)
+    characters = sum(len(t) for t in texts.values())
+    unit_of = unit_ids(corpus_rows)
+    readers = exporters(round_, user_of or (lambda row: (row, "")))
+    into.mkdir(parents=True, exist_ok=True)
+    out: dict[str, Any] = {}
+    for row in rows:
+        held, why = None, ""
+        if row in readers:
+            try:
+                held = readers[row]()
+            except Exception as error:  # noqa: BLE001  # an unreadable store fails its gate, it does not crash
+                why = f"{type(error).__name__}: {error}"[:300]
+        result = setup_.judge_store(row, found_needles, held.exported if held else None, characters, config, why)
+        records = record_coverage(held, corpus, plan, unit_of) if held else {"ok": False, "missing": [], "method": why}
+        search = (searches or {}).get(row)
+        if search is None and held is not None and held.units_kept is None:
+            items = held.exported.items
+
+            def search(query: str, items: list[str] = items) -> str:
+                return grep_files(items, query)
+
+        by_unit = (rids, unit_of) if held is not None and held.units_kept is not None else (None, None)
+        seed = f"{dataset.name}-{row}"
+        checked = oracle(search, plan, corpus, seed, *by_unit) if search and held else {"ok": False, "queries": []}
+        gates = result["gates"]
+        gates["records"] = {
+            "ok": bool(records["ok"]),
+            "detail": f"{records.get('evidence_found', 0)} of {records.get('evidence', 0)} evidence and "
+            f"{records.get('traps_found', 0)} of {records.get('traps', 0)} trap records ({records['method']})",
+        }
+        gates["oracle"] = {
+            "ok": bool(checked["ok"]),
+            "detail": f"{checked.get('hits', 0)} of {len(checked['queries'])} oracle queries returned the evidence",
+        }
+        for name in ("records", "oracle"):
+            reason = config.waiver(row, name)
+            if not gates[name]["ok"] and reason:
+                gates[name] |= {"ok": True, "waived": reason}
+        result["passed"] = all(g["ok"] for g in gates.values())
+        result["records"] = {k: v for k, v in records.items() if not (heldout and k == "missing")}
+        result["oracle"] = {k: v for k, v in checked.items() if not (heldout and k == "queries")}
+        setup_.write_coverage(result, into / f"{row}.json", heldout)
+        out[row] = {k: v for k, v in result.items() if k not in ("per_key", "records", "oracle")}
+        print(setup_.summary(result))
+    summary = {"gate": "SG-store", "rows": out, "passed": all(r["passed"] for r in out.values()), "heldout": heldout}
+    (into / "sg-store.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1))
+    return summary
+
+
+def unit_ids(corpus: list[dict[str, Any]]) -> dict[str, str]:
+    """Record id to the id of the add it went in with (memory_r3.units, the `rid` each Mem0 add carries)."""
+    return {r: u["id"] for u in r3.units(corpus) for r in u["records"]}
