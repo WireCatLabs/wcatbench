@@ -111,6 +111,15 @@ def describe_answers() -> None:
         append_record(small["size_dir"], record("acacacacac", "CARD PAYMENT", kind="payment", metadata=meta))
         assert any("acacacacac" in p for p in problems("A1", small))
 
+    def it_a1_counts_a_date_outside_evidence_only_beside_its_subject(small: dict[str, Path]) -> None:
+        apart = "the boiler is fine now. Separately, lunch on 14 March?"
+        append_record(small["size_dir"], record("adadadadad", apart))
+        out = run("A1", small)
+        assert not [p for p in out["problems"] if "adadadadad" in p]
+        assert out["value"]["weak_value_hits_outside_evidence (reported)"] >= 1
+        append_record(small["size_dir"], record("aeaeaeaeae", "the boiler visit is on 14 March after all"))
+        assert any("aeaeaeaeae" in p for p in problems("A1", small))
+
     def it_a4_finds_a_value_outside_its_subject_range(small: dict[str, Path]) -> None:
         path = small["sealed"] / "ledger.jsonl"
         rows = [json.loads(line) for line in path.read_text().splitlines()]
