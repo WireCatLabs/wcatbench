@@ -68,6 +68,16 @@ def spoken_forms(kind: str, item: Any) -> list[str]:
     return [f"{weekday[:3]} {ordinal}", f"{weekday} {ordinal}", f"{weekday} the {ordinal}"]
 
 
+def superseded_since(data: Round, fact: dict[str, Any]) -> datetime | None:
+    """When a superseded value stopped being current: the first record of the fact that replaced it. Amendment
+    2026-12-04 (lead): an old status said before then is history, not a leak; after it, it is presented as current."""
+    successor = fact.get("superseded_by")
+    if fact.get("status") != "superseded" or not successor:
+        return None
+    times = [when(data.records[r]) for r in data.records_by_fact.get(str(successor), []) if r in data.records]
+    return min(times) if times else None
+
+
 def bare_ordinal_holds(data: Round, rids: list[str], item: Any) -> bool:
     """Amendment 2026-12-04 (round 10): "the 12th" in an evidence record holds the key date when the next 12th after
     the record's own date, within 31 days, is that date."""
@@ -202,6 +212,7 @@ def a1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
     index = Index(data)
     problems: list[str] = []
     weak_hits: Counter[str] = Counter()
+    stale_hits: Counter[str] = Counter()
     checked = 0
     for fact in data.key_facts():
         checked += 1
@@ -227,12 +238,20 @@ def a1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
             other = data.facts[fid]
             subject = str(other.get("subject"))
             kind = (other.get("value") or {}).get("type")
-            for forms in data.value_forms(other):
+            items = data.value_forms(other)
+            since = superseded_since(data, other)
+            for forms in items:
                 strong = [f for f in forms if not text.weak(f)]
                 for rid in index.mentioning(subject) - allowed:
                     if strong and index.own_holds(rid, strong):
+                        if since and when(data.records[rid]) < since:
+                            stale_hits[fact["fact"]] += 1
+                            continue
                         firm = index.named(rid, subject)
-                        loose = index.sentence_only(rid, kind, forms)
+                        # Amendment 2026-12-04: one item of a list ("waterproof jacket") is not the list; it counts
+                        # at record level only with a second item beside it.
+                        single = len(items) > 1 and sum(index.own_holds(rid, f) for f in items) < 2
+                        loose = index.sentence_only(rid, kind, forms) or single
                         if (loose or not firm) and not index.same_sentence(rid, subject, strong):
                             weak_hits[fact["fact"]] += 1
                             continue
@@ -241,7 +260,11 @@ def a1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
                         )
                     elif not strong and index.holds(rid, forms):
                         weak_hits[fact["fact"]] += 1
-    value = {"facts_checked": checked, "weak_value_hits_outside_evidence (reported)": sum(weak_hits.values())}
+    value = {
+        "facts_checked": checked,
+        "weak_value_hits_outside_evidence (reported)": sum(weak_hits.values()),
+        "stale_values_from_before_their_successor (reported)": sum(stale_hits.values()),
+    }
     return write(data, result("A1", not problems, 0, value, checked, problems))
 
 

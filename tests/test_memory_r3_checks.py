@@ -137,8 +137,24 @@ def describe_answers() -> None:
     def it_a1_counts_a_first_name_only_beside_the_subject_and_a_full_name_anywhere(small: dict[str, Path]) -> None:
         append_record(small["size_dir"], record("a7a7a7a7a7", "the club dinner menu is out. Priya says hi"))
         assert not [p for p in problems("A1", small) if "a7a7a7a7a7" in p]
-        append_record(small["size_dir"], record("a8a8a8a8a8", "the club dinner menu is out. Priya Shah says hi"))
+        both = "the club dinner menu is out. Priya Shah says hi, and so does Sam Holt"
+        append_record(small["size_dir"], record("a8a8a8a8a8", both))
         assert any("a8a8a8a8a8" in p for p in problems("A1", small))
+
+    def it_a1_counts_one_list_item_only_beside_the_subject(small: dict[str, Path]) -> None:
+        append_record(small["size_dir"], record("a9a9a9a9a9", "the club dinner menu is out. Priya Shah says hi"))
+        assert not [p for p in problems("A1", small) if "a9a9a9a9a9" in p]
+        append_record(small["size_dir"], record("a9a9a9a9a8", "Priya Shah is coming to the club dinner"))
+        assert any("a9a9a9a9a8" in p for p in problems("A1", small))
+
+    def it_a1_reports_an_old_value_said_before_its_correction_and_fails_it_after(small: dict[str, Path]) -> None:
+        old = "the kitchen quote is £4,800 so far"
+        append_record(small["size_dir"], record("b1b1b1b1b1", old, timestamp="2026-01-10T10:00:00+00:00"))
+        out = run("A1", small)
+        assert not [p for p in out["problems"] if "b1b1b1b1b1" in p]
+        assert out["value"]["stale_values_from_before_their_successor (reported)"] >= 1
+        append_record(small["size_dir"], record("b1b1b1b1b2", old, timestamp="2026-10-10T10:00:00+01:00"))
+        assert any("b1b1b1b1b2" in p for p in problems("A1", small))
 
     def it_a1_reads_the_12th_as_the_key_date_only_when_it_is_the_next_12th(small: dict[str, Path]) -> None:
         rows = read_corpus(small["size_dir"])
