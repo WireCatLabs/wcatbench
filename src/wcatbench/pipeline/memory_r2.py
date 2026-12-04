@@ -495,8 +495,8 @@ class R2Round:
     def session(self, row: Row, qid: str) -> dict[str, Any]:
         trial = self.trial(row, qid)
         done_file = trial / "result.json"
-        if done_file.exists():
-            cached = dict(json.loads(done_file.read_text()))
+        cached = dict(json.loads(done_file.read_text())) if done_file.exists() else None
+        if cached and not killed(cached):
             saved = trial / "system-prompt.txt"
             if cached.get("inputs") and saved.exists():
                 cached["inputs"]["system_prompt_sha256"] = prompts_digest(saved.read_text().split("\n\n=====\n\n"))
@@ -724,6 +724,14 @@ def available_gb() -> float:
         if line.startswith("MemAvailable:"):
             return int(line.split()[1]) / 1024 / 1024
     return 0.0
+
+
+def killed(result: dict[str, Any]) -> bool:
+    """Hermes ended by a signal from outside: a stop of the stage (the retest watcher pauses Hindsight this way) or
+    the OOM killer. The harness's failure, not the agent's answer, so the session runs again. Our own timeout leaves
+    no exit code (Outcome.TIMEOUT)."""
+    code = result.get("exit")
+    return result.get("outcome") == Outcome.ERROR.value and isinstance(code, int) and code < 0
 
 
 def quota_refused(trial: Path) -> bool:

@@ -547,6 +547,22 @@ def describe_round():
         assert round_.go(["gate-key"], ["q2"])[0]["finished"] == results[0]["finished"]
         assert len(agent.prompts) == 2
 
+    def it_runs_again_a_session_killed_by_a_stop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(memory_r2, "install_tools", list)
+        monkeypatch.setattr(memory_r2, "RUNS", tmp_path / "runs")
+        monkeypatch.setattr(memory_r2, "STORES", tmp_path / "stores")
+        monkeypatch.setattr(memory_r2, "guard_disk", lambda: None)
+        monkeypatch.setattr(memory_r2, "guard_spend", lambda: None)
+        agent = FakeAgent()
+        round_ = memory_r2.R2Round(dataset=FIXTURE, size="fixture", agent=agent)
+        round_.go(["gate-key"], ["q2"])
+        trial = round_.trial(memory_r2.ROWS["gate-key"], "q2")
+        stopped = json.loads((trial / "result.json").read_text()) | {"outcome": "error", "exit": -15}
+        (trial / "result.json").write_text(json.dumps(stopped))
+        assert round_.go(["gate-key"], ["q2"])[0]["outcome"] == "completed"
+        assert len(agent.prompts) == 2
+        assert len(list(trial.parent.glob("q2.aborted-*"))) == 1
+
 
 def describe_wcat_build():
     def it_builds_the_store_in_the_jail_with_session_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
