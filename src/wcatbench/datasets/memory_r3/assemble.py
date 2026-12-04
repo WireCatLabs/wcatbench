@@ -28,6 +28,7 @@ from wcatbench.datasets.memory_r3 import sealed_dir, write_sealed
 if TYPE_CHECKING:
     from wcatbench.datasets.memory_r3.write import Context
 
+STRAIGHT = {0x2019: "'", 0x2018: "'", 0x201C: '"', 0x201D: '"'}
 SLOT_FIELDS = (
     "to",
     "cc",
@@ -182,7 +183,7 @@ class Assembler:
         self.uncarried = 0
         # A reply's "> " block repeats the record it quotes; lead ruling 2026-12-04: that reply is evidence too.
         self.quotes: dict[str, str] = {}
-        self.carried: dict[str, str] = {}
+        self.carried: dict[str, list[str]] = {}
 
     # ---- helpers -------------------------------------------------------------------------------------------------
     def draw(self, *tag: Any) -> random.Random:
@@ -201,6 +202,13 @@ class Assembler:
             return str(found)
         local = re.sub(r"[^a-z]+", ".", self.name(pid).lower()).strip(".") or "someone"
         return f"{local}@mailbox.example"
+
+    @staticmethod
+    def typed(text: str) -> str:
+        """The writer's long dash and curly apostrophes came in some batches and not others, so a curly "'s" marked
+        evidence in WhatsApp (GV-1 style, round 11). Straight ones also keep names like O'Brien matching."""
+        text = text.replace(" — ", " - ").replace("—", "-")
+        return text.translate(STRAIGHT)
 
     def base(
         self,
@@ -236,7 +244,7 @@ class Assembler:
             "account": spec["account"],
             "timestamp": slot["time"],
             # The writer's long dash sat in evidence more than in other text (a GV-1 style n-gram); people type "-".
-            "text": text.replace(" — ", " - ").replace("—", "-") if writer != "script" else text,
+            "text": self.typed(text) if writer != "script" else text,
             "author": author,
             "author_id": slot["author"],
             "source": source,
@@ -564,9 +572,9 @@ class Assembler:
             if slot.get("copy_of_slot") is not None:
                 meta["copy_of"] = spec["slots"][slot["copy_of_slot"]]["id"]
                 rec["text"] = first
-            if slot["slot"] > 0:
-                # A later version keeps most of the first one's values (r3-checks A1: tenancy rent restated untagged).
-                self.carried[slot["id"]] = spec["slots"][0]["id"]
+            # Every version is an edit of one written text, so each holds most values of the others (r3-checks A1:
+            # tenancy rent restated untagged, the boiler date in two versions).
+            self.carried[slot["id"]] = [s["id"] for s in spec["slots"] if s["id"] != slot["id"]]
             out.append(rec)
         return out
 
@@ -884,12 +892,19 @@ def run(ctx: Context, out_root: Path, pilot: bool, seed: int) -> dict[str, Any]:
     tags += quote_tags(asm.quotes, tags, ids)
     text_of = {r["id"]: str(r.get("text") or "") for r in records}
     tagged = {(t["record"], t["fact"]) for t in tags}
-    tags += [
-        t
-        for t in quote_tags(asm.carried, tags, ids)
-        if (t["record"], t["fact"]) not in tagged
-        and has_value(text_of[t["record"]], ctx.facts[t["fact"]]["value"], ctx, fixed=True)
-    ]
+    by_record: dict[str, set[str]] = defaultdict(set)
+    for t in tags:
+        if t["role"] != "background":
+            by_record[t["record"]].add(t["fact"])
+    for record, siblings in sorted(asm.carried.items()):
+        if record not in ids:
+            continue
+        for sibling in siblings:
+            for fact in sorted(by_record[sibling]):
+                value = ctx.facts[fact]["value"]
+                if (record, fact) not in tagged and has_value(text_of[record], value, ctx, fixed=True):
+                    tags.append({"record": record, "fact": fact, "role": "copy_of", "copy_of": sibling})
+                    tagged.add((record, fact))
     written_dir = out_root / "written"
     written_dir.mkdir(parents=True, exist_ok=True)
     (written_dir / "records.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records))

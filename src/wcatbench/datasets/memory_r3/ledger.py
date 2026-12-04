@@ -1450,9 +1450,28 @@ class Ledger:
                 extra += 1
         mail = self.pilot_human_mail(chosen)
         chosen |= mail
+        chosen |= self.pilot_keyed_share(chosen)
         for spec in self.units:
             spec["pilot"] = spec["unit"] in chosen
         return {"keys": keys, "units": len(chosen), "ten_x_only": extra, "gv_human_mail": len(mail)}
+
+    def pilot_keyed_share(self, chosen: set[str]) -> set[str]:
+        """Round 11's pilot had 28 payments and none with a key fact while full 1x has 44 key statements on payments,
+        so "card" read as noise in GV-1. Each kind gets at least the share of keyed units it has at full 1x."""
+        draw = random.Random(f"{self.seed}:pilot-keyed")  # noqa: S311  # nosec B311
+        keyed = {
+            st["unit"] for f in self.facts if f["key_eligible"] and f["shape"] != "background" for st in f["statements"]
+        }
+        added: set[str] = set()
+        kinds = sorted({u["kind"] for u in self.units} - {"mail"})
+        for kind in kinds:
+            full = [u for u in self.units if u["kind"] == kind and "1x" in u["sizes"]]
+            have = [u for u in full if u["unit"] in chosen]
+            share = sum(u["unit"] in keyed for u in full) / max(1, len(full))
+            want = round(share * len(have)) - sum(u["unit"] in keyed for u in have)
+            options = sorted(u["unit"] for u in full if u["unit"] in keyed and u["unit"] not in chosen)
+            added |= set(draw.sample(options, max(0, min(want, len(options)))))
+        return added
 
     def pilot_human_mail(self, chosen: set[str]) -> set[str]:
         """GV-1 on human mail needs more than the ~10 threads a 5 % sample gives (one big fact-free thread decided
