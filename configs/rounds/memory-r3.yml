@@ -122,16 +122,18 @@ amendments:
 
 contestant:
   wcat:
-    package: "@wirecat/wirecat@3.10.21"
-    frozen_from: >-
-      the 1x store build (the lead's freeze; latest on npm at that moment). 3.10.21 is a placeholder: on 2026-12-04
-      npm has 3.10.22 with cli-core 3.12.5; the brief prefers the first release that depends on cli-core 3.12.8 or
-      later (fixes BUG-5). WCATBENCH_R3_WCAT_VERSION selects the install; the lead fills the number here at the
-      freeze.
-    tools: {tg-cli: 0.144.3, mail-cli: 0.43.3, files-cli: 0.6.6, whatsapp-cli: 0.55.2, slack-cli: 0.8.1, zoom-cli: 0.86.7}
-    install: ~/.cache/wcat-bench2/tools/wcat-3.10.21 (shared with the export agent, never rewritten); the harness
-      mounts relocated copies of its .bin wrappers (tools/r3/wcat-3.10.21-bin) over /opt/wcat/node_modules/.bin
-    engines: tools/wcat-3.10.21-engines (unpdf), copied into the store's WireCat folder before the first import
+    package: "@wirecat/wirecat@3.10.24"
+    frozen: >-
+      2026-12-04, before any store build (lead, AM-1's version X). wcat-b's 1x store, held-out batches 1 and 2 and
+      10x all run on 3.10.24; a later version on the held-out set is dev history (DESIGN 7.2).
+      WCATBENCH_R3_WCAT_VERSION defaults to it.
+    tools: >-
+      files-cli 0.6.8; every CLI's version is in the install's pins.json (r3-export), which is the record of truth and
+      is copied into each store's built.json at the build.
+    install: ~/.cache/wcat-bench2/tools/wcat-3.10.24, installed by r3-export (shared, never rewritten); the harness
+      mounts relocated copies of its .bin wrappers (tools/r3/wcat-3.10.24-bin) over /opt/wcat/node_modules/.bin
+    engines: tools/wcat-3.10.24-engines (unpdf) when r3-export provides it, copied into the store's WireCat folder
+      before the first import
     embedding_model: embeddinggemma (wcat models download, the build's only network step)
     store: stores/v3/<size>/wcat-b/store, built by memory_r3_stores.R3WcatBuild from native/<size>/imports.json,
       entries run in list order as the export wrote them, in a jail with no network, TZ=UTC, D-Bus disabled
@@ -156,12 +158,13 @@ prompt:
 
 rows:
   wcat-b:
-    memory: wcat 3.10.21 over the native imports (DESIGN 3), its own skill (`wcat skill install --for all`)
+    memory: wcat 3.10.24 over the native imports (DESIGN 3), its own skill (`wcat skill install --for all`)
     ranked: true
     note: >-
-      wcat 3.10.21's `wcat search` has no Slack provider, so the session may run the CLIs the store was built with
-      (wcat, slk, tg, mail, files, zm); each call counts as a memory call (lead, 2026-12-04). The gap is a WireCat
-      finding, reported. The tool sentence names `wcat` only, as WireCat ships.
+      Changed at the 3.10.24 freeze: Slack is now in `wcat search all`. The session still may run the CLIs the store
+      was built with (wcat, slk, tg, mail, files, zm) with their read verbs as shipped; the skill decides which it
+      uses. Each call counts as a memory call (lead, 2026-12-04). The tool sentence names `wcat` only, as WireCat
+      ships.
   mem0-default:
     memory: >-
       Mem0 hosted, free plan, at its documented default: extraction on (infer=True), Mem0's own model (a fresh
@@ -309,15 +312,24 @@ mem0_budget:
     (search only, or also get and list): SG-store's list call (one per 100 memories) is budgeted as retrievals to be
     safe. docs.mem0.ai/platform/features/byok: without a key adds run on "Mem0's default model" (not named).
   org:
-    ruling: owner, 2026-12-04 (option B, relayed by the lead; supersedes the one-org plan of the same day)
+    ruling: owner, 2026-12-04 (option B, then a BYOM model key; relayed by the lead)
     what: >-
-      A NEW org at Mem0's true defaults: no BYOK key, no custom instructions. The owner puts its key into the keyring
-      entry the harness already reads (service mem0, account wirecat). mem0-default builds there and runs batch 1.
-      The old org is left as it is: nothing in it is deleted.
-    batch_2: >-
-      Decided by timing, written as an amendment before the batch-2 Mem0 run: on the same store after the org's
-      monthly read reset (no change), or, if batch 2 cannot wait for it, on a second new org with a rebuilt store,
-      labelled as a deviation (build variance enters the batch-2 Mem0 row; the report says so).
+      A NEW org, no custom instructions, with the owner's own model key (BYOM; the owner is choosing the model,
+      likely Anthropic or OpenAI). Its API key is in the keyring entry the harness reads (service mem0, account
+      wirecat). One org serves the build, pilot, dev, batch 1, batch 2 and later 10x. The old org is left as it is:
+      nothing in it is deleted.
+    check: >-
+      bin/mem0-org-check (the owner runs it: the harness agents may not run secret-tool) reads the key in-process and
+      prints only whether it resolves and the counts of users and memories; custom instructions and the BYOM model
+      are read in Mem0's dashboard.
+    label: >-
+      With a BYOM key the row is no longer "Mem0's own model": the report names the model the owner sets, and the
+      row keeps the name mem0-default only for "no custom instructions, extraction on" (an amendment records the
+      model before the build).
+    cost: >-
+      Extraction runs on the owner's key, billed per token by its provider. Round 2 measured $0.0109 a unit with
+      deepseek-v4.1-flash (AM-19); a frontier model costs more. Per the benchmark runbook the cost of the 1x build
+      (2,971 adds) is measured on a 20-unit pilot and told to the owner before the full build.
     v2_rows_note: >-
       For the v2 page (from round 2's config and build records, 2026-12-04; Mem0's settings were not read through the
       API): mem0-b ran on raw adds (infer=False) in the old org. Its 1x store was built 2026-12-01, its 10x store
@@ -330,21 +342,29 @@ mem0_budget:
     The old org: over its memory count in round 2 (15,122 of 10,000 on 2026-12-01), BYOK set to an OpenRouter model
     (round 2 AM-19), project custom instructions set. Not used in round 3.
   adds_1x: >-
-    about 2,400 adds (one per v3 unit; estimate from DESIGN 1.3: about 1,040 automated-mail threads, 150 human
-    threads, 430 chat-days, 70 calendar units, 150 call-log days, 290 statement days, 250 documents, transcripts,
-    notes and tasks). Exact count: `round.py mem0-plan` on the real corpus. mem0-raw, if it runs, adds the same
-    2,400 again in the same org (another user): 4,800 of 10,000.
-  adds_10x: about 17,000 adds, over one org's 10,000 a month; split over two calendar months or a second org
+    2,971 adds, exact, one per unit of the generator's specs (sealed/specs.jsonl, 2026-12-04; no unit has over 30
+    records, so none is split): mail 1,245, document 288, task 288, payment 260, message 257, calendar 230, transcript
+    188, call 127, note 88. `round.py mem0-plan` counts the same on a written corpus; on the pilot 1x it gives 191
+    adds (mail 105, message 23, payment 14, document 13, task 13, calendar 7, transcript 7, call 6, note 3).
+    mem0-raw, if it runs, adds the same again under another user.
+  adds_10x: >-
+    13,604 adds, exact from the specs (mail 7,512, message 2,124, task 1,000, document 674, call 638, payment 560,
+    note 500, transcript 300, calendar 296). 1x and 10x together 16,575, inside the 50,000 a month.
+  add_size: >-
+    Mem0's known add limits (round 2's 400 replies): 30 messages per add, which units are split at (none needs it),
+    and 2,000 characters of metadata as escaped JSON (the largest on the pilot is 221). Mem0's docs state no limit on
+    a message's length. On the pilot the largest message is 18,088 characters and the largest add 42,965; 5 messages
+    are over 10,000 (documents and transcripts). No chunking is planned; if an add is refused for size, the build
+    log shows it and the unit is split by record (an amendment).
   reads_1x: >-
     SG-store about 73 per stage that runs it (3 oracle searches plus the windowed export: 70 list calls at 2,400
     memories, measured on a fake with the archive's date spread, tests/test_memory_r3.py); 4 stages (pilot, dev,
     batch 1, batch 2) about 290. Pilot about 10, dev about 290 (70 x 4.1), held-out about 860 (210 x 4.1). About
     1,450 reads in all; batch 1's held-out sessions alone are about 580.
   verdict: >-
-    The new org's free plan: 10,000 adds and 1,000 reads a month for 30 days from sign-up. The build (about 2,400
-    adds), pilot, SG-store, dev and batch 1 fit about 1,000 reads with care; batch 2 (about 290 more) waits for the
-    monthly reset or goes to a second new org (`org.batch_2`). Build only once the 1x corpus is frozen, so the 30
-    days are not spent waiting; 10x (about 17,000 adds) does not fit one org's month.
+    With a BYOM key the plan gives 50,000 adds and 10,000 reads a month (mem0.ai/pricing, read 2026-12-04). One org
+    holds everything: 1x and 10x adds (16,575) and about 1,450 reads at 1x, about 2,900 with 10x's stages. No read
+    reset and no second org are needed, unless bin/mem0-org-check shows the org is not new and empty.
 
 openviking_build:
   timed_pilot: round.py openviking-pilot builds the first 40 units into stores/v3-pilot, times it and extrapolates

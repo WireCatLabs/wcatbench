@@ -102,15 +102,37 @@ def mem0_search(dataset: Path, row: str) -> Callable[[str], str]:
     return search
 
 
+# With the owner's own model key (BYOM), from mem0.ai/pricing read 2026-12-04.
+MEM0_PLAN_ADDS = 50_000
+MEM0_PLAN_READS = 10_000
+
+
 def mem0_plan(dataset: Path) -> dict[str, Any]:
-    """Adds a build would send, against the plan's limits (round config `mem0_budget`)."""
+    """Adds a build would send, per kind, against the plan's limits (round config `mem0_budget`), and the sizes that
+    meet Mem0's known add limits: 30 messages per add (units are split there) and 2,000 characters of metadata as
+    escaped JSON (round 2's 400 replies). Mem0 documents no limit on a message's length; the largest are reported."""
     found = r3.units(archive.load(dataset))
+    by_kind: dict[str, dict[str, int]] = {}
+    for unit in found:
+        cell = by_kind.setdefault(str(unit["metadata"]["kind"]), {"adds": 0, "split_parts": 0, "records": 0})
+        cell["adds"] += 1
+        cell["records"] += len(unit["records"])
+        cell["split_parts"] += int(len(unit["records"]) == mem0_.MAX_MESSAGES)
+    message_chars = [len(m["content"]) for u in found for m in u["messages"]]
+    add_chars = [sum(len(m["content"]) for m in u["messages"]) for u in found]
+    metadata = [len(json.dumps(u["metadata"])) for u in found]
     return {
         "adds": len(found),
         "records": sum(len(u["records"]) for u in found),
-        "plan_adds_first_30_days": 10_000,
-        "plan_reads_first_30_days": 1_000,
-        "fits_adds": len(found) <= 10_000,
+        "by_kind": dict(sorted(by_kind.items())),
+        "largest_message_chars": max(message_chars, default=0),
+        "messages_over_10000_chars": sum(c > 10_000 for c in message_chars),
+        "largest_add_chars": max(add_chars, default=0),
+        "largest_metadata_json_chars": max(metadata, default=0),
+        "metadata_over_2000": sum(m > 2_000 for m in metadata),
+        "plan_adds_a_month": MEM0_PLAN_ADDS,
+        "plan_reads_a_month": MEM0_PLAN_READS,
+        "fits_adds": len(found) <= MEM0_PLAN_ADDS,
     }
 
 
@@ -162,7 +184,10 @@ def owner(world: Path) -> tuple[str, str]:
     for name in ("world.json", "roster.json"):
         path = world / name
         if path.exists():
-            found = json.loads(path.read_text()).get("owner") or {}
+            data = json.loads(path.read_text())
+            found = data.get("owner") or {}
+            if isinstance(found, str):
+                found = next((p for p in data.get("people") or [] if p.get("id") == found), {})
             if isinstance(found, dict) and found.get("name"):
                 return str(found["name"]), {"f": "her", "m": "his"}.get(str(found.get("gender")), "their")
     raise FileNotFoundError(f"no owner in {world}/world.json or roster.json")
