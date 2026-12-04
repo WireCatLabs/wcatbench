@@ -102,6 +102,8 @@ class Profile:
         return [str(self.tools / "node_modules/.bin/wcat-wirecat"), "--wcat-dispatch", *rest]
 
     def run(self, command: list[str], timeout: int = 1800) -> Call:
+        # No `--credential-storage file`: import, config and sync verbs refuse it as an unknown option (3.10.21); no
+        # run here signs in, and the jail has no session bus, so the keyring is out of reach anyway.
         args = [*command, "--json"] if "--json" not in command else command
         started = time.perf_counter()
         done = subprocess.run(  # noqa: S603  # nosec B603

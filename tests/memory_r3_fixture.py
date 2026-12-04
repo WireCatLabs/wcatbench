@@ -644,6 +644,23 @@ def added_10x() -> list[dict[str, Any]]:
                 },
             },
         ),
+        # An added file named like a 1x one and older: the 1x file must keep its name at 10x.
+        rec(
+            "2c3d4e5f6a",
+            "u-document-41",
+            "document",
+            "local",
+            "local",
+            "2026-02-20T18:00:00+00:00",
+            "# Kitchen quotes\n\nAn older list from the first visit.",
+            size="10x",
+            metadata={
+                "subject": "Kitchen quotes",
+                "format": "docx",
+                "version_label": "draft",
+                "native": {"folder": "Documents/House"},
+            },
+        ),
     ]
 
 

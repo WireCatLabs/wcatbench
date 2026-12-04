@@ -10,6 +10,7 @@ EXPECTED and reported apart: they are not failures of the export, and never work
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import tempfile
@@ -26,9 +27,10 @@ from wcatbench.datasets.memory_r3.export.common import Inputs, at, file_safe, lo
 from wcatbench.datasets.memory_r3.export.mail import gmail_decimal
 from wcatbench.datasets.memory_r3.export.render import words_of
 from wcatbench.datasets.memory_r3.export.whatsapp import is_iphone
-from wcatbench.datasets.memory_r3.runner import TOOLS, Profile
+from wcatbench.datasets.memory_r3.runner import Profile
 
-ENGINES = Path(f"{TOOLS}-engines")
+# Reader engines (unpdf) installed once online; any pin can use them, so a new pin needs no folder of its own.
+ENGINES = Path(os.environ.get("WCATBENCH_R3_ENGINES", "/home/leemour/.cache/wcat-bench2/tools/wcat-3.10.21-engines"))
 TEXT_FLOOR = 0.98
 # Pre-registered differences (WireCat as it ships, tracked apart): checked, counted and reported, never a failure.
 EXPECTED = {
@@ -501,9 +503,17 @@ COMPARED = ("text", "timestamp", "author", "thread", "reply_to", "kind", "sub", 
 def n6(data: Path) -> dict[str, Any]:
     """A 1x record has the same native ids, reply target, thread, text, time and author at 10x; for WhatsApp, chat,
     time, sender and text. Corpus level, plus the native files' own ids rebuilt from each size's records."""
-    small = {r["id"]: r for r in Inputs.load(data, "1x").records}
-    large = {r["id"]: r for r in Inputs.load(data, "10x").records}
+    small_inputs, large_inputs = Inputs.load(data, "1x"), Inputs.load(data, "10x")
+    small = {r["id"]: r for r in small_inputs.records}
+    large = {r["id"]: r for r in large_inputs.records}
     problems: list[dict[str, Any]] = []
+    # File names are native ids too, and the only ones a size can shift (a taken name gets a suffix).
+    small_names, large_names = file_names(small_inputs), file_names(large_inputs)
+    problems += [
+        {"id": rid, "field": "file name", "1x": name, "10x": large_names.get(rid)}
+        for rid, name in small_names.items()
+        if large_names.get(rid) != name
+    ]
     for rid, one in small.items():
         ten = large.get(rid)
         if ten is None:
@@ -520,6 +530,16 @@ def n6(data: Path) -> dict[str, Any]:
         if theirs is not None and mine != theirs:
             problems.append({"native": name, "why": "native file holds other ids at 10x"})
     return result("N6", not problems, len(problems), len(small), "0 differences", problems)
+
+
+def file_names(inputs: Inputs) -> dict[str, str]:
+    """Each file-per-record name the exporters write: documents, notes, tasks, Zoom and phone recordings."""
+    names = file_paths(inputs)
+    for record in inputs.of("task") + inputs.of("transcript", "phone-recorder"):
+        names[record["id"]] = relative_file(record, inputs, names)
+    for record in inputs.of("transcript", "zoom"):
+        names[record["id"]] = transcripts.zoom_name(record)
+    return names
 
 
 def native_ids(data: Path, size: str) -> dict[str, Any]:

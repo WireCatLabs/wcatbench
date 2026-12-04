@@ -72,6 +72,10 @@ def topic_of(record: dict[str, Any]) -> str:
     return file_safe(str(pick(record, "topic") or info.get("subject") or info.get("title") or "Zoom meeting"), 80)
 
 
+def zoom_name(record: dict[str, Any]) -> str:
+    return f"{local(record['timestamp']):%Y-%m-%d_%H%M}_{topic_of(record)}.vtt"
+
+
 def recording_name(record: dict[str, Any], owner: str) -> str:
     when = local(record["timestamp"])
     other = next((s for s, _ in turns(str(record.get("text") or "")) if s and s != owner), "")
@@ -79,17 +83,25 @@ def recording_name(record: dict[str, Any], owner: str) -> str:
     return file_safe(str(name))
 
 
+def unique(names: list[str]) -> None:
+    """Two recordings with one name would overwrite each other and lose a record without an error."""
+    seen: set[str] = set()
+    for name in names:
+        if name in seen:
+            raise ValueError(f"two recordings write {name}")
+        seen.add(name)
+
+
 def build(inputs: Inputs) -> list[Entry]:
     entries: list[Entry] = []
     zoom = sorted(inputs.of("transcript", "zoom"), key=lambda r: r["timestamp"])
     if zoom:
         folder = inputs.out / "meetings" / "zoom"
+        unique([zoom_name(r) for r in zoom])
         for record in zoom:
             span = span_of(record)
-            start = local(record["timestamp"])
-            topic = topic_of(record)
-            end = start + timedelta(seconds=span)
-            write_text(folder / f"{start:%Y-%m-%d_%H%M}_{topic}.vtt", vtt(record, span), end)
+            end = local(record["timestamp"]) + timedelta(seconds=span)
+            write_text(folder / zoom_name(record), vtt(record, span), end)
         account = str(zoom[0].get("account") or "zoom")
         entries += [
             Entry(
@@ -112,6 +124,7 @@ def build(inputs: Inputs) -> list[Entry]:
     phone = sorted(inputs.of("transcript", "phone-recorder"), key=lambda r: r["timestamp"])
     if phone:
         folder = inputs.out / "recordings"
+        unique([recording_name(r, str(inputs.world.owner["name"])) for r in phone])
         for record in phone:
             name = recording_name(record, str(inputs.world.owner["name"]))
             write_text(folder / name, vtt(record, span_of(record)), record["timestamp"])

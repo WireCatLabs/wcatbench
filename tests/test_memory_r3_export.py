@@ -133,8 +133,10 @@ def describe_checks() -> None:
     def it_finds_no_generator_ids_in_native_files(data: Path) -> None:
         assert ingest.t2(Inputs.load(data, "1x"))["pass"]
 
-    def it_keeps_1x_ids_at_10x(data: Path) -> None:
+    def it_keeps_1x_ids_and_file_names_at_10x(data: Path) -> None:
         assert ingest.n6(data)["pass"]
+        house = sorted(p.name for p in (data / "native/10x/documents/local/Documents/House").iterdir())
+        assert house == ["Kitchen quotes draft (1).docx", "Kitchen quotes draft.docx", "Kitchen quotes v2.docx"]
 
     def it_flags_a_record_id_in_a_file_name(data: Path, tmp_path: Path) -> None:
         inputs = Inputs.load(data, "1x")
