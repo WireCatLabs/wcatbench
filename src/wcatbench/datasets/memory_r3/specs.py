@@ -18,6 +18,7 @@ from typing import Any
 
 from wcatbench.datasets.memory_r3 import AS_OF, SEED, SPAN_END, SPAN_START, rhythm, sealed_dir, write_sealed
 from wcatbench.datasets.memory_r3 import world as world_mod
+from wcatbench.datasets.memory_r3.ledger import expand_rrule
 
 # Records at 10x and at 1x per kind and account (design §1.3).
 MESSAGES = {"slack-work": (7000, 700), "slack-community": (600, 60), "whatsapp": (4400, 440), "telegram": (2200, 220)}
@@ -29,7 +30,9 @@ CHAINS = (40, 10)
 TRANSCRIPTS = (300, 30)
 NOTES = (500, 50)
 TASKS = (1000, 100)
-CALENDAR_ONEOFF = (215, 45)
+CALENDAR_ONEOFF = (1200, 300)
+SERIES_OPEN_SHARE = 0.2
+SERIES_COUNT = (4, 16)
 
 # Chat-day sizes (low, high, mode) and container weights per chat type.
 DAY_SIZE = {
@@ -446,10 +449,10 @@ class Builder:
             ("Mum's call", "FREQ=WEEKLY;BYDAY=SU", 30, 18 * 60),
         ):
             series.append(("family", title, rule, minutes, start, []))
-        for cal, title, rule, minutes, start, attendees in series:
-            first_day = SPAN_START + timedelta(days=draw.randint(0, 200))
-            while rhythm.day_weight(first_day, "work" if cal == "work" else "private") < 0.5:
-                first_day += timedelta(days=1)
+        for cal, title, base_rule, minutes, start, attendees in series:
+            rule, instances = series_span(draw, base_rule, start)
+            moment = instances[0]
+            first_day = moment.date()
             spec = self.unit(
                 "calendar",
                 cal,
@@ -462,7 +465,6 @@ class Builder:
                 sizes=["1x", "10x"],
             )
             all_day = minutes == 0
-            moment = rhythm.local(first_day, start)
             slot = self.slot(
                 spec,
                 moment,
@@ -481,15 +483,15 @@ class Builder:
                 "exdate": [],
                 "calendar_name": "Work" if cal == "work" else "Family",
             }
-            exdates = []
-            for _ in range(draw.randint(0, 2)):
-                exdates.append(rhythm.iso(moment + timedelta(weeks=draw.randint(3, 60))))
-            slot["native"]["exdate"] = sorted(e for e in exdates if e <= rhythm.iso(AS_OF))
-            for _ in range(draw.randint(0, 2)):
-                original = moment + timedelta(weeks=draw.randint(2, 70))
-                if original >= AS_OF:
-                    continue
-                moved = original + timedelta(minutes=draw.choice((-60, -30, 30, 60, 120, 1440)))
+            # Skipped and moved occurrences are real instances of the rule, never the first one, never the same twice.
+            n_ex, n_over = draw.randint(0, 2), draw.randint(0, 2)
+            picked = draw.sample(instances[1:], min(len(instances) - 1, n_ex + n_over))
+            slot["native"]["exdate"] = sorted(rhythm.iso(e) for e in picked[:n_ex])
+            for original in sorted(picked[n_ex:]):
+                shifts = (-1440, 1440) if all_day else (-60, -30, 30, 60, 120, 1440)
+                moved = original + timedelta(minutes=draw.choice(shifts))
+                if moved > AS_OF:
+                    moved = original - timedelta(minutes=60 if not all_day else 1440)
                 over = self.slot(
                     spec,
                     moved,
@@ -931,6 +933,18 @@ class Builder:
                     break
                 spec["sizes"] = ["1x", "10x"]
                 got += len(spec["slots"])
+
+
+def series_span(draw: random.Random, rule: str, minute: int) -> tuple[str, list[datetime]]:
+    """A series' rule and its instances up to as-of. Most series ran for a while and ended (COUNT), the rest are still
+    open and began in the last quarter of the span: open weekly series from day one would make nearly every calendar
+    record a repeat (R6 wants about half)."""
+    every = expand_rrule(rule, rhythm.local(SPAN_START, minute), AS_OF)
+    if "FREQ=DAILY" not in rule and draw.random() < SERIES_OPEN_SHARE:
+        return rule, every[draw.randint(len(every) * 3 // 4, len(every) - 2) :]
+    first = draw.randint(0, len(every) - 2)
+    instances = every[first : first + draw.randint(*SERIES_COUNT)]
+    return f"{rule};COUNT={len(instances)}", instances
 
 
 def author_ids(units: list[dict[str, Any]], world: dict[str, Any], seed: int) -> None:

@@ -11,6 +11,7 @@ import json
 import random
 import re
 from collections import Counter
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from pathlib import Path
@@ -481,6 +482,13 @@ def plan(out: Path, model: str, ledger: llm.Ledger, seed: int = SEED) -> dict[st
 
     with ThreadPoolExecutor(max_workers=ARC_CALLS) as pool_:
         arc_parts = list(pool_.map(one, range(ARC_CALLS)))
+    given = given_names(merged_people, pool)
+    rename = surname_sub(
+        surname_map(merged_people, pool, given, seed), given, json.dumps([orgs, merged_people, arc_parts])
+    )
+    orgs, merged_people, projects, arc_parts = (
+        renamed(part, rename) for part in (orgs, merged_people, projects, arc_parts)
+    )
     world = merge(drawn, orgs, merged_people, projects, arc_parts, slots_all, seed)
     save(out / "world.json", json.dumps(world, indent=2, ensure_ascii=False))
     return world
@@ -761,6 +769,83 @@ def pool_surname(value: Any, pool: dict[str, Any]) -> Any:
         return value
     index = int(hashlib.sha256(match.group(2).encode()).hexdigest(), 16) % 2500
     return f"{match.group(1)} {pool['surnames'][index]['name']}"
+
+
+# The persona is British but the roster was drawn from the US Census list (Resendiz, Guidry, Stjohn). Owner's ruling
+# (ASK-1): ~70 % of surnames from the ONS list of England and Wales, ~30 % stay Census, so the world still has the
+# mixed surnames of a UK town and office without redrawing the roster the G1 arcs were written against.
+UK_SHARE = 0.7
+HONORIFICS = {"Mr", "Mrs", "Ms", "Miss", "Dr", "Mx"}
+
+
+def unit(tag: str) -> float:
+    return int(hashlib.sha256(tag.encode()).hexdigest()[:13], 16) / 16**13
+
+
+def given_names(people: list[dict[str, Any]], pool: dict[str, Any]) -> set[str]:
+    """Words that may stand for a person's given name: pool first names, roster first names and alias words."""
+    words = set(pool.get("first") or [])
+    for person in people:
+        words.add(person["name"].split(" ", 1)[0])
+        words.update(w for alias in person.get("aliases") or [] for w in str(alias).split())
+    return words
+
+
+def surname_map(people: list[dict[str, Any]], pool: dict[str, Any], given: set[str], seed: int) -> dict[str, str]:
+    """Old surname -> new one, decided per surname (so people who share a surname still share one) by a hash of the
+    seed and the surname, so reruns agree. A surname already on the UK list stays. A new surname is not a given name,
+    not any other surname in the world, and makes no famous full name for anyone who carries it."""
+    british = list(pool.get("surnames_uk") or [])
+    if not british:
+        return {}
+    firsts: dict[str, list[str]] = {}
+    for person in people:
+        first, last = person["name"].split(" ", 1)
+        firsts.setdefault(last, []).append(first)
+    uk = set(british)
+    famous = famous_names()
+    taken = {s for s in firsts if s in uk or unit(f"{seed}:surname:{s}") >= UK_SHARE}
+    mapping = {}
+    for old in sorted(set(firsts) - taken):
+        for new in sorted(british, key=lambda n: hashlib.sha256(f"{seed}:{old}:{n}".encode()).hexdigest()):
+            if new in taken or new in given or any(f"{f} {new}".lower() in famous for f in firsts[old]):
+                continue
+            mapping[old] = new
+            taken.add(new)
+            break
+        else:
+            raise ValueError(f"no free UK surname for {old}")
+    return mapping
+
+
+def surname_sub(mapping: dict[str, str], given: set[str], text: str = "") -> Callable[[str], str]:
+    """Whole-word replacement of old surnames in free text, all in one pass so A->B and B->C never chain. A surname
+    that is also a given name or an English word ("Carter Benedict", "Her mum", "French and German") is replaced
+    only after a given name or a title, or before "family"; any other surname is replaced wherever it stands."""
+    if not mapping:
+        return lambda s: s
+    bare = {o for o in mapping if o not in given and not re.search(rf"\b{re.escape(o.lower())}\b", text)}
+    olds = "|".join(re.escape(o) for o in sorted(mapping, key=len, reverse=True))
+    pattern = re.compile(rf"\b(?:(?P<pre>[A-Z][A-Za-z'-]*) )?(?P<old>{olds})\b(?P<post> family)?")
+
+    def one(m: re.Match[str]) -> str:
+        pre, old, post = m["pre"], m["old"], m["post"]
+        if old in bare or pre in given or pre in HONORIFICS or post:
+            return f"{pre + ' ' if pre else ''}{mapping[old]}{post or ''}"
+        return m.group(0)
+
+    return lambda s: pattern.sub(one, s)
+
+
+def renamed(data: Any, rename: Callable[[str], str]) -> Any:
+    """A copy with every string value renamed; keys stay."""
+    if isinstance(data, str):
+        return rename(data)
+    if isinstance(data, list):
+        return [renamed(v, rename) for v in data]
+    if isinstance(data, dict):
+        return {k: renamed(v, rename) for k, v in data.items()}
+    return data
 
 
 def people_by(people: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
