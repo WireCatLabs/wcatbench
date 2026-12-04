@@ -7,7 +7,6 @@ kind of identifier only.
 
 from __future__ import annotations
 
-import calendar
 import json
 import re
 import shutil
@@ -144,13 +143,11 @@ def _string_values(data: Round) -> list[tuple[str, str]]:
     return out
 
 
-MONTHS = frozenset(calendar.month_name[1:])
-
-
 def thing_words(data: Round) -> set[str]:
-    """Words of the world's non-person names (places, organisations, matters): "August Sunnyside" is a month and a
-    place, not a person."""
-    return {w for e in data.entities.values() if e.get("group") != "people" for w in str(e.get("name") or "").split()}
+    """Capitalised words of the world's non-person names (places, organisations, matters): "August Sunnyside" and
+    "Hope Sunnyside is fine" put a month or a verb before a place, not a first name before a surname."""
+    words = {w for e in data.entities.values() if e.get("group") != "people" for w in str(e.get("name") or "").split()}
+    return {w for w in words if w[:1].isupper()}
 
 
 def pii1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
@@ -164,7 +161,7 @@ def pii1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
             continue
         for match in FULL_NAME.finditer(body):
             first, last = match.groups()
-            if first in MONTHS and last in things:
+            if last in things:
                 continue
             if first in pool["first"] and last not in pool["last"] and last.lower() not in pool["words"]:
                 outside += 1

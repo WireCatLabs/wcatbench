@@ -98,6 +98,28 @@ def describe_answers() -> None:
         append_record(small["size_dir"], record("aaaaaaaaaa", "the kitchen came to £4,200 after the discount"))
         assert any("aaaaaaaaaa" in p for p in problems("A1", small))
 
+    def it_a1_reads_a_payment_amount_as_held_by_its_evidence(small: dict[str, Path]) -> None:
+        rid = evidence(small, "f_03")
+        pay = {"kind": "payment", "text": "CARD PAYMENT TO HEATWISE LTD", "metadata": {"amount": "340.00"}}
+        edit_record(small, rid, lambda r: r.update(pay))
+        assert not [p for p in problems("A1", small) if p.startswith("f_03: no evidence")]
+        edit_record(small, rid, lambda r: r["metadata"].update(amount="12.00"))
+        assert [p for p in problems("A1", small) if p.startswith("f_03: no evidence")]
+
+    def it_a1_finds_a_key_amount_paid_to_the_subject_outside_evidence(small: dict[str, Path]) -> None:
+        meta = {"amount": "340.00", "counterparty": "boiler repair", "direction": "out"}
+        append_record(small["size_dir"], record("acacacacac", "CARD PAYMENT", kind="payment", metadata=meta))
+        assert any("acacacacac" in p for p in problems("A1", small))
+
+    def it_a1_counts_a_date_outside_evidence_only_beside_its_subject(small: dict[str, Path]) -> None:
+        apart = "the boiler is fine now. Separately, lunch on 14 March?"
+        append_record(small["size_dir"], record("adadadadad", apart))
+        out = run("A1", small)
+        assert not [p for p in out["problems"] if "adadadadad" in p]
+        assert out["value"]["weak_value_hits_outside_evidence (reported)"] >= 1
+        append_record(small["size_dir"], record("aeaeaeaeae", "the boiler visit is on 14 March after all"))
+        assert any("aeaeaeaeae" in p for p in problems("A1", small))
+
     def it_a4_finds_a_value_outside_its_subject_range(small: dict[str, Path]) -> None:
         path = small["sealed"] / "ledger.jsonl"
         rows = [json.loads(line) for line in path.read_text().splitlines()]
@@ -149,6 +171,10 @@ def describe_pii() -> None:
         append_record(small["size_dir"], record("fffffffff2", "saw Mitch Mitchell"))
         assert [p for p in problems("PII-1", small) if "fffffffff2" in p]
 
+    def it_pii1_reads_a_word_before_a_world_place_as_no_person(small: dict[str, Path]) -> None:
+        append_record(small["size_dir"], record("fffffffff3", "the August Kestrel rota. Hope Kestrel is fine"))
+        assert not [p for p in problems("PII-1", small) if "fffffffff3" in p]
+
     def it_pii3_reports_common_word_brands_without_failing(small: dict[str, Path]) -> None:
         append_record(small["size_dir"], record("abababab12", "ok so we meet Next week, Three of us"))
         out = run("PII-3", small)
@@ -166,6 +192,15 @@ def describe_ids_and_duplicates() -> None:
         rid, other = evidence(small, "f_09"), evidence(small, "f_01")
         edit_record(small, rid, lambda r: r["metadata"].update(copy_of=other))
         assert not [p for p in run("T2", small)["problems"] if rid in p]
+
+    def it_t2_skips_the_import_manifest_but_not_other_native_files(small: dict[str, Path]) -> None:
+        rid = evidence(small, "f_09")
+        native = small["root"] / "native" / "1x"
+        native.mkdir(parents=True)
+        (native / "imports.json").write_text(json.dumps({"records": [rid]}))
+        assert not run("T2", small)["problems"]
+        (native / "mail.json").write_text(json.dumps({"records": [rid]}))
+        assert any("mail.json" in p for p in run("T2", small)["problems"])
 
     def it_u1_finds_exact_duplicates(small: dict[str, Path]) -> None:
         rows = read_corpus(small["size_dir"])

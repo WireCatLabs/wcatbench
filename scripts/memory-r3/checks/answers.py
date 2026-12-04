@@ -11,11 +11,23 @@ from typing import Any
 
 from wcatbench.datasets.memory_r3.questions import sets as qsets
 from wcatbench.datasets.memory_r3.questions import text
-from wcatbench.datasets.memory_r3.questions.data import SHAPES_WITH_TRAP, VALUE_ROLES, Round, group_of, visible_text
+from wcatbench.datasets.memory_r3.questions.data import (
+    SHAPES_WITH_TRAP,
+    VALUE_ROLES,
+    Round,
+    answer_text,
+    group_of,
+    visible_text,
+)
 
 from .common import config, load, result, set_keys, write
 
 BURST_GAP = timedelta(minutes=10)
+# Lead ruling 2026-12-04: a status word ("agreed") or a bare date names nothing on its own, so outside the evidence it
+# counts only beside the subject in one sentence (or in the record's title); money, counts, times, persons and places
+# keep the record-level rule.
+SENTENCE_LEVEL = frozenset({"text", "date"})
+SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
 MARKUP = re.compile(
     r"\*\*([^*\n]+)\*\*|__([^_\n]+)__|==([^=\n]+)==|<(?:b|strong|mark|em)>([^<]+)</|(?<![\w*])\*([^*\n]+)\*(?![\w*])"
 )
@@ -27,16 +39,36 @@ class Index:
     def __init__(self, data: Round) -> None:
         self.data = data
         self._mentions: dict[str, set[str]] = {}
-        self._norm = {r["id"]: text.norm(visible_text(r)) for r in data.corpus}
+        self._norm = {r["id"]: text.norm(answer_text(r)) for r in data.corpus}
 
     def mentioning(self, subject: str) -> set[str]:
+        """Records naming the subject, in their text or as a payment's counterparty."""
         if subject not in self._mentions:
-            self._mentions[subject] = {r["id"] for r in self.data.corpus if self.data.mentions(r, subject)}
+            names = {text.norm(n) for n in self.data.subject_names(subject)}
+            self._mentions[subject] = {
+                r["id"]
+                for r in self.data.corpus
+                if self.data.mentions(r, subject)
+                or text.norm(str((r.get("metadata") or {}).get("counterparty") or "")) in names
+            }
         return self._mentions[subject]
 
     def holds(self, rid: str, forms: list[str]) -> bool:
         record = self.data.records[rid]
         return text.holds(self._norm[rid], forms, self.data.stems_of(record))
+
+    def same_sentence(self, rid: str, subject: str, forms: list[str]) -> bool:
+        """The subject's name and the value in one sentence, or the value in the title of a record that names it."""
+        record = self.data.records[rid]
+        names = self.data.subject_names(subject)
+        title = text.norm(str((record.get("metadata") or {}).get("subject") or ""))
+        if title and text.holds(title, forms):
+            return True
+        for sentence in SENTENCE.split(answer_text(record)):
+            body = text.norm(sentence)
+            if text.holds(body, forms) and any(text.has_form(body, name) for name in names):
+                return True
+        return False
 
 
 def burst_text(data: Round, rids: list[str]) -> list[str]:
@@ -49,10 +81,10 @@ def burst_text(data: Round, rids: list[str]) -> list[str]:
         if same and close:
             run.append(record)
             continue
-        out.append("\n".join(visible_text(r) for r in run))
+        out.append("\n".join(answer_text(r) for r in run))
         run = [record]
     if run:
-        out.append("\n".join(visible_text(r) for r in run))
+        out.append("\n".join(answer_text(r) for r in run))
     return out
 
 
@@ -91,10 +123,15 @@ def a1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
         allowed = chain_records(data, fact)
         for fid in data.related_facts(fact):
             other = data.facts[fid]
+            subject = str(other.get("subject"))
+            loose = (other.get("value") or {}).get("type") in SENTENCE_LEVEL
             for forms in data.value_forms(other):
                 strong = [f for f in forms if not text.weak(f)]
-                for rid in index.mentioning(str(other.get("subject"))) - allowed:
+                for rid in index.mentioning(subject) - allowed:
                     if strong and index.holds(rid, strong):
+                        if loose and not index.same_sentence(rid, subject, strong):
+                            weak_hits[fact["fact"]] += 1
+                            continue
                         problems.append(
                             f"{fact['fact']}: value {forms[0]!r} of {fid} with its subject outside evidence, {rid}"
                         )

@@ -297,6 +297,26 @@ def visible_text(record: dict[str, Any]) -> str:
     return " ".join(str(x) for x in (meta.get("subject") or "", record.get("text") or "") if x)
 
 
+def native_fields(record: dict[str, Any]) -> str:
+    """Structured values the exporter writes into the contestant's native file, beside the text: a payment's
+    counterparty and amount (bank CSV), a call's duration (call log CSV) and a calendar event's start (ICS)."""
+    meta = record.get("metadata") or {}
+    kind = record.get("kind")
+    if kind == "payment":
+        return " ".join(str(x) for x in (meta.get("counterparty"), meta.get("amount")) if x)
+    if kind == "call" and meta.get("duration_s") is not None:
+        return str(meta["duration_s"])
+    if kind == "calendar" and record.get("timestamp"):
+        start = datetime.fromisoformat(record["timestamp"]).astimezone(LONDON)
+        return f"{start:%Y-%m-%d} {start:%H:%M}"
+    return ""
+
+
+def answer_text(record: dict[str, Any]) -> str:
+    """What a contestant can read of the record: its visible text and the structured fields of its native file."""
+    return " ".join(x for x in (visible_text(record), native_fields(record)) if x)
+
+
 def group_of(record: dict[str, Any]) -> str:
     """The kind as the checks compare records: mail split into human and automated, messages by app."""
     kind = str(record.get("kind"))
