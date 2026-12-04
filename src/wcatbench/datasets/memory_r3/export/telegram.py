@@ -12,7 +12,18 @@ import re
 from collections import defaultdict
 from typing import Any
 
-from wcatbench.datasets.memory_r3.export.common import Entry, Inputs, local, meta, native, rel, unix, write_text
+from wcatbench.datasets.memory_r3.export.common import (
+    Entry,
+    Inputs,
+    edited_at,
+    local,
+    meta,
+    native,
+    pick,
+    rel,
+    unix,
+    write_text,
+)
 
 NOT_INCLUDED = "(File not included. Change data exporting settings to download.)"
 URL = re.compile(r"https?://\S+")
@@ -55,15 +66,18 @@ def message(record: dict[str, Any], ids: dict[str, int], owner: dict[str, Any]) 
         "from": record.get("author"),
         "from_id": from_id,
     }
-    if nat.get("edited"):
-        out["edited"] = local(nat["edited"]).strftime("%Y-%m-%dT%H:%M:%S")
-        out["edited_unixtime"] = str(unix(nat["edited"]))
+    edited = edited_at(record)
+    if edited:
+        out["edited"] = local(edited).strftime("%Y-%m-%dT%H:%M:%S")
+        out["edited_unixtime"] = str(unix(edited))
     target = record.get("reply_to")
-    if target and target in ids:
+    if nat.get("reply_to_message_id"):
+        out["reply_to_message_id"] = int(nat["reply_to_message_id"])
+    elif target and target in ids:
         out["reply_to_message_id"] = ids[target]
-    if nat.get("forwarded_from"):
-        out["forwarded_from"] = nat["forwarded_from"]
-    media = nat.get("media") or {}
+    if pick(record, "forwarded_from"):
+        out["forwarded_from"] = pick(record, "forwarded_from")
+    media = pick(record, "media") or {}
     if media.get("type") == "photo":
         out |= {"photo": NOT_INCLUDED, "photo_file_size": 120_000 + int(nat["message_id"]) % 90_000}
         out |= {"width": 1280, "height": 960}

@@ -670,8 +670,214 @@ def specs(all_records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return list(units.values())
 
 
+def generator_shaped() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Units laid out as the generator's specs hold them: the record has its text and subject only; recipients and
+    attendees as person ids, durations, status, version labels and comments sit in the spec slot (export enriches)."""
+    gen_specs: list[dict[str, Any]] = [
+        {
+            "unit": "u-mail-40",
+            "kind": "mail",
+            "sub": "personal",
+            "account": "personal",
+            "container": "mbox-personal",
+            "mail_type": "human",
+            "sizes": ["1x", "10x"],
+            "slots": [
+                {
+                    "slot": 0,
+                    "id": "9a0b1c2d3e",
+                    "time": "2026-05-11T19:05:00+01:00",
+                    "author": "p-priya",
+                    "to": ["owner"],
+                    "cc": ["p-sam"],
+                    "forward": True,
+                    "attachment": {"format": "pdf", "filename": None},
+                    "native": {
+                        "gmail_id": "19a2b3c4d5e6f708",
+                        "thrid": str(int("19a2b3c4d5e6f708", 16)),
+                        "message_id": "<z8y7x6w5v4u3t2s1r0q9p8o7@mail.mailbox.example>",
+                        "in_reply_to": None,
+                        "references": [],
+                    },
+                }
+            ],
+        },
+        {
+            "unit": "u-calendar-40",
+            "kind": "calendar",
+            "sub": "family",
+            "account": "calendar-family",
+            "container": "cal-family",
+            "series": True,
+            "title": "Swimming - Ella",
+            "rrule": "FREQ=WEEKLY;BYDAY=TH",
+            "sizes": ["1x", "10x"],
+            "slots": [
+                {
+                    "slot": 0,
+                    "id": "8b9c0d1e2f",
+                    "time": "2026-01-08T17:15:00+00:00",
+                    "author": "owner",
+                    "attendees": ["p-priya"],
+                    "duration_min": 45,
+                    "all_day": False,
+                    "recurrence_id": None,
+                    "native": {
+                        "uid": "k2m4p6r8t0v2x4z6b8d0f2h4j6@gcal.example",
+                        "recurrence_id": None,
+                        "sequence": 0,
+                        "exdate": ["2026-02-12T17:15:00+00:00"],
+                        "calendar_name": "Family",
+                    },
+                },
+                {
+                    "slot": 1,
+                    "id": "7c8d9e0f1a",
+                    "time": "2026-02-19T18:15:00+00:00",
+                    "author": "owner",
+                    "attendees": ["p-priya"],
+                    "duration_min": 45,
+                    "all_day": False,
+                    "recurrence_id": "2026-02-19T17:15:00+00:00",
+                    "native": {
+                        "uid": "k2m4p6r8t0v2x4z6b8d0f2h4j6@gcal.example",
+                        "recurrence_id": "2026-02-19T17:15:00+00:00",
+                        "sequence": 1,
+                        "exdate": [],
+                        "calendar_name": "Family",
+                        "status": "CONFIRMED",
+                    },
+                },
+            ],
+        },
+        {
+            "unit": "u-document-40",
+            "kind": "document",
+            "sub": "local",
+            "account": "local",
+            "container": "docs-local",
+            "format": "docx",
+            "chain": True,
+            "sizes": ["1x", "10x"],
+            "slots": [
+                {
+                    "slot": n,
+                    "id": rid,
+                    "time": ts,
+                    "author": "owner",
+                    "version": n + 1,
+                    "version_label": label,
+                    "native": {"folder": "Documents/House"},
+                }
+                for n, (rid, ts, label) in enumerate(
+                    [
+                        ("6d7e8f9a0b", "2026-03-02T20:00:00+00:00", "draft"),
+                        ("5e6f7a8b9c", "2026-03-09T21:30:00+00:00", "v2"),
+                    ]
+                )
+            ],
+        },
+        {
+            "unit": "u-task-40",
+            "kind": "task",
+            "sub": "tracker",
+            "account": "tracker",
+            "container": "tracker",
+            "sizes": ["1x", "10x"],
+            "slots": [
+                {
+                    "slot": 0,
+                    "id": "4f5a6b7c8d",
+                    "time": "2026-06-03T16:40:00+01:00",
+                    "author": "owner",
+                    "assignee": "p-sam",
+                    "created": "2026-05-28T10:05:00+01:00",
+                    "status": "review",
+                    "comments": [{"author": "p-sam", "time": "2026-06-01T09:00:00+01:00"}],
+                    "native": {"key": "OPS-1207"},
+                }
+            ],
+        },
+    ]
+    gen_records = [
+        rec(
+            "9a0b1c2d3e",
+            "u-mail-40",
+            "mail",
+            "personal",
+            "personal",
+            "2026-05-11T19:05:00+01:00",
+            "Forwarding the pool timetable for the summer term, see the attached.",
+            author="Priya Nair",
+            author_id="p-priya",
+            metadata={
+                "subject": "Fwd: Summer pool timetable",
+                "attachment_title": "Summer timetable",
+                "attachment_text": "Lane swim Thursday 17:15",
+            },
+        ),
+        rec(
+            "8b9c0d1e2f",
+            "u-calendar-40",
+            "calendar",
+            "family",
+            "calendar-family",
+            "2026-01-08T17:15:00+00:00",
+            "Bring the green towel",
+            metadata={"subject": "Swimming - Ella", "location": "Leisure centre"},
+        ),
+        rec(
+            "7c8d9e0f1a",
+            "u-calendar-40",
+            "calendar",
+            "family",
+            "calendar-family",
+            "2026-02-19T18:15:00+00:00",
+            "Moved an hour later this week",
+            slot=1,
+            metadata={"subject": "Swimming - Ella", "location": "Leisure centre"},
+        ),
+        rec(
+            "6d7e8f9a0b",
+            "u-document-40",
+            "document",
+            "local",
+            "local",
+            "2026-03-02T20:00:00+00:00",
+            "# Kitchen quotes\n\nThree quotes so far for the worktop.",
+            metadata={"subject": "Kitchen quotes"},
+        ),
+        rec(
+            "5e6f7a8b9c",
+            "u-document-40",
+            "document",
+            "local",
+            "local",
+            "2026-03-09T21:30:00+00:00",
+            "# Kitchen quotes\n\nFour quotes now, the oak worktop is the cheapest.",
+            slot=1,
+            metadata={"subject": "Kitchen quotes"},
+        ),
+        rec(
+            "4f5a6b7c8d",
+            "u-task-40",
+            "task",
+            "tracker",
+            "tracker",
+            "2026-06-03T16:40:00+01:00",
+            "Customers on the old plan see the wrong renewal date in the portal.",
+            metadata={
+                "subject": "Renewal date wrong on legacy plan",
+                "comments": [{"author": "p-sam", "time": "2026-06-01T09:00:00+01:00", "text": "Fix is in review."}],
+            },
+        ),
+    ]
+    return gen_records, gen_specs
+
+
 def write(root: Path) -> Path:
-    one = records()
+    gen_records, gen_specs = generator_shaped()
+    one = records() + gen_records
     ten = one + added_10x()
     world = {
         "people": [OWNER, SAM, PRIYA],
@@ -684,7 +890,9 @@ def write(root: Path) -> Path:
     (root / "world").mkdir(parents=True, exist_ok=True)
     (root / "world" / "world.json").write_text(json.dumps(world, indent=1))
     (root / "sealed").mkdir(exist_ok=True)
-    (root / "sealed" / "specs.jsonl").write_text("".join(json.dumps(s) + "\n" for s in specs(ten)))
+    shaped = {s["unit"] for s in gen_specs}
+    all_specs = [s for s in specs(ten) if s["unit"] not in shaped] + gen_specs
+    (root / "sealed" / "specs.jsonl").write_text("".join(json.dumps(s) + "\n" for s in all_specs))
     for size, rows in (("1x", one), ("10x", ten)):
         folder = root / "corpus" / size
         folder.mkdir(parents=True, exist_ok=True)

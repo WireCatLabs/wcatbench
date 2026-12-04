@@ -14,7 +14,17 @@ import re
 from datetime import timedelta
 from typing import Any
 
-from wcatbench.datasets.memory_r3.export.common import Entry, Inputs, file_safe, local, meta, native, rel, write_text
+from wcatbench.datasets.memory_r3.export.common import (
+    Entry,
+    Inputs,
+    file_safe,
+    local,
+    meta,
+    native,
+    pick,
+    rel,
+    write_text,
+)
 
 LINE = re.compile(r"^\s*([^:\n]{1,60}):\s+(.+)$")
 
@@ -54,6 +64,12 @@ def vtt(record: dict[str, Any], span: float) -> str:
     return "\n".join(cues)
 
 
+def topic_of(record: dict[str, Any]) -> str:
+    """The meeting's topic as the file name holds it."""
+    info = meta(record)
+    return file_safe(str(pick(record, "topic") or info.get("subject") or info.get("title") or "Zoom meeting"), 80)
+
+
 def recording_name(record: dict[str, Any], owner: str) -> str:
     when = local(record["timestamp"])
     other = next((s for s, _ in turns(str(record.get("text") or "")) if s and s != owner), "")
@@ -69,7 +85,7 @@ def build(inputs: Inputs) -> list[Entry]:
         for record in zoom:
             span = span_of(record)
             start = local(record["timestamp"])
-            topic = file_safe(str(native(record).get("topic") or meta(record).get("subject") or "Zoom meeting"), 80)
+            topic = topic_of(record)
             end = start + timedelta(seconds=span)
             write_text(folder / f"{start:%Y-%m-%d_%H%M}_{topic}.vtt", vtt(record, span), end)
         account = str(zoom[0].get("account") or "zoom")

@@ -10,9 +10,9 @@ import json
 import os
 import re
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 from zoneinfo import ZoneInfo
 
 LONDON = ZoneInfo("Europe/London")
@@ -63,6 +63,47 @@ def meta(record: dict[str, Any]) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+def pick(record: dict[str, Any], name: str, default: Any = None) -> Any:
+    """A field the spec may hold among the native ids or with the slot's other details (filled into metadata)."""
+    for source in (native(record), meta(record)):
+        if source.get(name) is not None:
+            return source[name]
+    return default
+
+
+def edited_at(record: dict[str, Any]) -> str | None:
+    """The spec marks an edit with a time or just `true`; then the edit lands one to five minutes after sending,
+    fixed by the record's own time so it is the same at every size."""
+    edited = pick(record, "edited")
+    if not edited:
+        return None
+    if isinstance(edited, str):
+        return edited
+    sent = at(record["timestamp"])
+    return (sent + timedelta(seconds=60 + int(sent.timestamp()) % 240)).isoformat()
+
+
+SPEC_FIELDS = ("rrule", "title", "format", "daily", "chain", "series", "mail_type", "sender", "domain", "copy")
+SLOT_SKIP = frozenset({"slot", "id", "time", "author", "reply_to_slot", "thread", "native", "facts", "len"})
+
+
+def enrich(record: dict[str, Any], spec: dict[str, Any]) -> dict[str, Any]:
+    """Fill what the corpus record leaves out from its spec slot: native ids and the slot's details (recipients,
+    durations, status, version labels...). The record's own values win, so a corpus that already carries them is
+    read as is."""
+    slots = {int(s["slot"]): s for s in spec.get("slots") or []}
+    slot = slots.get(int(record.get("slot") or 0)) or {}
+    info = dict(meta(record))
+    for name in SPEC_FIELDS:
+        if spec.get(name) is not None and info.get(name) is None:
+            info[name] = spec[name]
+    for name, value in slot.items():
+        if name not in SLOT_SKIP and value is not None and info.get(name) is None:
+            info[name] = value
+    info["native"] = {**(slot.get("native") or {}), **native(record)}
+    return {**record, "metadata": info}
+
+
 def write_text(path: Path, text: str, stamp: str | datetime | None = None) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
@@ -86,6 +127,7 @@ class World:
     by_name: dict[str, dict[str, Any]] = field(default_factory=dict)
     containers: dict[str, dict[str, Any]] = field(default_factory=dict)
     accounts: dict[str, dict[str, Any]] = field(default_factory=dict)
+    senders: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     @classmethod
     def load(cls, raw: dict[str, Any]) -> World:
@@ -95,7 +137,42 @@ class World:
             world.by_name[str(person["name"])] = person
         world.containers = {str(c["id"]): c for c in raw.get("containers") or []}
         world.accounts = {str(a["account"]): a for a in raw.get("accounts") or []}
+        world.senders = {str(s["id"]): s for s in raw.get("mail_senders") or []}
         return world
+
+    SENDER_BOX: ClassVar[dict[str, str]] = {
+        "receipt": "receipts",
+        "shipping": "shipping",
+        "delivery": "delivery",
+        "booking": "bookings",
+        "travel": "bookings",
+        "newsletter": "news",
+        "invite": "calendar-notification",
+        "security": "security",
+        "hr": "people",
+    }
+
+    def address(self, who: str, prefer: str = "work") -> str:
+        """A person id, a mail sender id or an address, as the mail address it stands for."""
+        if "@" in who:
+            return who
+        sender = self.senders.get(who)
+        if sender is not None:
+            box = self.SENDER_BOX.get(str(sender.get("category")), "no-reply")
+            return f"{box}@{sender['domain']}.example"
+        return self.email(self.person(who), prefer)
+
+    def name(self, who: str) -> str:
+        sender = self.senders.get(who)
+        if sender is not None:
+            return str(sender["name"])
+        if "@" in who:
+            for person in self.people.values():
+                mails = (person.get("accounts") or {}).get("email") or {}
+                if who in (mails.values() if isinstance(mails, dict) else [mails]):
+                    return str(person["name"])
+            return who
+        return str(self.person(who).get("name") or who)
 
     @property
     def owner(self) -> dict[str, Any]:
@@ -145,6 +222,7 @@ class Inputs:
                     spec = json.loads(line)
                     specs[str(spec["unit"])] = spec
         world = World.load(json.loads((data / "world" / "world.json").read_text()))
+        records = [enrich(r, specs[str(r.get("unit"))]) if str(r.get("unit")) in specs else r for r in records]
         return cls(data, size, records, specs, world)
 
     def of(self, kind: str, *subs: str) -> list[dict[str, Any]]:

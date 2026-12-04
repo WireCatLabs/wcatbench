@@ -9,17 +9,19 @@ difference, never a fix in the file.
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import UTC
+from datetime import UTC, timedelta
 from typing import Any
 
 from wcatbench.datasets.memory_r3.export.common import (
     Entry,
     Inputs,
+    World,
     at,
     file_safe,
     local,
     meta,
     native,
+    pick,
     rel,
     write_text,
 )
@@ -86,27 +88,41 @@ def split_text(record: dict[str, Any]) -> tuple[str, str]:
     return first.strip(), rest.strip()
 
 
-def vevent(record: dict[str, Any], names: dict[str, str], created: str) -> list[str]:
+def end_of(record: dict[str, Any], all_day: bool) -> str:
+    """DTEND: the spec's end, else start plus the slot's length; an all-day event ends the next day (exclusive)."""
+    given = pick(record, "end")
+    if given:
+        return str(given)
+    start = local(record["timestamp"])
+    if all_day:
+        return (start + timedelta(days=1)).isoformat()
+    minutes = pick(record, "duration_min")
+    seconds = int(minutes) * 60 if minutes is not None else int(pick(record, "duration_s") or 1800)
+    return (start + timedelta(seconds=seconds)).isoformat()
+
+
+def vevent(record: dict[str, Any], world: World, prefer: str, created: str) -> list[str]:
     nat, info = native(record), meta(record)
-    all_day = bool(nat.get("all_day"))
+    all_day = bool(pick(record, "all_day"))
     summary, description = split_text(record)
     lines = [
         "BEGIN:VEVENT",
         f"DTSTART{stamp(record['timestamp'], all_day)}",
-        f"DTEND{stamp(nat.get('end') or record['timestamp'], all_day)}",
+        f"DTEND{stamp(end_of(record, all_day), all_day)}",
     ]
-    if info.get("rrule"):
+    # An override (RECURRENCE-ID) is one instance: the series' rule and exceptions belong to the master only.
+    if info.get("rrule") and not nat.get("recurrence_id"):
         lines.append(f"RRULE:{str(info['rrule']).removeprefix('RRULE:')}")
-    lines += [f"EXDATE{stamp(day, all_day)}" for day in nat.get("exdate") or []]
+        lines += [f"EXDATE{stamp(day, all_day)}" for day in nat.get("exdate") or []]
     lines.append(f"DTSTAMP:{utc(created)}")
-    organizer = nat.get("organizer")
-    if organizer:
-        lines.append(f"ORGANIZER;CN={names.get(organizer, organizer)}:mailto:{organizer}")
+    organizer = world.address(str(nat.get("organizer") or "owner"), prefer)
+    lines.append(f"ORGANIZER;CN={world.name(organizer)}:mailto:{organizer}")
     lines.append(f"UID:{nat['uid']}")
     if nat.get("recurrence_id"):
         lines.append(f"RECURRENCE-ID{stamp(nat['recurrence_id'], all_day)}")
-    for address in info.get("attendees") or []:
-        name = names.get(address, address)
+    for who in info.get("attendees") or []:
+        address = world.address(str(who), prefer)
+        name = world.name(address)
         lines.append(
             f"ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED;CN={name};X-NUM-GUESTS=0:mailto:{address}"
         )
@@ -116,7 +132,7 @@ def vevent(record: dict[str, Any], names: dict[str, str], created: str) -> list[
         f"LAST-MODIFIED:{utc(record['timestamp'] if record['timestamp'] < created else created)}",
         f"LOCATION:{escape(str(info.get('location') or ''))}",
         f"SEQUENCE:{int(nat.get('sequence') or 0)}",
-        f"STATUS:{str(info.get('status') or 'CONFIRMED').upper()}",
+        f"STATUS:{str(pick(record, 'status') or 'CONFIRMED').upper()}",
         f"SUMMARY:{escape(summary)}",
         "TRANSP:OPAQUE",
         "END:VEVENT",
@@ -126,11 +142,6 @@ def vevent(record: dict[str, Any], names: dict[str, str], created: str) -> list[
 
 def build(inputs: Inputs) -> list[Entry]:
     entries: list[Entry] = []
-    names: dict[str, str] = {}
-    for person in inputs.world.people.values():
-        mails = (person.get("accounts") or {}).get("email") or {}
-        for address in mails.values() if isinstance(mails, dict) else [mails]:
-            names[str(address)] = str(person["name"])
     by_calendar: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for record in inputs.of("calendar"):
         by_calendar[str(record.get("sub") or "work")].append(record)
@@ -151,7 +162,7 @@ def build(inputs: Inputs) -> list[Entry]:
         ]
         for record in records:
             created = str(native(record).get("created") or record["timestamp"])
-            lines += vevent(record, names, created)
+            lines += vevent(record, inputs.world, "work" if sub == "work" else "personal", created)
         lines.append("END:VCALENDAR")
         path = write_text(
             inputs.out / "calendar" / f"{file_safe(calendar)}.ics", "\r\n".join(fold(x) for x in lines) + "\r\n", newest

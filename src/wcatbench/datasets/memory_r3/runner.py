@@ -89,6 +89,8 @@ class Profile:
                 "XDG_STATE_HOME": f"{INSIDE_HOME}/.local/state",
                 "XDG_DATA_HOME": f"{INSIDE_HOME}/.local/share",
                 "XDG_CACHE_HOME": f"{INSIDE_HOME}/.cache",
+                # No /run/user is bound either; this keeps any keyring lookup from even trying the bus.
+                "DBUS_SESSION_BUS_ADDRESS": "disabled:",
             },
         )
 

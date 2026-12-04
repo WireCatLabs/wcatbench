@@ -18,7 +18,18 @@ from email.utils import format_datetime, formataddr
 from typing import Any
 
 from wcatbench.datasets.memory_r3.export import render
-from wcatbench.datasets.memory_r3.export.common import Entry, Inputs, at, local, meta, native, rel, set_mtime
+from wcatbench.datasets.memory_r3.export.common import (
+    Entry,
+    Inputs,
+    World,
+    at,
+    file_safe,
+    local,
+    meta,
+    native,
+    rel,
+    set_mtime,
+)
 
 MBOX = "Takeout/Mail/All mail Including Spam and Trash.mbox"
 POLICY = SMTP.clone(linesep="\n", max_line_length=998)
@@ -66,21 +77,67 @@ def ics_of(attachment: dict[str, Any], record: dict[str, Any]) -> str:
     )
 
 
-def message(record: dict[str, Any], previous: dict[str, Any] | None, owner_address: str) -> EmailMessage:
+PROMOTIONS = frozenset({"newsletter", "subscription"})
+
+
+def sender_of(record: dict[str, Any], world: World, sub: str, owner_address: str) -> str:
+    given = native(record).get("from_address")
+    if given:
+        return str(given)
+    who = str(record.get("author_id") or meta(record).get("sender") or "")
+    if not who or who in (world.owner.get("id"), world.owner.get("key")):
+        return owner_address
+    return world.address(who, sub)
+
+
+def labels_of(record: dict[str, Any], world: World, outgoing: bool) -> list[str]:
+    """Gmail's labels as Takeout lists them: Sent for the owner's mail, a category tab for automated mail."""
+    given = meta(record).get("labels")
+    if given:
+        return [str(x) for x in given]
+    if outgoing:
+        return ["Sent", "Opened"]
+    if meta(record).get("mail_type") == "auto":
+        sender = world.senders.get(str(record.get("author_id") or meta(record).get("sender") or "")) or {}
+        tab = "Category Promotions" if sender.get("category") in PROMOTIONS else "Category Updates"
+        return ["Inbox", tab, "Opened"]
+    return ["Inbox", "Important", "Opened"]
+
+
+def attachments_of(record: dict[str, Any]) -> list[dict[str, Any]]:
+    """The spec's attachment (format, file name) with the writer's title and text for it."""
+    given = native(record).get("attachments")
+    if given:
+        return list(given)
+    info = meta(record)
+    spec = info.get("attachment")
+    if not isinstance(spec, dict):
+        return []
+    fmt = str(spec.get("format") or "pdf")
+    title = str(info.get("attachment_title") or "attachment").strip() or "attachment"
+    name = spec.get("filename") or (f"{file_safe(title, 80)}.{fmt}" if fmt != "ics" else "invite.ics")
+    return [{"filename": name, "format": fmt, "text": info.get("attachment_text") or title}]
+
+
+def message(
+    record: dict[str, Any], previous: dict[str, Any] | None, owner_address: str, world: World, sub: str
+) -> EmailMessage:
     nat, info = native(record), meta(record)
     when = local(record["timestamp"])
-    sender = nat.get("from_address") or owner_address
+    sender = sender_of(record, world, sub, owner_address)
     mail = EmailMessage(policy=POLICY)
     mail["X-GM-THRID"] = gmail_decimal(nat["thrid"])
-    mail["X-Gmail-Labels"] = ",".join(info.get("labels") or ["Inbox"])
+    mail["X-Gmail-Labels"] = ",".join(labels_of(record, world, sender == owner_address))
     if sender != owner_address:
         mail["Delivered-To"] = owner_address
     mail["Message-ID"] = nat["message_id"]
     mail["Date"] = format_datetime(when)
     mail["From"] = formataddr((str(record.get("author") or ""), sender))
-    mail["To"] = ", ".join(info.get("to") or [owner_address])
+    to = [world.address(str(x), sub) for x in info.get("to") or []] or [owner_address]
+    named = [x if x == owner_address or world.name(x) == x else formataddr((world.name(x), x)) for x in to]
+    mail["To"] = ", ".join(named)
     if info.get("cc"):
-        mail["Cc"] = ", ".join(info["cc"])
+        mail["Cc"] = ", ".join(world.address(str(x), sub) for x in info["cc"])
     mail["Subject"] = info.get("subject") or ""
     if nat.get("in_reply_to"):
         mail["In-Reply-To"] = nat["in_reply_to"]
@@ -88,13 +145,13 @@ def message(record: dict[str, Any], previous: dict[str, Any] | None, owner_addre
     body = str(record.get("text") or "")
     if previous is not None and info.get("mail_type") != "auto" and quotes(nat["message_id"]):
         then = local(previous["timestamp"])
-        who = formataddr((str(previous.get("author") or ""), native(previous).get("from_address") or owner_address))
+        who = formataddr((str(previous.get("author") or ""), sender_of(previous, world, sub, owner_address)))
         quoted = "\n".join(f"> {line}" if line else ">" for line in str(previous.get("text") or "").splitlines())
         body += f"\n\nOn {then:%a, %-d %b %Y} at {then:%H:%M}, {who} wrote:\n{quoted}\n"
     mail.set_content(body)
     if info.get("mail_type") == "auto":
         mail.add_alternative(nat.get("html") or html_of(body, str(info.get("subject") or "")), subtype="html")
-    for attachment in nat.get("attachments") or []:
+    for attachment in attachments_of(record):
         name = str(attachment.get("filename") or "attachment")
         if (attachment.get("format") or name.rsplit(".", 1)[-1]) == "ics":
             mail.add_attachment(ics_of(attachment, record).encode(), maintype="text", subtype="calendar", filename=name)
@@ -115,19 +172,21 @@ def mbox_block(record: dict[str, Any], mail: EmailMessage) -> str:
 
 def build(inputs: Inputs) -> list[Entry]:
     entries: list[Entry] = []
-    by_account: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    # One mbox per mailbox (sub): the file path is per sub, so records are grouped the same way.
+    by_box: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for record in inputs.of("mail"):
-        by_account[str(record.get("account") or record.get("sub"))].append(record)
-    for account, records in sorted(by_account.items()):
+        by_box[str(record.get("sub") or "work")].append(record)
+    for sub, records in sorted(by_box.items()):
         records.sort(key=lambda r: (r["timestamp"], native(r)["gmail_id"]))
+        account = str(records[0].get("account") or sub)
         info = inputs.world.accounts.get(account) or {}
-        sub = str(records[0].get("sub") or "work")
         owner_address = str(info.get("address") or inputs.world.email(inputs.world.owner, sub))
         thread_last: dict[str, dict[str, Any]] = {}
         blocks = []
         for record in records:
             thrid = str(native(record)["thrid"])
-            blocks.append(mbox_block(record, message(record, thread_last.get(thrid), owner_address)))
+            mail = message(record, thread_last.get(thrid), owner_address, inputs.world, sub)
+            blocks.append(mbox_block(record, mail))
             thread_last[thrid] = record
         path = inputs.out / "mail" / sub / MBOX
         path.parent.mkdir(parents=True, exist_ok=True)

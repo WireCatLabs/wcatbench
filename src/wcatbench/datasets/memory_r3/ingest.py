@@ -20,8 +20,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from wcatbench.datasets.memory_r3.export import IMPORTS
-from wcatbench.datasets.memory_r3.export.common import Inputs, at, file_safe, local, meta, native
+from wcatbench.datasets.memory_r3.export import IMPORTS, documents, notes, transcripts
+from wcatbench.datasets.memory_r3.export.common import Inputs, at, file_safe, local, native, pick
 from wcatbench.datasets.memory_r3.export.mail import gmail_decimal
 from wcatbench.datasets.memory_r3.export.render import words_of
 from wcatbench.datasets.memory_r3.export.whatsapp import is_iphone
@@ -127,7 +127,7 @@ def floor_minute(value: int) -> int:
     return value - value % 60_000
 
 
-def record_key(record: dict[str, Any], entry: dict[str, Any], inputs: Inputs) -> tuple[str, ...]:
+def record_key(record: dict[str, Any], inputs: Inputs, files: dict[str, str]) -> tuple[str, ...]:
     """The store key a record should land under, built from its native ids and the entry's file."""
     nat, kind, sub = native(record), record["kind"], record.get("sub")
     if kind == "message" and sub == "telegram":
@@ -149,21 +149,22 @@ def record_key(record: dict[str, Any], entry: dict[str, Any], inputs: Inputs) ->
     if kind == "payment":
         return ("transaction", str(nat["external_id"]))
     if kind == "note":
-        from wcatbench.datasets.memory_r3.export.notes import path_of
-
-        return ("note", Path(path_of(record)).stem)
+        return ("note", Path(files[record["id"]]).stem)
     if kind == "transcript" and sub == "zoom":
-        topic = str(nat.get("topic") or meta(record).get("subject") or "Zoom meeting")
-        return ("zoom", topic.replace("-", " "), str(floor_minute(ms(record["timestamp"]))))
-    return ("document", path_key(relative_file(record, inputs)))
+        return ("zoom", transcripts.topic_of(record).replace("-", " "), str(floor_minute(ms(record["timestamp"]))))
+    return ("document", path_key(relative_file(record, inputs, files)))
 
 
-def relative_file(record: dict[str, Any], inputs: Inputs) -> str:
+def file_paths(inputs: Inputs) -> dict[str, str]:
+    """Where the exporter put each document and note, decided over all of a size's records at once."""
+    found = {rid: str(path) for rid, path in documents.paths(inputs.of("document")).items()}
+    return found | notes.paths(inputs.of("note"))
+
+
+def relative_file(record: dict[str, Any], inputs: Inputs, files: dict[str, str]) -> str:
     """The file's path inside the folder its entry imports, as files-cli keys it."""
-    from wcatbench.datasets.memory_r3.export import documents, transcripts
-
     if record["kind"] == "document":
-        return str(documents.relative_path(record))
+        return files[record["id"]]
     if record["kind"] == "task":
         return f"{file_safe(str(native(record)['key']))}.md"
     return transcripts.recording_name(record, str(inputs.world.owner["name"]))
@@ -231,13 +232,14 @@ def match(inputs: Inputs, stored: dict[tuple[str, ...], Row]) -> list[dict[str, 
         if stored_key[0] == "whatsapp":
             whatsapp[stored_key[1]].append((stored_key, stored_row))
     used: set[tuple[str, ...]] = set()
+    files = file_paths(inputs)
     lines = []
     for record in sorted(inputs.records, key=lambda r: r["timestamp"]):
         entry = entry_of.get(record["id"])
         if entry is None:
             lines.append({"id": record["id"], "kind": record["kind"], "found": False, "why": "no imports.json entry"})
             continue
-        key = record_key(record, entry, inputs)
+        key = record_key(record, inputs, files)
         want_ms, tolerance, expected = ms(record["timestamp"]), 1000, None
         row: Row | None
         if record["kind"] == "message" and record.get("sub") == "whatsapp":
@@ -266,7 +268,7 @@ def match(inputs: Inputs, stored: dict[tuple[str, ...], Row]) -> list[dict[str, 
             "found": row is not None,
         }
         if row is None:
-            if record["kind"] == "calendar" and str(meta(record).get("status") or "").upper() == "CANCELLED":
+            if record["kind"] == "calendar" and str(pick(record, "status") or "").upper() == "CANCELLED":
                 line["expected"] = "calendar-cancelled"
             lines.append(line)
             continue

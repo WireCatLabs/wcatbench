@@ -8,7 +8,18 @@ from __future__ import annotations
 
 from typing import Any
 
-from wcatbench.datasets.memory_r3.export.common import Entry, Inputs, file_safe, local, meta, native, rel, write_text
+from wcatbench.datasets.memory_r3.export.common import (
+    Entry,
+    Inputs,
+    World,
+    file_safe,
+    local,
+    meta,
+    native,
+    pick,
+    rel,
+    write_text,
+)
 
 
 def title_of(record: dict[str, Any]) -> tuple[str, str]:
@@ -24,17 +35,28 @@ def quoted(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def markdown(record: dict[str, Any]) -> str:
+STATUS = {
+    "todo": "To Do",
+    "in_progress": "In Progress",
+    "review": "In Review",
+    "done": "Done",
+    "cancelled": "Cancelled",
+}
+
+
+def markdown(record: dict[str, Any], world: World) -> str:
     nat = native(record)
     title, description = title_of(record)
-    created = nat.get("created") or record["timestamp"]
-    updated = nat.get("updated") or record["timestamp"]
+    created = pick(record, "created") or record["timestamp"]
+    updated = pick(record, "updated") or record["timestamp"]
+    status = str(pick(record, "status") or "todo")
+    assignee = pick(record, "assignee")
     lines = [
         "---",
         f"id: {nat['key']}",
         f"title: {quoted(title)}",
-        f"status: {nat.get('status') or meta(record).get('status') or 'Open'}",
-        f"assignee: {quoted(str(nat.get('assignee') or ''))}",
+        f"status: {STATUS.get(status, status)}",
+        f"assignee: {quoted(world.name(str(assignee)) if assignee else '')}",
         f"created: {local(created).isoformat()}",
         f"updated: {local(updated).isoformat()}",
         "---",
@@ -43,12 +65,13 @@ def markdown(record: dict[str, Any]) -> str:
         "",
         description,
     ]
-    comments = nat.get("comments") or []
+    comments = [c for c in pick(record, "comments") or [] if str(c.get("text") or "").strip()]
     if comments:
         lines += ["", "## Comments"]
         for comment in comments:
             when = local(str(comment.get("time") or updated))
-            lines += ["", f"{comment.get('author')}, {when:%d %b %Y %H:%M}:", str(comment.get("text") or "")]
+            author = world.name(str(comment.get("author") or "owner"))
+            lines += ["", f"{author}, {when:%d %b %Y %H:%M}:", str(comment["text"])]
     return "\n".join(lines) + "\n"
 
 
@@ -58,10 +81,8 @@ def build(inputs: Inputs) -> list[Entry]:
         return []
     root = inputs.out / "tasks"
     for record in records:
-        nat = native(record)
-        write_text(
-            root / f"{file_safe(str(nat['key']))}.md", markdown(record), nat.get("updated") or record["timestamp"]
-        )
+        name = f"{file_safe(str(native(record)['key']))}.md"
+        write_text(root / name, markdown(record, inputs.world), pick(record, "updated") or record["timestamp"])
     return [
         Entry(
             "task",

@@ -7,7 +7,6 @@ from __future__ import annotations
 import io
 import json
 import mailbox
-import os
 import zipfile
 from pathlib import Path
 
@@ -16,7 +15,7 @@ import pytest
 from tests import memory_r3_fixture as fixture
 from wcatbench.datasets.memory_r3 import ingest
 from wcatbench.datasets.memory_r3.export import build
-from wcatbench.datasets.memory_r3.export.common import at
+from wcatbench.datasets.memory_r3.export.common import Inputs, at
 from wcatbench.datasets.memory_r3.runner import CLIS, TOOLS
 
 
@@ -44,7 +43,7 @@ def describe_export() -> None:
     def it_covers_every_record_with_a_runnable_command(data: Path) -> None:
         entries = imports(data)
         covered = {rid for e in entries if e["command"] for rid in e["records"]}  # type: ignore[attr-defined]
-        assert covered == {r["id"] for r in fixture.records()}
+        assert covered == {r["id"] for r in fixture.records() + fixture.generator_shaped()[0]}
         assert all(e["command"][0] in CLIS for e in entries if e["command"])  # type: ignore[index]
 
     def it_writes_telegram_ids_and_replies_from_the_spec(data: Path) -> None:
@@ -58,7 +57,7 @@ def describe_export() -> None:
 
     def it_writes_takeout_mbox_with_gmail_headers_and_attachments(data: Path) -> None:
         path = data / "native/1x/mail/personal/Takeout/Mail/All mail Including Spam and Trash.mbox"
-        (message,) = mails(path)
+        message, forward = mails(path)
         assert message["X-GM-THRID"] == str(int("18f3c5e7a9b1d2f4", 16))
         assert "Category Updates" in message["X-Gmail-Labels"]
         parts = [p.get_content_type() for p in message.walk()]
@@ -66,6 +65,25 @@ def describe_export() -> None:
         work = mails(data / "native/1x/mail/work/Takeout/Mail/All mail Including Spam and Trash.mbox")
         assert work[1]["In-Reply-To"] == "<k3J9x2@mail.corvane.example>"
         assert work[1]["Cc"] == "ops-leads@corvane.example"
+        assert forward["From"] == "Priya Nair <priya.n@mailbox.example>"
+        assert forward["To"] == "hannah.doyle@mailbox.example"
+        assert forward["Cc"] == "sam.reed@corvane.example"
+        assert forward["X-Gmail-Labels"] == "Inbox,Important,Opened"
+        assert [p.get_filename() for p in forward.walk() if p.get_filename()] == ["Summer timetable.pdf"]
+
+    def it_reads_the_details_the_spec_slot_holds(data: Path) -> None:
+        family = (data / "native/1x/calendar/Family.ics").read_text()
+        series = family.split("UID:k2m4p6r8t0v2x4z6b8d0f2h4j6@gcal.example")
+        assert "DTEND;TZID=Europe/London:20260108T180000" in series[0]
+        assert "RRULE:FREQ=WEEKLY;BYDAY=TH" in series[0]
+        assert "EXDATE;TZID=Europe/London:20260212T171500" in series[0]
+        assert "RRULE" not in series[1].split("END:VEVENT")[0]
+        assert "mailto:priya.n@mailbox.example" in family
+        house = sorted(p.name for p in (data / "native/1x/documents/local/Documents/House").iterdir())
+        assert house == ["Kitchen quotes draft.docx", "Kitchen quotes v2.docx"]
+        task = (data / "native/1x/tasks/OPS-1207.md").read_text()
+        assert 'status: In Review\nassignee: "Sam Reed"' in task
+        assert "Sam Reed, 01 Jun 2026 09:00:\nFix is in review." in task
 
     def it_writes_google_calendar_series_overrides_and_cancellations(data: Path) -> None:
         text = (data / "native/1x/calendar/Hannah Doyle.ics").read_text()
@@ -87,7 +105,7 @@ def describe_export() -> None:
         path = data / "native/1x/documents/drive/Projects/Vendor migration plan.docx"
         text = "\n".join(p.text for p in Document(io.BytesIO(path.read_bytes())).paragraphs)
         assert "Wave one: billing queue" in text
-        assert os.stat(path).st_mtime == at("2026-06-01T14:00:00+01:00").timestamp()
+        assert path.stat().st_mtime == at("2026-06-01T14:00:00+01:00").timestamp()
         chain = sorted(p.name for p in (data / "native/1x/documents/drive/Finance/Budgets").iterdir())
         assert chain[0] == "Budget FY26 FINAL (1).xlsx"
 
@@ -108,13 +126,13 @@ def describe_export() -> None:
 
 def describe_checks() -> None:
     def it_finds_no_generator_ids_in_native_files(data: Path) -> None:
-        assert ingest.t2(ingest.Inputs.load(data, "1x"))["pass"]
+        assert ingest.t2(Inputs.load(data, "1x"))["pass"]
 
     def it_keeps_1x_ids_at_10x(data: Path) -> None:
         assert ingest.n6(data)["pass"]
 
     def it_flags_a_record_id_in_a_file_name(data: Path, tmp_path: Path) -> None:
-        inputs = ingest.Inputs.load(data, "1x")
+        inputs = Inputs.load(data, "1x")
         leaked = inputs.out / "documents" / "local" / "a1b2c3d4e5 notes.md"
         leaked.write_text("x")
         try:

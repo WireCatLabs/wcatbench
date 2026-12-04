@@ -13,7 +13,7 @@ import zipfile
 from collections import defaultdict
 from typing import Any
 
-from wcatbench.datasets.memory_r3.export.common import Entry, Inputs, file_safe, local, native, rel, set_mtime
+from wcatbench.datasets.memory_r3.export.common import Entry, Inputs, file_safe, local, native, pick, rel, set_mtime
 
 LRM = "‎"
 NOTICE = (
@@ -33,10 +33,10 @@ def is_iphone(chat: str, records: list[dict[str, Any]]) -> bool:
 def android(record: dict[str, Any]) -> str:
     when = local(record["timestamp"])
     text = record.get("text") or ""
-    media = native(record).get("media") or {}
+    media = pick(record, "media") or {}
     if media and "<Media omitted>" not in text:
         text = "<Media omitted>" + (f"\n{text}" if text else "")
-    if native(record).get("edited"):
+    if pick(record, "edited"):
         text += f" {EDITED}"
     return f"{when:%d/%m/%Y, %H:%M} - {record.get('author')}: {text}"
 
@@ -44,11 +44,11 @@ def android(record: dict[str, Any]) -> str:
 def iphone(record: dict[str, Any]) -> str:
     when = local(record["timestamp"])
     text = (record.get("text") or "").replace("<Media omitted>", "").strip()
-    media = native(record).get("media") or {}
+    media = pick(record, "media") or {}
     if media:
         name = media.get("file_name") or f"{when:%Y-%m-%d-%H-%M-%S}-PHOTO.jpg"
         text = f"{LRM}<attached: {name}>" + (f"\n{text}" if text else "")
-    if native(record).get("edited"):
+    if pick(record, "edited"):
         text += f" {LRM}{EDITED}"
     return f"[{when:%d/%m/%Y, %H:%M:%S}] {record.get('author')}: {text}"
 

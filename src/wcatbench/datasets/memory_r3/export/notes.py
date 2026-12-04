@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from wcatbench.datasets.memory_r3.export.common import Entry, Inputs, file_safe, local, meta, native, rel, write_text
+from wcatbench.datasets.memory_r3.export.common import Entry, Inputs, file_safe, local, meta, pick, rel, write_text
 
 VAULT = "Vault"
 SETTINGS = {
@@ -19,20 +19,39 @@ SETTINGS = {
 
 
 def path_of(record: dict[str, Any]) -> str:
-    nat, info = native(record), meta(record)
-    if nat.get("daily"):
+    info = meta(record)
+    if pick(record, "daily"):
         return f"Daily/{local(record['timestamp']):%Y-%m-%d}.md"
-    name = str(info.get("filename") or f"{info.get('title') or info.get('subject') or 'Untitled'}.md")
+    name = str(info.get("filename") or f"{info.get('subject') or info.get('title') or 'Untitled'}.md")
     name = file_safe(name if name.endswith(".md") else f"{name}.md")
-    folder = "/".join(file_safe(p) for p in str(nat.get("folder") or "").split("/") if p)
+    folder = "/".join(file_safe(p) for p in str(pick(record, "folder") or "").split("/") if p)
     return f"{folder}/{name}" if folder else name
+
+
+def paths(records: list[dict[str, Any]]) -> dict[str, str]:
+    """Each note's path in the vault. A second daily note on a day takes its title into the name; the 1x note keeps
+    the plain name, so a 1x note's path is the same at 10x."""
+    out: dict[str, str] = {}
+    taken: set[str] = set()
+    for record in sorted(records, key=lambda r: (r.get("size") != "1x", r["timestamp"], r["id"])):
+        path = path_of(record)
+        if path in taken and pick(record, "daily"):
+            title = (
+                meta(record).get("subject") or meta(record).get("title") or local(record["timestamp"]).strftime("%H%M")
+            )
+            path = f"{path.removesuffix('.md')} {file_safe(str(title))}.md"
+        if path in taken:
+            raise ValueError(f"two notes write {path}: names must be unique in the vault")
+        taken.add(path)
+        out[record["id"]] = path
+    return out
 
 
 def body(record: dict[str, Any]) -> str:
     text = str(record.get("text") or "")
     if text.startswith("---\n"):
         return text
-    tags = native(record).get("tags") or []
+    tags = pick(record, "tags") or []
     # With its offset: a naive date is read in the machine's zone, which need not be London.
     front = ["---", f"date: {local(record['timestamp']).isoformat()}"]
     if tags:
@@ -47,13 +66,9 @@ def build(inputs: Inputs) -> list[Entry]:
     root = inputs.out / "notes" / VAULT
     for name, value in SETTINGS.items():
         write_text(root / ".obsidian" / name, json.dumps(value, indent=2), records[0]["timestamp"])
-    seen: set[str] = set()
+    where = paths(records)
     for record in records:
-        path = path_of(record)
-        if path in seen:
-            raise ValueError(f"two notes write {path}: names must be unique in the vault")
-        seen.add(path)
-        write_text(root / path, body(record), record["timestamp"])
+        write_text(root / where[record["id"]], body(record), record["timestamp"])
     account = str(records[0].get("account") or "obsidian")
     return [
         Entry(
