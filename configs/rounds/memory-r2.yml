@@ -632,3 +632,17 @@ amendments:
       does not stop the next batch: a new wcat version is meant to change them. 3.10.16's 10x set-2 run 1 tripped the
       verb mix (wcat search 0.78, expected up to 0.738) with 16 of 16 sessions valid, none over the stop, no unmatched
       shim call and G9 passed; its HALT.md was moved aside. G9 tool errors still halt.
+  - id: AM-22
+    date: 2026-12-04
+    ruling: the owner, through the coordinator 2026-12-04 (guard against broken setups before a full run)
+    what: >-
+      Setup gates (pipeline/setup_gates.py, configs/rounds/memory-r2-setup-gates.json), for every row and stage from
+      now on. G11: before any session, each row's store is read as stored (wcat's database, the files of the export
+      and the bank, the palace and notes, OpenViking's data folder, Graphiti's graph, Hindsight's memories and chunks,
+      Mem0's memories, Supermemory's documents, Zep's episodes, edges and nodes) and must hold at least 90% of the
+      answerable keys' values (forms the evidence records hold, a common one only next to a rare word of its record)
+      and a share of the corpus's characters in the row's range; gate-key and gate-none are waived as controls. G12: a
+      stage with more than 2 questions needs a pilot of its rows whose automatic checks passed and whose PILOT-REVIEW.md
+      names a reviewer, cites the pilot's run id and says GO per row (GO exception: <reason> when a check failed).
+      Retest and held-out families stand on the unseen family's reviewed pilot (AM-21) and are waived from G12 by name.
+      Cause: memory-bank-b held 0 of 31 answer values and still ran 93 sessions (audit 2026-12-04).

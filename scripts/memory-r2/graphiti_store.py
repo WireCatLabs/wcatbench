@@ -4,6 +4,7 @@
   facts    search_memory_facts' search (graphiti.search, hybrid RRF): facts with their validity and source episodes
   nodes    search_nodes' search (NODE_HYBRID_SEARCH_RRF): entities with their summaries
   episode  one episode's stored text, by uuid
+  export   every episode, fact and node summary as JSON lines, for the setup gate (not a relay verb)
 
 Graphiti ships no CLI; its MCP server is how an agent reads it. The read commands here are a thin CLI over the same
 graphiti-core calls the MCP read tools make, with no write path (round config AM-18 names the deviation). The LLM is
@@ -217,6 +218,29 @@ async def episode(store: Path, uuid: str) -> dict:
     }
 
 
+EXPORT = (
+    "MATCH (n:Episodic) RETURN n.content AS text",
+    "MATCH ()-[e:RELATES_TO]->() RETURN e.fact AS text",
+    "MATCH (n:Entity) RETURN n.name + ': ' + coalesce(n.summary, '') AS text",
+)
+
+
+async def export(store: Path) -> int:
+    """Everything the graph holds as text, one JSON line each, for the setup gate (not a relay verb)."""
+    g = graph(store, "none")
+    # FalkorDB keeps one graph per group id; the default database is empty.
+    driver = g.driver.clone(database=GROUP)
+    count = 0
+    for query in EXPORT:
+        records, _, _ = await driver.execute_query(query)
+        for record in records:
+            if record.get("text"):
+                print(json.dumps({"text": record["text"]}, ensure_ascii=False))
+                count += 1
+    await g.close()
+    return count
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="graphiti", description="Graphiti memory (read-only search)")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -232,8 +256,12 @@ def main() -> int:
     n.add_argument("--limit", type=int, default=10)
     e = sub.add_parser("episode", help="the full stored text of one episode, by uuid")
     e.add_argument("uuid")
+    sub.add_parser("export", help=argparse.SUPPRESS)
     args = parser.parse_args()
     store = Path(os.environ["GRAPHITI_STORE"])
+    if args.command == "export":
+        asyncio.run(export(store))
+        return 0
     if args.command == "build":
         result = asyncio.run(build(store, Path(args.units), args.model, args.limit))
         if result.get("stopped"):

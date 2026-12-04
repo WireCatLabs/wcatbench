@@ -4,6 +4,15 @@
 
 ### Added
 
+- **Setup gates: a contestant whose setup is broken is never scored.** Before any session, each row's store is read
+  as it is stored (not what the build sent) and must hold at least 90% of the answerable keys' values and a sane
+  amount of text against the corpus. A full stage also needs a pilot whose automatic checks passed (not every answer
+  "not found", one answer right, few refusals and repeated errors, memory calls that carry the session and print
+  something) and a `PILOT-REVIEW.md` with a named reviewer, the pilot's run id and GO per row. Thresholds, volume
+  ranges and reasoned waivers live in `configs/rounds/memory-r2-setup-gates.json`. A held-out set writes totals only.
+  `stage.py coverage` runs the store gate alone. In memory-r2, Memory Bank's store held 0 of 31 answer values and
+  still ran 93 sessions.
+
 - **A store for wcat (`@wirecat/wirecat`).** Chats go in through `tg <profile> store import` and `conversations
   embed`, mail through `mail <profile> messages import` (run again until it says nothing is left: one run saves 200)
   and `wcat sync`, notes and meetings as Markdown folders through `files`, memories through `wcat memories add`. The

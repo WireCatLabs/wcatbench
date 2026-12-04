@@ -4,11 +4,16 @@
   uv run python -I scripts/memory-r2/stage.py canary    --dataset <dir> --size 1x
   uv run python -I scripts/memory-r2/stage.py calibrate --dataset <dir> --size 1x --questions q1,q2,...
   uv run python -I scripts/memory-r2/stage.py preflight --dataset <dir> --size 1x --rows wcat-b,openviking-b
+  uv run python -I scripts/memory-r2/stage.py coverage  --dataset <dir> --size 1x --rows mem0-b,memory-bank-b
   uv run python -I scripts/memory-r2/stage.py stage     --dataset <dir> --size 1x --stage 1 --questions q1,q2
 
 A stage refuses to start without a passed canary and a passed calibration for its questions, and without the
 previous stage's review starting with `verdict: go`, and while <ROOT>/runs/<size>/HALT.md exists. Before any session
-the preflight runs every row's own search on a known record (memory_r2_preflight); a failure stops the stage. A batch
+the preflight runs every row's own search on a known record (memory_r2_preflight); a failure stops the stage. Then
+the setup gates (setup_gates, configs/rounds/memory-r2-setup-gates.json) read each row's store and stop the stage when
+it holds too few of the answer values or too little text. A stage with more questions than the pilot's needs a pilot
+of its rows whose pilot.json checks passed and whose PILOT-REVIEW.md names a reviewer, cites the pilot's run id and
+says GO per row. A batch
 whose tool replies show errors in over 10% of a row's sessions (G9, beyond what the reference runs showed), or that
 deviates from the reference expectations in a way that halts (G10, memory_r2_expect), writes HALT.md: the next batch
 waits until someone has read it and moved it aside. G0 writes config.json before any session and blocks the stage
@@ -46,14 +51,18 @@ from wcatbench.pipeline import memory_r2_openviking as viking
 from wcatbench.pipeline import memory_r2_preflight as preflight_
 from wcatbench.pipeline import memory_r2_provenance as provenance
 from wcatbench.pipeline import memory_r2_report as report
+from wcatbench.pipeline import memory_r2_stored as stored_
 from wcatbench.pipeline import memory_r2_supermemory as sm_
 from wcatbench.pipeline import memory_r2_zep as zep_
-from wcatbench.pipeline.memory_r2 import HERMES_CONFIG, ROOT, ROWS, SESSION_TZ, STORES, R2Round
+from wcatbench.pipeline import setup_gates as setup_
+from wcatbench.pipeline.memory_r2 import HERMES_CONFIG, ROOT, ROWS, SESSION_TZ, STORES, WCAT_LABEL, R2Round
+from wcatbench.pipeline.memory_r2_archive import load, load_plan
 
 MODEL = "gpt-5.6-terra"
 FREE_ROWS = ["wcat-a", "wcat-b", "ceiling", "gate-key", "gate-none"]
 RIVAL_ROWS = ["mem0-b", "openviking-b"]
 EXPECTATIONS = Path(__file__).resolve().parents[2] / "configs" / "rounds"
+GATES = EXPECTATIONS / "memory-r2-setup-gates.json"
 
 
 def runs_of(args: argparse.Namespace) -> Path:
@@ -168,6 +177,80 @@ def preflight(args: argparse.Namespace, round_: R2Round | None = None, into: Pat
     return result
 
 
+def heldout(dataset: Path) -> bool:
+    return dataset.parent.name.startswith(("unseen", "heldout-"))
+
+
+def corpus_of(dataset: Path) -> Path:
+    """A held-out set searches the round's archive; its own folder may hold only its keys."""
+    return dataset if (dataset / "corpus.jsonl").exists() else dataset.parent.parent / dataset.name
+
+
+def store_gates(args: argparse.Namespace, rows: list[str], into: Path) -> dict[str, Any]:
+    """Coverage and volume per row, before any session (setup_gates). A held-out set writes and prints totals only."""
+    config = setup_.GateConfig.load(GATES)
+    dataset = Path(args.dataset)
+    corpus = setup_.corpus_texts(load(corpus_of(dataset)))
+    found = setup_.needles(load_plan(dataset), corpus)
+    characters = sum(len(t) for t in corpus.values())
+    exporters = stored_.exporters(STORES / args.size, args.size, dataset, STORES / args.size / WCAT_LABEL / "store")
+    hidden = heldout(dataset)
+    out: dict[str, Any] = {}
+    for row in rows:
+        exporter = exporters.get(ROWS[row].kind)
+        exported, why = None, ""
+        if exporter:
+            try:
+                exported = exporter()
+            except Exception as error:  # noqa: BLE001  # an unreadable store fails its gate, it does not crash
+                why = f"{type(error).__name__}: {error}"[:300]
+        result = setup_.judge_store(row, found, exported, characters, config, why)
+        setup_.write_coverage(result, into / f"{row}.json", hidden)
+        out[row] = {k: v for k, v in result.items() if k != "per_key"}
+        print(setup_.summary(result))
+    summary = {"rows": out, "passed": all(r["passed"] for r in out.values()), "heldout": hidden}
+    (into / "coverage.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1))
+    return summary
+
+
+def store_failures(checked: dict[str, Any]) -> list[str]:
+    return [
+        f"{row}: {name} ({g['detail']})"
+        for row, r in checked["rows"].items()
+        for name, g in r["gates"].items()
+        if not g["ok"]
+    ]
+
+
+def waivers(checked: dict[str, Any]) -> list[str]:
+    return [
+        f"{row}: {name} waived ({g['waived']}); measured {g['detail']}"
+        for row, r in checked["rows"].items()
+        for name, g in r["gates"].items()
+        if g.get("waived")
+    ]
+
+
+def pilot_gate(args: argparse.Namespace, rows: list[str], questions: list[str]) -> tuple[list[str], list[str]]:
+    """A full stage needs a pilot of these rows whose review says GO per row. Returns problems and report lines."""
+    config = setup_.GateConfig.load(GATES)
+    if len(questions) <= config.pilot_questions:
+        return [], [
+            f"- Pilot stage ({len(questions)} questions): it writes pilot.json; the full stage needs its review."
+        ]
+    family = runs_of(args).name
+    waived = config.pilot_waiver(family) if args.family else ""
+    if waived:
+        return [], [f"- Pilot gate waived for family {family}: {waived}"]
+    pilots = sorted(runs_of(args).glob("*/pilot.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+    covering = [p for p in pilots if set(rows) <= set(json.loads(p.read_text()).get("rows", {}))]
+    chosen = (covering or pilots or [runs_of(args) / "<pilot stage>" / "pilot.json"])[0]
+    problems, exceptions = setup_.pilot_problems(chosen, rows, str(Path(args.dataset)))
+    lines = [f"- Pilot: {chosen.parent / 'PILOT-REVIEW.md'} says GO for every row of {chosen}."]
+    lines += [f"- Pilot exception granted by the review, {row}: {why}" for row, why in exceptions.items()]
+    return problems, lines
+
+
 def stop_rivals(round_: R2Round, rows: list[str], size: str) -> None:
     if round_.relay:
         round_.relay.stop()
@@ -212,6 +295,8 @@ def stage(args: argparse.Namespace) -> int:
     folder.mkdir(parents=True, exist_ok=True)
     checks = gate_files(runs, args.stage, questions, suffix, calibration_of(args))
     checks += [f"key lint: {p}" for p in judge.key_lint(judge.Bank(Path(args.dataset)), questions)]
+    pilot_problems, pilot_lines = pilot_gate(args, rows_of(args), questions)
+    checks += [f"pilot gate: {p}" for p in pilot_problems]
     if checks:
         (folder / "BLOCKED.md").write_text(
             "# Stage blocked before any session\n\n" + "\n".join(f"- {c}" for c in checks)
@@ -257,6 +342,15 @@ def stage(args: argparse.Namespace) -> int:
                 "# Stage blocked by the preflight, before any session\n\n"
                 + "\n".join(f"- {f}" for f in preflight_.failures(checked))
                 + f"\n\nDetails: {folder / 'preflight' / 'preflight.json'}\n"
+            )
+            return 2
+        stored = store_gates(args, row_names, folder / "setup")
+        if not stored["passed"]:
+            (folder / "BLOCKED.md").write_text(
+                "# Stage blocked by the setup gates, before any session\n\n"
+                + "\n".join(f"- {f}" for f in store_failures(stored))
+                + f"\n\nDetails: {folder / 'setup'}. A store that cannot hold the answers is not scored; a deliberate "
+                f"exception is a waiver with its reason in {GATES}.\n"
             )
             return 2
         started = time.monotonic()
@@ -325,6 +419,31 @@ def stage(args: argparse.Namespace) -> int:
         detail = f"{review}: {first}" + ("" if fresh else " (older than the newest session: not a review of this run)")
         gates["G8 review"] = {"ok": first == "verdict: go" and fresh, "detail": [detail]}
     (folder / "results.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in results))
+    config = setup_.GateConfig.load(GATES)
+    gates["G11 setup"] = {"ok": stored["passed"], "detail": [setup_.summary(r) for r in stored["rows"].values()]}
+    if len(questions) <= config.pilot_questions:
+        answerable = {q for q in questions if bank.slot(q).get("type") != "unanswerable"}
+        pilot = setup_.pilot_record(
+            folder,
+            str(Path(args.dataset)),
+            results,
+            verdicts,
+            {(row, q): text for row, q, text in replies},
+            answerable,
+            config.bounds,
+            {row: config.waiver(row, "pilot") for row in row_names if config.waiver(row, "pilot")},
+        )
+        (folder / "pilot.json").write_text(json.dumps(pilot, ensure_ascii=False, indent=1))
+        gates["G12 pilot"] = {
+            "ok": all(r["passed"] for r in pilot["rows"].values()),
+            "detail": [
+                f"{row}: {c['name']} ({c['detail']})"
+                for row, r in pilot["rows"].items()
+                for c in r["checks"]
+                if not c["ok"]
+            ],
+            "run": pilot["run"],
+        }
     (folder / "tables.json").write_text(
         json.dumps(
             {
@@ -355,6 +474,10 @@ def stage(args: argparse.Namespace) -> int:
         f"Preflight passed: every row's own search ran on the known record ({checked['question']}, "
         f"«{checked['marker']}») and every store matched its build, in {checked['seconds']} s; what each row found is "
         f"in {folder / 'preflight' / 'preflight.json'}.",
+        f"Setup gates passed: each row's store holds at least {config.coverage_min:.0%} of the answerable keys' values "
+        f"and a sane volume ({folder / 'setup' / 'coverage.json'}).",
+        *[f"- Waiver: {w}" for w in waivers(stored)],
+        *pilot_lines,
         "",
         "Run dates (UTC) per row: "
         + "; ".join(
@@ -516,6 +639,7 @@ def main() -> int:
             "calibrate",
             "keycheck",
             "preflight",
+            "coverage",
             "stage",
         ],
     )
@@ -602,10 +726,11 @@ def main() -> int:
     if args.step == "memory-bank-build":
         store = STORES / args.size / "memory-bank"
         built = bank_.build(Path(args.dataset), store, STORES / args.size / "ceiling" / "archive")
-        found = bank_.coverage(Path(args.dataset), store / "curated")
-        (store / "coverage.json").write_text(json.dumps(found, ensure_ascii=False, indent=1))
-        print(json.dumps(built | {"key_values_in_bank": sum(f["in_bank"] for f in found)}, ensure_ascii=False))
-        return 0
+        print(json.dumps(built, ensure_ascii=False))
+        return 0 if store_gates(args, ["memory-bank-b"], store / "setup")["passed"] else 1
+    if args.step == "coverage":
+        into = runs_of(args) / "setup-gates" / datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+        return 0 if store_gates(args, rows_of(args), into)["passed"] else 1
     if args.step == "canary":
         return 0 if canary(args)["passed"] else 1
     if args.step == "preflight":
