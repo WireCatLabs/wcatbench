@@ -1196,6 +1196,18 @@ class Ledger:
         for fact in self.facts:
             if fact["shape"] != "background" and isinstance(fact["value"]["v"], str) and len(fact["value"]["v"]) > 3:
                 key_texts[fact["arc"]].add(fact["value"]["v"].lower())
+        self.key_ranges: dict[tuple[str, str], list[tuple[float, float]]] = defaultdict(list)
+        for f in self.facts:
+            rng = f["value"].get("range")
+            if (
+                f["shape"] != "background"
+                and f["arc"] in self.arcs
+                and f["value"]["type"] in ("money", "count")
+                and rng
+            ):
+                low, high = float(rng[0]), float(rng[1])
+                if 0 < low < high:
+                    self.key_ranges[(str(self.arcs[f["arc"]]["domain"]), f["value"]["type"])].append((low, high))
         lines: dict[str, list[tuple[str, str, str]]] = {}
         for arc in self.arcs.values():
             subject = (arc.get("subjects") or [f"{arc['id']}-s0"])[0]
@@ -1239,36 +1251,71 @@ class Ledger:
             # Not reduced by the unit's key slots: the other records of an evidence unit need values as often too.
             exact = share * len(spec["slots"])
             want = int(exact) + (self.draw.random() < exact - int(exact))
-            for slot in self.draw.sample(free, max(0, min(len(free), want))):
+            picked = sorted(self.draw.sample(free, max(0, min(len(free), want))), key=lambda s: int(s["slot"]))
+            while picked:
+                slot = picked.pop(0)
                 subject, plan_id, about = self.draw.choice(mentions)
-                fact = self.new_fact(
-                    {
-                        "arc": arc_id,
-                        "subject": subject,
-                        "attribute": "background",
-                        "shape": "background",
-                        "plan": plan_id,
-                        "about": about,
-                    },
-                    self.background_value(about, slot, domain, key_values[arc_id]),
-                    "current",
-                    False,
-                )
-                fact["partition"] = "background"
-                entry = {"fact": fact["fact"], "role": "background", "plan": plan_id}
-                say = background_voice(fact["fact"], fact["value"]["type"])
-                if say != "states":
-                    entry["say"] = say
-                slot["facts"].append(entry)
-                fact["statements"].append(
-                    {
-                        "unit": spec["unit"],
-                        "slot": slot["slot"],
-                        "role": "background",
-                        "speaker": slot["author"],
-                        "wording_hint": about,
-                    }
-                )
+                plan = {
+                    "arc": arc_id,
+                    "subject": subject,
+                    "attribute": "background",
+                    "shape": "background",
+                    "plan": plan_id,
+                    "about": about,
+                }
+                value = self.background_value(about, slot, domain, key_values[arc_id])
+                shape = background_shape(f"{spec['unit']}:{slot['slot']}", value["type"])
+                later = [s for s in picked if shape != "qa" or s["author"] != slot["author"]]
+                if shape in PAIR_VOICES and later:
+                    partner = later[0]
+                    picked.remove(partner)
+                    first, second = PAIR_VOICES[shape]
+                    fact = self.new_background(plan, value, "current")
+                    if shape == "correction":
+                        old = self.new_background(plan, self.other_value(value, about, slot, domain), "superseded")
+                        old["superseded_by"], fact["supersedes"] = fact["fact"], old["fact"]
+                        self.say_background(spec, slot, old, first)
+                    else:
+                        self.say_background(spec, slot, fact, first)
+                    self.say_background(spec, partner, fact, second)
+                    continue
+                self.say_background(spec, slot, self.new_background(plan, value, "current"), LONE_VOICE.get(shape, ""))
+
+    def new_background(self, plan: dict[str, Any], value: dict[str, Any], status: str) -> dict[str, Any]:
+        fact = self.new_fact(plan, value, status, False)
+        fact["partition"] = "background"
+        return fact
+
+    def other_value(self, value: dict[str, Any], about: str, slot: dict[str, Any], domain: str) -> dict[str, Any]:
+        """The earlier value a background correction replaces: same type, never the same value."""
+        for _ in range(8):
+            old = self.draw_background_value(about, slot, domain)
+            if old["type"] == value["type"] and old["v"] != value["v"]:
+                return old
+        if value["type"] == "date":
+            return dict(value, v=(date.fromisoformat(str(value["v"])) - timedelta(days=7)).isoformat())
+        if value["type"] == "time":
+            hour, minute = (int(x) for x in str(value["v"]).split(":"))
+            return dict(value, v=f"{(hour + 1) % 24:02d}:{minute:02d}")
+        step = 1 if value["type"] == "count" else max(5, round(float(value["v"]) * 0.1))
+        return dict(value, v=value["v"] + step)
+
+    @staticmethod
+    def say_background(spec: dict[str, Any], slot: dict[str, Any], fact: dict[str, Any], voice: str) -> None:
+        """The tag stays "background"; `say` is the role the writer is told, drawn like a key's (write.said_role)."""
+        entry = {"fact": fact["fact"], "role": "background", "plan": fact["plan"]}
+        if voice and voice != "states":
+            entry["say"] = voice
+        slot["facts"].append(entry)
+        fact["statements"].append(
+            {
+                "unit": spec["unit"],
+                "slot": slot["slot"],
+                "role": "background",
+                "speaker": slot["author"],
+                "wording_hint": fact["about"],
+            }
+        )
 
     def unit_domain(self, spec: dict[str, Any], arc_id: str | None) -> str:
         if arc_id in self.arcs:
@@ -1295,6 +1342,13 @@ class Ledger:
         draw = self.draw
         types, money, count = background_kind(about, domain)
         kind = draw.choice(types) if types and draw.random() < 0.85 else "text"
+        # Sizes as keys have them (lead, after round 15: key money median £1,340, background £39, so 3+ digit
+        # numbers and "2k" lifted evidence): a key range of the same domain, unless the thing is small by nature.
+        key_ranges: dict[tuple[str, str], list[tuple[float, float]]] = getattr(self, "key_ranges", {})
+        ranges = key_ranges.get((domain, kind)) if not any(w in about.lower() for w in SMALL_THINGS) else None
+        if ranges and kind in ("money", "count"):
+            low, high = draw.choice(ranges)
+            money, count = (low, high), (int(low), int(high))
         if kind == "money":
             low, high = money
             amount = math.exp(draw.uniform(math.log(low), math.log(high)))
@@ -1754,18 +1808,36 @@ def background_kind(about: str, domain: str) -> tuple[tuple[str, ...], tuple[flo
     return (("date", "time", "count"), (4, 120), (2, 40))
 
 
-# Key statements by role on the round-14 ledger: corrects + contradicts 17 %, confirms 16 %. A background fact
-# takes the same voices at about those rates, so a correction or a "done" says nothing about being evidence.
-BACKGROUND_VOICES = (("corrects", 0.15), ("confirms", 0.12))
+# Key shapes on the round-15 ledger, closed world left out (1,232 facts): correction 20 %, contradiction 10 %, qa
+# 7.5 %, implied 2.5 %, and a "confirms" after a statement in about 15 %. Background facts are planned with the
+# same shapes at those rates (lead, after round 15: correction words and "agreed"/"yes" lifted evidence in 23 and 15
+# arcs because only keys had a real earlier statement, an ask before an answer or a confirm).
+BACKGROUND_SHAPES = (
+    ("correction", 0.20),
+    ("contradiction", 0.10),
+    ("qa", 0.075),
+    ("implied", 0.025),
+    ("confirm", 0.15),
+)
+# A shape that needs a later slot falls back to one statement in this voice when the unit has none to spare.
+LONE_VOICE = {"correction": "corrects", "contradiction": "contradicts", "qa": "answers", "implied": "implies"}
+PAIR_VOICES = {"correction": ("states", "corrects"), "qa": ("asks", "answers"), "confirm": ("states", "confirms")}
+# Everyday things whose price or count stays small whatever key money looks like (RISK-4: biscuits at £876).
+SMALL_THINGS = (
+    "coffee", "biscuit", "snack", "cake", "sandwich", "lunch", "dinner", "meal", "takeaway", "restaurant", "train",
+    "bus", "taxi", "parking", "petrol", "fuel", "parcel", "delivery", "purchase", "shop", "bought", "kit", "uniform",
+    "present", "gift", "ticket", "queue",
+)  # fmt: skip
 
 
-def background_voice(fact_id: str, kind: str) -> str:
-    draw = random.Random(f"{fact_id}:say").random()  # noqa: S311  # nosec B311
-    for voice, share in BACKGROUND_VOICES:
-        if draw < share and (voice != "corrects" or kind != "text"):
-            return voice
+def background_shape(seed: str, kind: str) -> str:
+    draw = random.Random(f"{seed}:shape").random()  # noqa: S311  # nosec B311
+    for shape, share in BACKGROUND_SHAPES:
+        if draw < share:
+            # A text background value is the line's own words: there is no other value to correct it from.
+            return "direct" if kind == "text" and shape in ("correction", "contradiction") else shape
         draw -= share
-    return "states"
+    return "direct"
 
 
 FIRST_ROLES = ("states", "asks")

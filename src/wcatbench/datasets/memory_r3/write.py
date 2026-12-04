@@ -63,7 +63,7 @@ people write it, each person in their own voice (given as a voice card). Rules:
   too"), never as "X is the top one" or "X is now the top": that reads as one value replacing another.
 - A fact slot sounds like the slots around it: no extra emphasis, no "yes", "paid" or "confirmed" unless that chat
   would really say it. Confirmations vary: "done", "sorted", "that's in", "booked", "all good", a thumbs-up word, or
-  just the next step. A "say it like" hint gives the gist only: use your own words and never its opening.
+  just the next step.
 - Every slot reads like real chat or mail, facts or not. People drop in times, small counts, prices and short dates
   all the time ("the 8:12", "2 flat whites", "page 40", "the 47", "Thu 14th", "back at 6:30pm", "half 6", "on
   12/3", "1,200 steps", "order 4417"). A slot marked "aside: number" carries one such throwaway detail about
@@ -86,8 +86,8 @@ people write it, each person in their own voice (given as a voice card). Rules:
   correct in passing, each in their own way: "they've moved it to the 14th", "hang on, it's the 14th", "oh wait, I
   had that wrong", "turns out it's the 14th", "scrap Tuesday", "my brain, the other one", "no, Thursday". No two
   corrections or slips in a batch open the same way, at most one opens with "sorry" or "ignore", and the old value
-  need not be named. Never point at a value as "the figure", "the date" or "make that": name the thing itself.
-  Slips about throwaway details use the same everyday words as corrections ("the earlier one", "instead", "moved").
+  need not be named. Name the thing itself when you change it. Slips about throwaway details use the same everyday
+  words as corrections ("the earlier one", "instead", "moved").
 """
 
 FORMAT = {
@@ -222,35 +222,28 @@ class Context:
         """`at` is the slot's own time, so dates can be offered as "tomorrow" or "Tuesday"; `fixed` text (documents,
         tasks, calendar, notes) is read long after it is written and gets dated forms only; `exact` gives one form."""
         fact = self.facts[entry["fact"]]
+        # One path for key and background facts (lead, after rounds 14-15): the same role words, line shape and
+        # forms, and no G4 "say it like" hint for anyone: hints carried a deciding voice ("I'd rather", "agreed")
+        # that GV-3 found mostly in evidence, and "Sorry"/"paid" before that (review 2, BUG-5). Only `what` differs
+        # in source: background has no attribute, so its own words name it.
         role = said_role(entry)
-        if entry["role"] == "background":
-            # The writer cannot tell a background fact from a key (lead, after round 14): the same role words,
-            # line shape and forms; only `what` comes from the line's own words, as background has no attribute.
-            if fact["value"]["type"] == "text":
-                return f"{role}: {fact['about']}"
-            shown = brief_value(fact["value"], self) if role == "confirms" else _one_of(fact["value"], self, at, fixed)
-            return f"{role}: {fact['about']} = {shown}"
-        hint = ""
-        # Only roles background never takes get a G4 hint: hints carried a deciding voice ("I'd rather", "agreed")
-        # that GV-3 found mostly in evidence (round 14), and "Sorry"/"paid" before that (review 2, BUG-5).
-        hinted = fact["statements"] if role in ("asks", "implies") else []
-        for st in hinted:
-            # Hints written before the loose forms existed may carry a full-form date; the writer would copy it.
-            if st.get("wording_hint") and st["role"] == entry["role"] and not textcheck.full_dates(st["wording_hint"]):
-                hint = f' (say it like: "{st["wording_hint"]}")'
-                break
         value = fact["value"]
+        if fact["shape"] == "background":
+            what = str(fact["about"])
+            if value["type"] == "text":
+                return f"{role}: {what}"
+        else:
+            what = f"{self.subject_name(fact['subject'])} - {fact['attribute'].replace('_', ' ')}"
         if "item" in entry and isinstance(value["v"], list):
             shown = self.name(str(value["v"][entry["item"]]))
         elif exact:
             # Later versions of a chain document are script edits that swap this exact text (assemble.revise).
-            shown, hint = f'"{doc_form(value, self)}" (written exactly so)', ""
-        elif entry["role"] in FACT_ROLES:
+            shown = f'"{doc_form(value, self)}" (written exactly so)'
+        elif role in FACT_ROLES:
             shown = _one_of(value, self, at, fixed)
         else:
             shown = brief_value(value, self)
-        what = f"{self.subject_name(fact['subject'])} - {fact['attribute'].replace('_', ' ')}"
-        return f"{entry['role']}: {what} = {shown}{hint}"
+        return f"{role}: {what} = {shown}"
 
     def forbid_line(self, spec: dict[str, Any]) -> str:
         items = []
