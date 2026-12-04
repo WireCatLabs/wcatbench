@@ -293,4 +293,6 @@ def exporters(stores: Path, size: str, dataset: Path, wcat_store: Path) -> dict[
         "mem0": lambda: mem0(mem0_.user_for(dataset) + "-raw"),
         "supermemory": lambda: supermemory(sm_.root_for(size), size),
         "zep": lambda: zep(zep_.root_for(size)),
+        # zep-b reads the store zep-a built (AM-23).
+        "zep-context": lambda: zep(zep_.root_for(size)),
     }
