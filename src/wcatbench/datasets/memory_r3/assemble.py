@@ -900,9 +900,13 @@ def unplanned_statements(ctx: Context, tags: list[dict[str, str]], text_of: dict
 
     arcs: dict[str, set[str]] = defaultdict(set)
     tagged = {(t["record"], t["fact"]) for t in tags}
+    # A record planned for one value of a subject's attribute is never also tagged with its successor or rival: the
+    # old version of a document then held both, and A2 found no trap record for 4 keys (full 1x, 652009a6).
+    attributes: dict[str, set[tuple[str, str]]] = defaultdict(set)
     for t in tags:
         if t["role"] != "background":
             arcs[t["record"]].add(ctx.facts[t["fact"]]["arc"])
+            attributes[t["record"]].add((ctx.facts[t["fact"]]["subject"], ctx.facts[t["fact"]]["attribute"]))
     by_arc: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for fact in ctx.facts.values():
         if fact["shape"] != "background" and fact["status"] == "current":
@@ -913,7 +917,7 @@ def unplanned_statements(ctx: Context, tags: list[dict[str, str]], text_of: dict
         low = text.lower()
         for arc in sorted(arcs[record]):
             for fact in by_arc[arc]:
-                if (record, fact["fact"]) in tagged:
+                if (record, fact["fact"]) in tagged or (fact["subject"], fact["attribute"]) in attributes[record]:
                     continue
                 value = fact["value"]
                 if isinstance(value["v"], list):
@@ -930,8 +934,9 @@ def quote_tags(quotes: dict[str, str], tags: list[dict[str, str]], ids: set[str]
     """A quoting reply carries the fact tags of every record in its "> " block, nested quotes included, as copy_of."""
     by_record: dict[str, list[dict[str, str]]] = defaultdict(list)
     for tag in tags:
-        if tag["role"] != "background":
-            by_record[tag["record"]].append(tag)
+        # Background too: a quoted background value untagged read as a stray number in key evidence (u-mail-505
+        # £2,526, full 1x).
+        by_record[tag["record"]].append(tag)
     out = []
     for reply in sorted(quotes):
         if reply not in ids:

@@ -35,6 +35,7 @@ def main(argv: list[str] | None = None) -> int:
             "measure",
             "pregate",
             "addbg",
+            "fixups",
         ],
     )
     parser.add_argument(
@@ -72,6 +73,13 @@ def main(argv: list[str] | None = None) -> int:
         needs = json.loads(args.needs)
         step = addbg.wave2 if needs.pop("wave", 1) == 2 else addbg.plan
         print(json.dumps(step(args.data, needs, args.seed), indent=2))  # noqa: T201
+        return 0
+    if args.step == "fixups":
+        from wcatbench.datasets.memory_r3 import fixups
+
+        mix = fixups.script_mix(args.data, args.seed)
+        caps = fixups.cap_counts(args.data, args.data / "written" / "batches", args.seed)
+        print(json.dumps({"script_mix": mix, "a4": caps}, indent=2))  # noqa: T201
         return 0
     if args.step == "pregate":
         from wcatbench.datasets.memory_r3 import pregate
