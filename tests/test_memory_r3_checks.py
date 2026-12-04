@@ -287,3 +287,27 @@ def describe_scripted_bands() -> None:
         assert not out.get("report_only")
         script_payments(small, card_of=20)
         assert any("card_share" in p for p in problems("R8", small))
+
+
+def set_unit_arcs(paths: dict[str, Path], arc_of: Callable[[int], str]) -> None:
+    path = paths["sealed"] / "specs.jsonl"
+    units = [json.loads(line) for line in path.read_text().splitlines()]
+    for n, unit in enumerate(units):
+        unit["arc"] = arc_of(n)
+    path.write_text("".join(json.dumps(u) + "\n" for u in units))
+
+
+def describe_domain() -> None:
+    def it_d1_passes_a_half_work_corpus_and_fails_an_all_private_one(small: dict[str, Path]) -> None:
+        set_unit_arcs(small, lambda n: "a_03" if n % 2 else "a_01")
+        out = run("D1", small)
+        assert out["pass"], out["problems"]
+        assert 0.45 <= out["value"]["records"]["work_share"] <= 0.55
+        set_unit_arcs(small, lambda n: "a_01")
+        assert any("records: work share" in p for p in problems("D1", small))
+
+    def it_d1_falls_back_to_the_account_for_units_without_an_arc(small: dict[str, Path]) -> None:
+        out = run("D1", small)
+        by_kind = out["value"]["records_by_kind (reported)"]
+        assert by_kind["transcript"]["work_share"] == 1.0
+        assert by_kind["payment"]["work_share"] == 0.0

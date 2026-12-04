@@ -49,5 +49,6 @@
     "sort_code_allowed": "^00-",
     "sort_code_why": "no public list of unassigned UK sort codes was found; the generator writes 00-xx-xx and this check enforces it (hypothesis)"
   },
+  "D1": {"work_share": [0.45, 0.55], "min_questions": 20, "why": "owner ruling 2026-12-04: data and questions about 50/50 work and private; the picker holds each set to 50 % +- 5 points"},
   "U1": {"short": 20, "near_min_chars": 80, "near_jaccard": 0.9, "max_exact_share": 0.02, "max_near_share": 0.05, "num_perm": 64, "bands": 16}
 }

@@ -26,13 +26,17 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--pilot", action="store_true", help="use <root>/pilot")
     parser.add_argument("--root", type=Path, default=DATA, help=f"data root (default {DATA})")
     parser.add_argument("--seed", type=int, default=SEED)
+    parser.add_argument("--heldout-answerable", type=int, default=None, help="pick: held-out answerable count")
+    parser.add_argument("--dev-answerable", type=int, default=None, help="pick: dev answerable count")
     parser.add_argument("--style-cards", type=Path, default=None)
     args = parser.parse_args(argv)
     root = args.root / "pilot" if args.pilot else args.root
     cards = args.style_cards or root / "questions" / "style-cards.md"
+    counts = {"heldout": args.heldout_answerable, "dev": args.dev_answerable}
+    answerable = {part: n for part, n in counts.items() if n}
     # Callers are looked up when a step runs, not bound at import, so a test can stand in for the models.
     run = {
-        "pick": lambda: pipeline.pick(root, args.seed),
+        "pick": lambda: pipeline.pick(root, args.seed, answerable or None),
         "write": lambda: pipeline.write(root, args.part, cards, writer.call),
         "errors": lambda: pipeline.errors(root, args.part, writer.call),
         "gate": lambda: pipeline.gate(root, args.part, args.size, writer.call),

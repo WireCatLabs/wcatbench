@@ -50,6 +50,7 @@ FILLER = [
     "please find the notes attached",
 ]
 TAILS = ["ok", "cheers", "will do", "noted", "see you then", "no rush", "fine by me", "ta", "great", "sounds good"]
+WORK_ARCS = {"a_02", "a_03", "a_06"}
 
 
 def _ts(rng: random.Random) -> datetime:
@@ -94,7 +95,10 @@ def world() -> dict[str, Any]:
             {"id": "prj-row", "name": "Riverside Rowing Club dinner", "domain": "private", "lookalike_of": "prj-club"},
             {"id": "prj-offsite", "name": "Team offsite", "domain": "work", "lookalike_of": None},
         ],
-        "arcs": [{"id": a, "key": a, "matter": m, "subjects": s} for a, m, s in arcs],
+        "arcs": [
+            {"id": a, "key": a, "matter": m, "subjects": s, "domain": "work" if a in WORK_ARCS else "private"}
+            for a, m, s in arcs
+        ],
         "subjects": [
             {"id": i, "key": i, "name": n, "aliases": [al], "arc": next(a for a, _, s in arcs if i in s)}
             for i, n, al in subjects

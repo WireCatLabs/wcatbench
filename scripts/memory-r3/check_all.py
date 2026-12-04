@@ -43,7 +43,7 @@ def registry(embed: bool) -> dict[str, object]:
     load_checks()
     m = {
         name: importlib.import_module(f"r3checks.{name}")
-        for name in ("volume", "realism", "giveaway", "answers", "nesting", "gates", "pii", "unique")
+        for name in ("volume", "realism", "giveaway", "answers", "nesting", "gates", "pii", "unique", "domain")
     }
     checks: dict[str, object] = {
         "V1": m["volume"].v1,
@@ -68,6 +68,7 @@ def registry(embed: bool) -> dict[str, object]:
         "PII-3": m["pii"].pii3,
         "U1": m["unique"].u1,
         "T2": m["unique"].t2,
+        "D1": m["domain"].d1,
     }
     return checks
 

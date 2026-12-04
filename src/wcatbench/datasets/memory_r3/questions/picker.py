@@ -17,6 +17,8 @@ from wcatbench.datasets.memory_r3.questions.data import Round
 ARC_CAP = 3
 MIN_ARCS = {"heldout": 52, "dev": 25}
 SPARE_SHARE = 0.10
+DOMAIN_TOLERANCE = 0.05
+DOMAIN_NAMES = ("work", "private")
 FORMS = {"keywords": 0.20, "dictation": 0.20, "vague": 0.10, "sentence": 0.50}
 # Minimum shares per set (§6.1); the picker assigns a little above each so the error pass can drop one.
 FLAG_SHARES = {
@@ -54,15 +56,22 @@ class Need:
     recent: int
     unanswerable: int
     arcs: int
+    total: int = 0
+    domains: Counter[str] = field(default_factory=Counter)
     taken: list[dict[str, Any]] = field(default_factory=list)
 
     @classmethod
-    def of(cls, part: str) -> Need:
+    def of(cls, part: str, answerable: int | None = None) -> Need:
+        """The §6.2/§6.3 needs of a set, scaled to `answerable` questions (default: the design's 132 held-out,
+        60 dev); the held-out count is still open with the owner."""
         half = part == "dev"
-        types = Counter({t: (dev if half else held) for t, (held, dev, _) in qkeys.TYPES.items()})
-        total = sum(types.values())
-        kinds = Counter({k: (math.ceil(v / 2) if half else v) for k, v in qkeys.KIND_MIN.items()})
-        scale = 0.5 if half else 1.0
+        design = Counter({t: (dev if half else held) for t, (held, dev, _) in qkeys.TYPES.items()})
+        base = sum(design.values())
+        total = answerable or base
+        factor = total / base
+        types = scaled(design, total)
+        kinds = Counter({k: math.ceil((v / 2 if half else v) * factor) for k, v in qkeys.KIND_MIN.items()})
+        scale = (0.5 if half else 1.0) * factor
         return cls(
             types=types,
             kinds=kinds,
@@ -70,17 +79,30 @@ class Need:
             both=math.ceil(qkeys.ACCOUNT_MIN["both"] * scale),
             old=math.ceil(qkeys.AGE_MIN["older_than_12_months"] * total),
             recent=math.ceil(qkeys.AGE_MIN["within_30_days"] * total),
-            unanswerable=qkeys.UNANSWERABLE[part],
-            arcs=MIN_ARCS[part],
+            unanswerable=round(qkeys.UNANSWERABLE[part] * factor),
+            arcs=math.ceil(MIN_ARCS[part] * factor),
+            total=total,
         )
 
+    def copy(self) -> Need:
+        return Need(
+            Counter(self.types), Counter(self.kinds), self.second, self.both, self.old, self.recent,
+            self.unanswerable, self.arcs, self.total, Counter(self.domains),
+        )  # fmt: skip
+
+    def domain_cap(self) -> int:
+        return math.floor(self.total * (0.5 + DOMAIN_TOLERANCE))
+
     def gain(self, cand: dict[str, Any]) -> tuple[float, str | None]:
-        """How much one candidate fact helps, and the type it would take (the eligible type with the most left)."""
+        """How much one candidate fact helps, and the type it would take (the eligible type with the most left).
+        A domain already at 55 % of the set takes no more (owner ruling 2026-12-04: work and private 50/50)."""
         options = [t for t in cand["types"] if self.types[t] > 0]
-        if not options:
+        domain = cand.get("domain")
+        if not options or (domain and self.domains[domain] >= self.domain_cap()):
             return 0.0, None
         kind = max(options, key=lambda t: self.types[t])
         score = 3.0 + sum(1.0 for k in cand["kinds"] if self.kinds[k] > 0)
+        score += 1.0 if domain and self.domains[domain] < self.total / 2 else 0.0
         score += 1.0 if cand["second"] and self.second > 0 else 0.0
         score += 1.0 if cand["both"] and self.both > 0 else 0.0
         age = cand["age_days"]
@@ -97,6 +119,8 @@ class Need:
         age = cand["age_days"]
         self.old -= age is not None and age > 365
         self.recent -= age is not None and age <= 30
+        if cand.get("domain"):
+            self.domains[cand["domain"]] += 1
         self.taken.append(cand | {"v3_type": kind})
 
     def open(self) -> bool:
@@ -112,7 +136,17 @@ def candidates(data: Round) -> list[dict[str, Any]]:
         profile = qkeys.profile(data, fact)
         if not profile["evidence"]:
             continue
-        out.append({"fact": fact["fact"], "arc": str(fact["arc"])} | profile)
+        out.append({"fact": fact["fact"], "arc": str(fact["arc"]), "domain": data.arc_domain(fact["arc"])} | profile)
+    return out
+
+
+def scaled(design: Counter[str], total: int) -> Counter[str]:
+    """The design's per-type counts scaled to `total`, by largest remainder so they sum to it exactly."""
+    base = sum(design.values())
+    raw = {t: v * total / base for t, v in design.items()}
+    out = Counter({t: math.floor(v) for t, v in raw.items()})
+    for t in sorted(raw, key=lambda t: raw[t] - out[t], reverse=True)[: total - sum(out.values())]:
+        out[t] += 1
     return out
 
 
@@ -131,16 +165,7 @@ def _best(
 
 def arc_gain(need: Need, facts: list[dict[str, Any]]) -> float:
     """Gain of an arc: its best ARC_CAP facts for what the set still lacks."""
-    trial = Need(
-        Counter(need.types),
-        Counter(need.kinds),
-        need.second,
-        need.both,
-        need.old,
-        need.recent,
-        need.unanswerable,
-        need.arcs,
-    )
+    trial = need.copy()
     total = 0.0
     used: set[str] = set()
     for _ in range(ARC_CAP):
@@ -162,8 +187,11 @@ def arc_caps(total: int) -> dict[str, int]:
     return {"heldout": max(0, total - spare - dev), "dev": dev, "spare": spare}
 
 
-def partition(data: Round, seed: int) -> tuple[dict[str, str], dict[str, Need]]:
-    """Arcs to dev, held-out and spare, held-out first, each set greedy on what it still lacks; ties in seeded order."""
+def partition(
+    data: Round, seed: int, answerable: dict[str, int] | None = None
+) -> tuple[dict[str, str], dict[str, Need]]:
+    """Arcs to dev, held-out and spare, held-out first, each set greedy on what it still lacks; ties in seeded order.
+    `answerable` sets each set's answerable count (default: the design's)."""
     pool = candidates(data)
     by_arc: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for option in pool:
@@ -174,7 +202,7 @@ def partition(data: Round, seed: int) -> tuple[dict[str, str], dict[str, Need]]:
     needs = {}
     caps = arc_caps(len(order))
     for part in ("heldout", "dev"):
-        need = Need.of(part)
+        need = Need.of(part, (answerable or {}).get(part))
         chosen: list[str] = []
         cap = caps[part] if part == "heldout" else len(order) - caps["spare"] - len(parts)
         need.arcs = min(need.arcs, cap)
@@ -206,7 +234,13 @@ def partition(data: Round, seed: int) -> tuple[dict[str, str], dict[str, Need]]:
 
 
 def unanswerable(
-    data: Round, arcs: list[str], count: int, taken: Counter[str], seed: int, closed: frozenset[str] = frozenset()
+    data: Round,
+    arcs: list[str],
+    count: int,
+    taken: Counter[str],
+    seed: int,
+    closed: frozenset[str] = frozenset(),
+    domains: Counter[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Unanswerable items in the four flavours, round-robin, from the set's own arcs (arc cap counts them too).
     `closed` are the other set's arcs: a look-alike lure never comes from them, so a key never lists their records."""
@@ -272,15 +306,24 @@ def unanswerable(
         rng.shuffle(items)
     out: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
+    balance = Counter(domains or {})
+
+    def pop(pool: list[dict[str, Any]]) -> dict[str, Any]:
+        """The next spec, from the domain the set has fewer of so far (work and private 50/50)."""
+        want = min(DOMAIN_NAMES, key=lambda d: balance[d])
+        at = next((i for i in range(len(pool) - 1, -1, -1) if data.arc_domain(pool[i]["arc"]) == want), len(pool) - 1)
+        return pool.pop(at)
+
     while len(out) < count and any(options.values()):
         for flavour in qkeys.FLAVOURS:
             while options[flavour]:
-                spec = options[flavour].pop()
+                spec = pop(options[flavour])
                 pair = (spec["subject"], str(spec["attribute"]))
                 if pair in seen or taken[spec["arc"]] >= ARC_CAP:
                     continue
                 seen.add(pair)
                 taken[spec["arc"]] += 1
+                balance[data.arc_domain(spec["arc"]) or ""] += 1
                 out.append(spec)
                 break
             if len(out) >= count:
@@ -372,9 +415,22 @@ def assign_style(items: list[dict[str, Any]], part: str, data: Round, seed: int)
                     )
 
 
-def build(data: Round, seed: int) -> dict[str, Any]:
+def domain_report(items: list[dict[str, Any]]) -> dict[str, Any]:
+    """Work share of a set's questions, all and answerable, against 50 % ± 5 points."""
+    out: dict[str, Any] = {}
+    for name, group in (("all", items), ("answerable", [i for i in items if i["v3_type"] != "unanswerable"])):
+        counts = Counter(str(i.get("domain")) for i in group)
+        known = counts["work"] + counts["private"]
+        work = round(counts["work"] / known, 3) if known else None
+        out[name] = {"counts": dict(counts), "work_share": work}
+    work = out["all"]["work_share"]
+    out["pass"] = work is not None and abs(work - 0.5) <= DOMAIN_TOLERANCE
+    return out
+
+
+def build(data: Round, seed: int, answerable: dict[str, int] | None = None) -> dict[str, Any]:
     """The whole plan: partition, then each set's items with keys' structured inputs. Writes nothing."""
-    parts, needs = partition(data, seed)
+    parts, needs = partition(data, seed, answerable)
     rng = random.Random(seed + 3)  # noqa: S311  # nosec B311
     sets: dict[str, list[dict[str, Any]]] = {}
     shortfall: dict[str, Any] = {}
@@ -393,7 +449,7 @@ def build(data: Round, seed: int) -> dict[str, Any]:
             for c in need.taken
         ]
         other_set = frozenset(a for a, p in parts.items() if p not in (part, "spare"))
-        for spec in unanswerable(data, arcs, need.unanswerable, per_arc, seed, other_set):
+        for spec in unanswerable(data, arcs, need.unanswerable, per_arc, seed, other_set, need.domains):
             items.append(
                 {
                     "id": "",
@@ -408,8 +464,11 @@ def build(data: Round, seed: int) -> dict[str, Any]:
         for item in items:
             item["id"] = f"q{rng.getrandbits(32):08x}"
         assign_style(items, part, data, seed + (0 if part == "heldout" else 100))
+        for item in items:
+            item["domain"] = data.arc_domain(item["arc"])
         sets[part] = items
         shortfall[part] = {
+            "domain": domain_report(items),
             "types": {t: v for t, v in need.types.items() if v > 0},
             "kinds": {k: v for k, v in need.kinds.items() if v > 0},
             "second": max(0, need.second),

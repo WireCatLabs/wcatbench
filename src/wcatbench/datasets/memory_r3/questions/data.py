@@ -24,6 +24,8 @@ AS_OF = datetime(2026, 11, 30, 9, 30, tzinfo=LONDON)
 SPAN_START = datetime(2024, 12, 1, tzinfo=LONDON)
 # Roles that carry the fact's value; `asks` is the question half of a Q&A and holds no value.
 VALUE_ROLES = frozenset({"states", "implies", "answers", "corrects", "confirms", "contradicts"})
+DOMAINS = ("work", "private")
+WORK_ACCOUNTS = frozenset({"work", "slack-work", "calendar-work", "zoom"})
 # The ledger's shape names (memory_r3/world.py SHAPES): "version" is §4.3's "document version".
 SHAPES_WITH_TRAP = frozenset({"correction", "cancellation", "contradiction", "version"})
 
@@ -252,6 +254,27 @@ class Round:
                 continue
             out.append(fact)
         return out
+
+    @cached_property
+    def containers(self) -> dict[str, dict[str, Any]]:
+        return {str(c.get("id")): c for c in self.world.get("containers") or []}
+
+    def arc_domain(self, arc: Any) -> str | None:
+        domain = (self.arcs.get(str(arc)) or {}).get("domain")
+        return str(domain) if domain in DOMAINS else None
+
+    def domain_of(self, record: dict[str, Any]) -> str:
+        """work or private (owner ruling 2026-12-04): the unit's arc, else its chat or channel, else the account
+        (work mail, the work calendar and Zoom are work), else private."""
+        unit = self.units.get(str(record.get("unit"))) or {}
+        found = self.arc_domain(unit.get("arc"))
+        if found:
+            return found
+        container = (self.containers.get(str(unit.get("container"))) or {}).get("domain")
+        if container in DOMAINS:
+            return str(container)
+        account = str(unit.get("account") or record.get("account") or "")
+        return "work" if account in WORK_ACCOUNTS else "private"
 
     def related_facts(self, fact: dict[str, Any]) -> list[str]:
         """The fact's own chain: what it supersedes and what supersedes it, both ways, transitively."""

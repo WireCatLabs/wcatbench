@@ -206,3 +206,25 @@ def describe_picker() -> None:
         assert data.lookalike("s_dinner") == ["s_row"]
         assert data.two_meaning_arcs == {"launch": ["a_03", "a_07"]}
         assert data.owner["name"] == "Helen Carter"
+
+
+def describe_domain_quota() -> None:
+    def it_scales_the_types_to_any_answerable_count() -> None:
+        need = picker.Need.of("heldout", 60)
+        assert sum(need.types.values()) == 60
+        assert need.total == 60
+        assert sum(picker.Need.of("dev").types.values()) == 60
+        assert sum(picker.Need.of("heldout").types.values()) == 132
+
+    def it_stops_taking_a_domain_at_55_percent() -> None:
+        need = picker.Need.of("heldout", 20)
+        cand = {"types": ["single fact"], "kinds": [], "second": False, "both": False, "age_days": 100}
+        need.domains["work"] = 11
+        assert need.gain(cand | {"domain": "work"}) == (0.0, None)
+        assert need.gain(cand | {"domain": "private"})[0] > 0
+
+    def it_tags_each_question_with_its_domain_and_reports_the_share(done: dict[str, Any]) -> None:
+        report = done["pick"]["shortfall"]["heldout"]["domain"]
+        assert set(report) == {"all", "answerable", "pass"}
+        items = json.loads((done["root"] / "questions" / "dev" / "plan.json").read_text())["items"]
+        assert {i["domain"] for i in items} <= {"work", "private"}

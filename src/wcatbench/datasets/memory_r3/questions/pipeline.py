@@ -63,9 +63,10 @@ def ledger(root: Path) -> llm.Ledger:
     return llm.Ledger(root / "usage.csv")
 
 
-def pick(root: Path, seed: int) -> dict[str, Any]:
+def pick(root: Path, seed: int, answerable: dict[str, int] | None = None) -> dict[str, Any]:
+    """`answerable` sets each set's answerable count; the held-out count is still open with the owner."""
     data = round_data(root)
-    plan = picker.build(data, seed)
+    plan = picker.build(data, seed, answerable)
     save(root / "sealed" / "partition.json", plan["partition"], sealed=True)
     for part in ("dev", "heldout"):
         items = plan["sets"][part] + (plan["variants"] if part == "dev" else [])
@@ -73,6 +74,7 @@ def pick(root: Path, seed: int) -> dict[str, Any]:
     counts = {p: sum(1 for v in plan["partition"].values() if v == p) for p in ("dev", "heldout", "spare")}
     report = {
         "seed": seed,
+        "answerable_asked": answerable or "design default",
         "arcs": counts,
         "shortfall": plan["shortfall"],
         "items": {p: len(plan["sets"][p]) for p in plan["sets"]},
