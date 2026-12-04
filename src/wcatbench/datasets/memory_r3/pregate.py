@@ -8,7 +8,9 @@ does, per kind group and per stratum (value type x kind group):
 - composition: each group's evidence share at most `share_ratio` x the overall share;
 - value forms: background units hold each form at least 1 / `form_ratio` as often as evidence units;
 - topics: each listed topic word appears in background units of its group.
-Each problem says how many background units with the missing trait would close it."""
+Each problem says how many background units with the missing trait would close it.
+The script kinds (automated mail, payments) are checked per record on what GV-1 learned from them: sender,
+counterparty, payment type and account, evidence against other, and R4's sender Zipf s (`script_mix`)."""
 
 from __future__ import annotations
 
@@ -17,6 +19,8 @@ import math
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
+
+from wcatbench.datasets.memory_r3.evenmix import zipf_s
 
 # GV-3's pool is LLM-written records without notes: script kinds and the vault are outside it.
 SCRIPT_GROUPS = frozenset({"call", "payment", "mail.auto", "note"})
@@ -108,6 +112,8 @@ def run(
     form_ratio: float = 1.3,
     min_units: int = 5,
     topics: dict[str, tuple[str, ...]] | None = None,
+    mix_max: float = 0.3,
+    zipf_band: tuple[float, float] = (0.8, 1.4),
 ) -> dict[str, Any]:
     sealed = data / "sealed"
     facts = {f["fact"]: f for f in map(json.loads, (sealed / "ledger.jsonl").read_text().splitlines())}
@@ -168,6 +174,8 @@ def run(
                     f"{vtype} x {group}: {form} ev {h_ev}/{n_ev} bg {h_bg}/{n_bg}; +{add} background units with it"
                 )
         strata[f"{vtype} x {group}"] = row
+    script = script_mix(units, facts, mix_max, zipf_band)
+    problems += script["problems"]
     return {
         "pass": not problems,
         "size": size,
@@ -176,5 +184,73 @@ def run(
         "form_ratio": form_ratio,
         "groups": groups,
         "strata": strata,
+        "script": script["kinds"],
         "problems": problems,
     }
+
+
+def script_rows(units: list[dict[str, Any]], facts: dict[str, dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    """Planned automated mails and payment rows with what GV-1 can learn of them: who sends or is paid, the payment
+    type and the account, and whether the record holds a key statement."""
+    out: dict[str, list[dict[str, Any]]] = {"mail.auto": [], "payment": []}
+    for spec in units:
+        group = group_of(spec)
+        if group not in out:
+            continue
+        for slot in spec["slots"]:
+            key = any(
+                e["role"] != "background" and facts.get(e["fact"], {}).get("shape") != "closed_world"
+                for e in slot["facts"]
+            )
+            row = {"evidence": key, "account": spec["account"]}
+            if group == "mail.auto":
+                row["sender"] = spec.get("sender") or slot.get("author")
+            else:
+                row["counterparty"] = slot.get("counterparty")
+                row["payment_type"] = slot.get("payment_type")
+            out[group].append(row)
+    return out
+
+
+def tvd(a: Counter[str], b: Counter[str]) -> float:
+    na, nb = sum(a.values()), sum(b.values())
+    return 0.5 * sum(abs(a[k] / na - b[k] / nb) for k in set(a) | set(b)) if na and nb else 0.0
+
+
+def script_mix(
+    units: list[dict[str, Any]],
+    facts: dict[str, dict[str, Any]],
+    mix_max: float = 0.3,
+    zipf_band: tuple[float, float] = (0.8, 1.4),
+) -> dict[str, Any]:
+    """Script kinds, evidence against other per planned feature (full 1x GV-1: automated mail 0.984, payments 0.942,
+    both from who sent or was paid): total variation distance, and the share of evidence whose value never occurs in
+    other records. Either above `mix_max` is a problem. Also R4's sender Zipf s per mail account and for all."""
+    kinds: dict[str, Any] = {}
+    problems: list[str] = []
+    for group, rows in script_rows(units, facts).items():
+        ev = [r for r in rows if r["evidence"]]
+        other = [r for r in rows if not r["evidence"]]
+        out: dict[str, Any] = {"evidence": len(ev), "other": len(other)}
+        if ev and other:
+            for feature in [f for f in rows[0] if f != "evidence"]:
+                a = Counter(str(r[feature]) for r in ev)
+                b = Counter(str(r[feature]) for r in other)
+                only = sum(n for k, n in a.items() if k not in b) / len(ev)
+                dist = tvd(a, b)
+                out[feature] = {"tvd": round(dist, 3), "evidence_only_share": round(only, 3)}
+                if dist > mix_max or only > mix_max:
+                    problems.append(
+                        f"{group}: {feature} evidence vs other TVD {dist:.3f}, evidence-only {only:.3f} (max {mix_max})"
+                    )
+        if group == "mail.auto":
+            zipf: dict[str, float | None] = {}
+            for account in [*sorted({r["account"] for r in rows}), "all"]:
+                senders = Counter(str(r["sender"]) for r in rows if account in ("all", r["account"]))
+                zipf[account] = zipf_s(list(senders.values()))
+            out["zipf_s"] = zipf
+            s = zipf["all"]
+            if s is not None and not zipf_band[0] <= s <= zipf_band[1]:
+                problems.append(f"mail.auto: sender Zipf s {s} outside {list(zipf_band)} (R4)")
+        kinds[group] = out
+    return {"kinds": kinds, "problems": problems}

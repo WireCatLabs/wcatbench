@@ -380,10 +380,15 @@ class Assembler:
             return True
 
         choose = wanted
-        if not wanted and sender["id"].startswith("ms-org-"):
-            # An organisation's evidence mail needs a template with the value's slot, mostly {amount}; its other mail
-            # picks templates the same way, or "£" alone told evidence apart (GV-1 mail.auto 0.86, round 10).
-            choose = {self.draw("org-slot", slot["id"]).choice(("amount", "amount", "amount", "date", "time", "text"))}
+        if not wanted:
+            # An organisation's evidence mail needs a template with the value's slot, mostly {amount}; all other mail
+            # picks templates the same way, or "£" alone told evidence apart (GV-1 mail.auto 0.86, round 10), and
+            # service mail had 6.6 digits against evidence's 10.5 (full 1x). A service sender keeps to the slots of
+            # its main template, or R4's within-sender similarity falls (0.74 -> 0.32 on the scratch 1x).
+            slots: tuple[str, ...] = ("amount", "amount", "amount", "date", "time", "text")
+            if not sender["id"].startswith("ms-org-"):
+                slots = tuple(s for s in slots if s in options[0]["slots"]) or slots
+            choose = {self.draw("org-slot", slot["id"]).choice(slots)}
         fitting = [t for t in options if fits(t, choose)] or [t for t in options if fits(t, wanted)]
         if not fitting:
             # G5 carried the key only in templates whose wording contradicts the value: any template that fits it.

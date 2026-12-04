@@ -20,7 +20,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from wcatbench.datasets.memory_r3 import AS_OF, SEED, rhythm, sealed_dir, write_sealed
+from wcatbench.datasets.memory_r3 import AS_OF, SEED, evenmix, rhythm, sealed_dir, write_sealed
 from wcatbench.datasets.memory_r3 import senders as senders_mod
 from wcatbench.datasets.memory_r3 import world as world_mod
 from wcatbench.datasets.memory_r3.world import SUPPLY_NEED
@@ -1043,14 +1043,7 @@ class Ledger:
             unit["promoted"] = True
         org_sender = self.arc_sender.get(arc["id"])
         if unit["kind"] == "mail" and unit.get("mail_type") == "auto" and org_sender:
-            # BUG-6: the record's author and its Message-ID domain follow the new sender, or the mbox shows the old.
-            sender = self.senders[org_sender]
-            unit["sender"] = sender["id"]
-            for s in unit["slots"]:
-                s["author"] = sender["id"]
-                old = str(s.get("native", {}).get("message_id") or "")
-                if "@mail." in old:
-                    s["native"]["message_id"] = f"{old.split('@mail.')[0]}@mail.{sender['domain']}.example>"
+            evenmix.set_sender(unit, self.senders[org_sender])
         entry = {"fact": fact["fact"], "role": item["role"], "plan": fact["plan"]}
         if "item" in item:
             entry["item"] = item["item"]
@@ -1367,7 +1360,10 @@ class Ledger:
         ranges = key_ranges.get((domain, kind)) if not any(w in about.lower() for w in SMALL_THINGS) else None
         if ranges and kind in ("money", "count"):
             low, high = draw.choice(ranges)
-            money, count = (low, high), (int(low), int(high))
+            # A4 bounds counts at 100,000; a money key's range gave counts like [90000, 240000] (f1376).
+            money, count = (low, high), (int(low), min(int(high), COUNT_MAX))
+            if count[0] > COUNT_MAX:
+                count = (8, 400)
         if kind != "text" and draw.random() < BACKGROUND_PERCENT:
             return {"type": "count", "v": draw.randint(2, 60), "range": [2, 60], "unit": "%"}
         if kind == "money":
@@ -2199,6 +2195,7 @@ def build(world_dir: Path, data: Path, seed: int = SEED) -> dict[str, Any]:
     density = led.fill_density()
     led.background()
     led.select_script_days()
+    mix = evenmix.run(led)
     led.forbid()
     closed = led.closed_world()
     pilot = led.pilot()
@@ -2230,6 +2227,7 @@ def build(world_dir: Path, data: Path, seed: int = SEED) -> dict[str, Any]:
         "shared_lists": shared,
         "own_series": sum(1 for u in units if u.get("own_plan")),
         "density_fill": density,
+        "script_mix": mix,
         "closed_world": {"keys": len(closed), "eligible": sum(1 for v in closed.values() if v["eligible"])},
         "facts": len(led.facts),
         "counts": summary(units),
