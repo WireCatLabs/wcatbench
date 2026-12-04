@@ -98,11 +98,25 @@ def describe_export() -> None:
         assert "STATUS:CANCELLED" in text
         assert "DTSTART;VALUE=DATE:20260329" in (data / "native/1x/calendar/Family.ics").read_text()
 
-    def it_writes_whatsapp_as_android_text_and_iphone_zip(data: Path) -> None:
-        android = (data / "native/1x/whatsapp/WhatsApp Chat with Priya.txt").read_text().splitlines()
-        assert android[1] == "29/03/2026, 08:15 - Priya: Kids are with their dad this weekend"
+    def it_writes_every_whatsapp_chat_as_one_iphone_would(data: Path) -> None:
+        assert sorted(p.name for p in (data / "native/1x/whatsapp").iterdir()) == [
+            "WhatsApp Chat - Priya.zip",
+            "WhatsApp Chat - School parents.zip",
+        ]
+        chat = zipfile.ZipFile(data / "native/1x/whatsapp/WhatsApp Chat - Priya.zip").read("_chat.txt").decode()
+        assert chat.splitlines()[1] == "[29/03/2026, 08:15:00] Priya: Kids are with their dad this weekend"
         archive = zipfile.ZipFile(data / "native/1x/whatsapp/WhatsApp Chat - School parents.zip")
         assert "[26/10/2025, 01:30:00] Priya: Swim lessons" in archive.read("_chat.txt").decode()
+
+    def it_flags_an_android_export_beside_iphone_ones(data: Path) -> None:
+        inputs = Inputs.load(data, "1x")
+        android = inputs.out / "whatsapp" / "WhatsApp Chat with Sam.txt"
+        android.write_text("29/03/2026, 08:15 - Sam: IMG-20260329-WA0007.jpg (file attached)\n")
+        try:
+            problems = ingest.t2(inputs)["problems"]
+        finally:
+            android.unlink()
+        assert {"path": "whatsapp/WhatsApp Chat with Sam.txt", "id": ".txt", "where": "whatsapp.platform"} in problems
 
     def it_renders_documents_with_their_text_and_mtime(data: Path) -> None:
         from docx import Document

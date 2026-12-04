@@ -28,7 +28,6 @@ from wcatbench.datasets.memory_r3.export import IMPORTS, documents, notes, trans
 from wcatbench.datasets.memory_r3.export.common import Inputs, at, file_safe, local, native, pick
 from wcatbench.datasets.memory_r3.export.mail import gmail_decimal
 from wcatbench.datasets.memory_r3.export.render import words_of
-from wcatbench.datasets.memory_r3.export.whatsapp import is_iphone
 from wcatbench.datasets.memory_r3.runner import Profile
 
 # Reader engines (unpdf) installed once online; any pin can use them, so a new pin needs no folder of its own.
@@ -42,7 +41,6 @@ EXPECTED = {
     "zoom-download-names": "known limit: zoom-cli refuses real Zoom download names, so files are named by START time",
     "search-skips-cancelled": "known limit: wcat word search skips cancelled events (found here by store row)",
     "zoom-minute": "DEV-Z: a .vtt name holds HH:MM, so the store's start is the spec start floored to the minute",
-    "whatsapp-minute": "Android export lines hold HH:MM only: the store's time is the spec time floored to the minute",
     "payment-search-time": "pins 3.10.21/3.10.23 only: search shows a transaction's import time; "
     "since cli-core 3.12.10 it shows the statement date at 12:00 UTC",
     "slack-search-all": "DEV-S2, pins 3.10.21/3.10.23 only: `wcat search all` leaves Slack out; "
@@ -260,13 +258,10 @@ def match(inputs: Inputs, stored: dict[tuple[str, ...], Row]) -> list[dict[str, 
         want_ms, tolerance, expected = ms(record["timestamp"]), 1000, None
         row: Row | None
         if record["kind"] == "message" and record.get("sub") == "whatsapp":
-            iphone = is_iphone(str(record.get("source")), [record])
-            want = want_ms if iphone else floor_minute(want_ms)
-            expected = None if iphone else "whatsapp-minute"
             candidates = [
                 (k, r)
                 for k, r in whatsapp[key[1]]
-                if k not in used and r.at == want and (record.get("text") or "").strip() in (r.text or "")
+                if k not in used and r.at == want_ms and (record.get("text") or "").strip() in (r.text or "")
             ]
             # An empty (media-only) text is contained in every row: take the exact text first, then a media row for
             # a media record, then the shortest, so it never takes a same-minute row that a worded record needs.
@@ -280,7 +275,6 @@ def match(inputs: Inputs, stored: dict[tuple[str, ...], Row]) -> list[dict[str, 
             )
             found = candidates[0] if candidates else None
             key, row = (found[0], found[1]) if found else (key, None)
-            want_ms = want
         else:
             row = stored.get(key)
             if row is None and record["kind"] == "calendar" and len(key) == 2:
@@ -486,9 +480,7 @@ def t1(lines: list[dict[str, Any]]) -> dict[str, Any]:
         "stored time = spec time (1 s; minute floor where the format has minutes only; statement day for payments); "
         "no stored row with empty text for a record with text",
         problems + stubs,
-        expected={
-            k: EXPECTED[k] for k in ("zoom-minute", "whatsapp-minute", "payment-search-time", "calendar-all-day")
-        },
+        expected={k: EXPECTED[k] for k in ("zoom-minute", "payment-search-time", "calendar-all-day")},
     )
 
 
@@ -583,6 +575,29 @@ def mail_header_domains(inputs: Inputs) -> list[dict[str, str]]:
     return problems
 
 
+ANDROID_LINE = re.compile(r"^\d\d/\d\d/\d{4}, \d\d:\d\d - ")
+ANDROID_MEDIA = re.compile(r"\b(?:IMG|VID|PTT|AUD|STK|DOC)-\d{8}-WA\d{4}|<Media omitted>")
+
+
+def whatsapp_platforms(inputs: Inputs) -> list[dict[str, str]]:
+    """The persona has one phone: every WhatsApp export has one platform's shape. iPhone: a zip with `_chat.txt`,
+    `[dd/mm/yyyy, HH:MM:SS] ` lines and iPhone media names; an Android file, line or media name is a mix."""
+    problems = []
+    for path in sorted((inputs.out / "whatsapp").glob("*")) if (inputs.out / "whatsapp").exists() else []:
+        rel = str(path.relative_to(inputs.out))
+        if path.suffix != ".zip":
+            problems.append({"path": rel, "id": path.suffix, "where": "whatsapp.platform"})
+            continue
+        with zipfile.ZipFile(path) as archive:
+            text = archive.read("_chat.txt").decode() if "_chat.txt" in archive.namelist() else ""
+        if not text:
+            problems.append({"path": rel, "id": "_chat.txt", "where": "whatsapp.platform"})
+        for line in text.splitlines():
+            if ANDROID_LINE.match(line) or ANDROID_MEDIA.search(line):
+                problems.append({"path": rel, "id": line[:60], "where": "whatsapp.platform"})
+    return problems
+
+
 def domain_of(header: str) -> str:
     address = parseaddr(header)[1] or header
     return address.strip("<> ").rsplit("@", 1)[-1].lower()
@@ -617,6 +632,7 @@ def t2(inputs: Inputs) -> dict[str, Any]:
             if LIBRARY.search(value) or (role == "person" and value and value not in people):
                 problems.append({"path": rel, "id": value, "where": f"metadata.{key}"})
     problems += mail_header_domains(inputs)
+    problems += whatsapp_platforms(inputs)
     for record in inputs.records:
         nat = native(record)
         for name in ("message_id", "gmail_id", "thrid", "uid", "ts", "external_id", "key", "chat_id"):

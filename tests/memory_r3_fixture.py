@@ -175,7 +175,6 @@ def records() -> list[dict[str, Any]]:
             author="Priya",
             author_id="p-priya",
             source="Priya",
-            metadata={"native": {"zip": False}},
         ),
         rec(
             "a7b8c9d0e1",
@@ -187,7 +186,6 @@ def records() -> list[dict[str, Any]]:
             "Lovely, coffee Saturday then?\nSay 10?",
             slot=1,
             source="Priya",
-            metadata={"native": {"zip": False}},
         ),
         rec(
             "b8c9d0e1f2",
@@ -200,7 +198,6 @@ def records() -> list[dict[str, Any]]:
             author="Priya",
             author_id="p-priya",
             source="School parents",
-            metadata={"native": {"zip": True}},
         ),
         # Mail: a human thread with a reply, an automated mail with a PDF invoice.
         rec(
