@@ -49,6 +49,27 @@ def record(rid: str, text: str, kind: str = "message", **extra: Any) -> dict[str
     } | extra  # fmt: skip
 
 
+def seed_money_stratum(
+    paths: dict[str, Path], arcs: list[str], text: str, units: int = 14, background_text: str = "an ordinary day out"
+) -> None:
+    """14 evidence records of a money fact and 14 background records of another money fact, one unit each unless
+    `units` is smaller (a version chain), evidence units spread over `arcs`."""
+    sealed = paths["sealed"]
+    with (sealed / "ledger.jsonl").open("a") as out:
+        fact = {"fact": "f_bgm", "arc": "a_01", "subject": "s_kitchen", "attribute": "deposit"}
+        out.write(json.dumps(fact | {"value": {"type": "money", "v": 30}, "key_eligible": False}) + "\n")
+    with (sealed / "specs.jsonl").open("a") as specs, (sealed / "tags.jsonl").open("a") as tags:
+        for n in range(units):
+            specs.write(json.dumps({"unit": f"u-zebra-{n}", "kind": "message", "arc": arcs[n % len(arcs)]}) + "\n")
+        for n in range(14):
+            said = record(f"c1c1c1c1{n:02d}", f"{text} {n}", unit=f"u-zebra-{n % units}")
+            append_record(paths["size_dir"], said)
+            tags.write(json.dumps({"record": said["id"], "fact": "f_02", "role": "confirms"}) + "\n")
+            other = record(f"c2c2c2c2{n:02d}", f"{background_text} {n}", unit=f"u-plain-{n}")
+            append_record(paths["size_dir"], other)
+            tags.write(json.dumps({"record": other["id"], "fact": "f_bgm", "role": "states"}) + "\n")
+
+
 def evidence(paths: dict[str, Path], fact: str) -> str:
     tags = [json.loads(line) for line in (paths["sealed"] / "tags.jsonl").read_text().splitlines()]
     return next(t["record"] for t in tags if t["fact"] == fact)
@@ -475,31 +496,30 @@ def describe_scripted_bands() -> None:
             append_record(small["size_dir"], meeting)
         assert run("R6", small)["value"]["one_to_one_share"] == 1.0
 
-    def it_gv3_fails_a_word_that_marks_evidence_and_reports_the_top_patterns(small: dict[str, Path]) -> None:
-        tags = small["sealed"] / "tags.jsonl"
-        for n in range(14):
-            said = record(f"c1c1c1c1{n:02d}", f"zebra crossing note {n}", unit=f"u-zebra-{n % 4}")
-            append_record(small["size_dir"], said)
-            with tags.open("a") as out:
-                out.write(json.dumps({"record": f"c1c1c1c1{n:02d}", "fact": "f_02", "role": "confirms"}) + "\n")
-            append_record(small["size_dir"], record(f"c2c2c2c2{n:02d}", f"an ordinary day out {n}"))
+    def it_gv3_fails_a_word_that_marks_evidence_against_background_across_arcs(small: dict[str, Path]) -> None:
+        seed_money_stratum(small, ["a_01", "a_02", "a_03", "a_04"], "zebra crossing note")
         out = run("GV-3", small)
-        assert any("zebra" in p for p in out["problems"])
-        assert out["value"]["top 10 by lift (reported)"]
-        assert out["value"]["same-path bound (reported)"]
+        assert any("zebra" in p and "money" in p for p in out["problems"])
+        failing = out["value"]["failing cells (reported)"]
+        assert any(c["pattern"] == "zebra" and c["kinds"] for c in failing)
 
-    def it_gv3_passes_a_word_whose_evidence_sits_in_two_arcs_and_reports_it(small: dict[str, Path]) -> None:
-        tags = small["sealed"] / "tags.jsonl"
-        for n in range(14):
-            said = record(f"c1c1c1c1{n:02d}", f"zebra crossing note {n}", unit=f"u-zebra-{n % 2}")
-            append_record(small["size_dir"], said)
-            with tags.open("a") as out:
-                out.write(json.dumps({"record": f"c1c1c1c1{n:02d}", "fact": "f_02", "role": "confirms"}) + "\n")
-            append_record(small["size_dir"], record(f"c2c2c2c2{n:02d}", f"an ordinary day out {n}"))
+    def it_gv3_passes_a_word_whose_evidence_sits_in_two_arcs(small: dict[str, Path]) -> None:
+        seed_money_stratum(small, ["a_01", "a_02"], "zebra crossing note")
         out = run("GV-3", small)
         assert not any("zebra" in p for p in out["problems"])
-        over = out["value"]["over the lift, with arcs (reported)"]
-        assert any(r["pattern"] == "zebra" and r["arcs"] == 2 for r in over)
+        cells = out["value"]["top 10 n-gram cells by lift (reported)"]
+        assert any(c["pattern"] == "zebra" and c["arcs"] == 2 for c in cells)
+
+    def it_gv3_counts_a_version_chain_once(small: dict[str, Path]) -> None:
+        seed_money_stratum(small, ["a_01", "a_02", "a_03"], "zebra crossing note", units=3)
+        assert not any("zebra" in p for p in run("GV-3", small)["problems"])
+
+    def it_gv3_ignores_noise_without_values(small: dict[str, Path]) -> None:
+        seed_money_stratum(small, ["a_01", "a_02", "a_03"], "the figure is £40", background_text="the figure is £30")
+        for n in range(40):
+            append_record(small["size_dir"], record(f"c3c3c3c3{n:02d}", f"an ordinary day out {n}"))
+        problems = run("GV-3", small)["problems"]
+        assert not any("£ amount" in p for p in problems), problems
 
     def it_r6_fails_a_calendar_without_attendees_at_any_size(small: dict[str, Path]) -> None:
         out = run("R6", small)

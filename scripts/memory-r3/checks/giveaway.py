@@ -19,7 +19,7 @@ from sklearn.model_selection import StratifiedGroupKFold
 from sklearn.preprocessing import OneHotEncoder
 
 from checks.roles import ks
-from wcatbench.datasets.memory_r3.questions.data import AS_OF, Round, group_of, visible_text, when
+from wcatbench.datasets.memory_r3.questions.data import AS_OF, Round, group_of, when
 
 from .common import config, load, result, write
 
@@ -307,114 +307,4 @@ GREP_VALUE_FORMS = {
     "number of 3+ digits": r"\b\d{3,}\b",
     "small count + noun": r"\b(?:\d{1,2}|two|three|four|five|six|seven|eight|nine|ten|twelve) [a-z]+s\b",
 }
-VALUE_SHAPED = {"weekday + day or time", "£ amount", "clock time or Npm", "'the Nth'", "spoken time"}
 NGRAM = re.compile(r"[a-z0-9£']+")
-
-
-def _lift(hits: list[bool], y: list[int], base: float) -> tuple[int, int, float]:
-    n = sum(hits)
-    ev = sum(1 for h, e in zip(hits, y, strict=True) if h and e)
-    return n, ev, round((ev / n) / base, 2) if n and base else 0.0
-
-
-def gv3(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
-    """Grep lift (review 3): can a fixed regex, a value-shape regex or a common word n-gram pick out key evidence
-    among LLM-written records (notes aside)? Lift is the evidence precision of a pattern over the evidence base
-    rate. A pattern with enough hits and a lift above the limit fails."""
-    from scipy.stats import binomtest
-
-    data = load(size_dir, sealed_dir)
-    rules = config()["GV3"]
-    if not data.tags or not data.corpus:
-        return write(data, result("GV-3", False, rules["max_lift"], None, 0, [], skipped="no tags or corpus yet"))
-    evidence = evidence_ids(data)
-    copies = copy_only_ids(data) - evidence
-    pool = [
-        r
-        for r in data.corpus
-        if is_llm_written(r)
-        and r["kind"] not in rules["exclude_kinds"]
-        and r["id"] not in copies
-        and str(r.get("text") or "").strip()
-    ]
-    texts = [visible_text(r) for r in pool]
-    y = [int(r["id"] in evidence) for r in pool]
-    arcs = [arc_of(data, r) for r in pool]
-    base = sum(y) / len(y) if y else 0.0
-
-    def spread(hits: list[bool]) -> int:
-        return len({a for a, h, e in zip(arcs, hits, y, strict=True) if h and e})
-
-    rows: list[dict[str, Any]] = []
-    for family, table in (("fixed", GREP_FIXED), ("value form", GREP_VALUE_FORMS)):
-        for name, pattern in table.items():
-            rx = re.compile(pattern, re.I)
-            hits = [bool(rx.search(t)) for t in texts]
-            n, ev, lift = _lift(hits, y, base)
-            row = {"family": family, "pattern": name, "hits": n, "evidence": ev, "lift": lift, "arcs": spread(hits)}
-            rows.append(row | {"gated": True})
-    grams: Counter[str] = Counter()
-    per_text = []
-    for t in texts:
-        words = NGRAM.findall(t.lower())
-        seen = {" ".join(words[i : i + k]) for k in (1, 2, 3) for i in range(len(words) - k + 1)}
-        per_text.append(seen)
-        grams.update(seen)
-    swept = []
-    for gram, n in grams.items():
-        if n < rules["min_hits"]:
-            continue
-        hits = [gram in s for s in per_text]
-        swept.append((gram, *_lift(hits, y, base), spread(hits)))
-    swept.sort(key=lambda row: -row[3])
-    top = swept[: rules["ngram_top"]]
-    # A word n-gram sweep tests hundreds of patterns, so some exceed the lift by chance on a few hundred records:
-    # an n-gram fails only when its evidence share is also unlikely by chance (one-sided binomial, Bonferroni).
-    alpha = rules["ngram_alpha"] / max(1, len(top))
-    for gram, n, ev, lift, spread_ in top:
-        p = binomtest(ev, n, base, alternative="greater").pvalue if base else 1.0
-        row = {"family": "word n-gram", "pattern": gram, "hits": n, "evidence": ev, "lift": lift, "arcs": spread_}
-        rows.append(row | {"gated": bool(p < alpha)})
-    # Lead amendment 2026-12-04, before round 15: a pattern whose evidence hits sit in one or two storylines is that
-    # storyline's topic, not a tell a grep can use across the archive, so it fails only from min_arcs arcs.
-    over = [r for r in rows if r["gated"] and r["hits"] >= rules["min_hits"] and r["lift"] > rules["max_lift"]]
-    problems = [
-        f"{r['family']} {r['pattern']!r}: lift {r['lift']} above {rules['max_lift']} "
-        f"({r['evidence']}/{r['hits']}, {r['arcs']} arcs)"
-        for r in over
-        if r["arcs"] >= rules["min_arcs"]
-    ]
-    ranked = sorted((r for r in rows if r["hits"] >= rules["min_hits"]), key=lambda r: -r["lift"])
-    tagged = {t["record"] for t in data.tags}
-    background = sum(1 for r in pool if r["id"] in tagged and r["id"] not in evidence)
-    # If evidence and background said values alike and noise never did, a value pattern would show this lift without
-    # any tell of its own.
-    same_path = round(len(pool) / (sum(y) + background), 2) if sum(y) + background else None
-    shapes = [r for r in rows if r["family"] == "value form" or r["pattern"] in VALUE_SHAPED]
-    value = {
-        "pool": len(pool),
-        "evidence": sum(y),
-        "background": background,
-        "base_rate": round(base, 3),
-        "over the lift, with arcs (reported)": [
-            {k: r[k] for k in ("family", "pattern", "lift", "evidence", "hits", "arcs")} for r in over
-        ],
-        "same-path bound (reported)": same_path,
-        "value patterns above the flag (reported)": [
-            f"{r['pattern']} {r['lift']}"
-            for r in shapes
-            if r["hits"] >= rules["min_hits"] and r["lift"] > rules["same_path_flag"]
-        ],
-        "fixed": [r for r in rows if r["family"] == "fixed"],
-        "value forms": [r for r in rows if r["family"] == "value form"],
-        "top 10 by lift (reported)": ranked[:10],
-        "ngrams swept": len(top),
-    }
-    threshold = {
-        "max_lift": rules["max_lift"],
-        "min_hits": rules["min_hits"],
-        "ngrams": f"top {rules['ngram_top']} by lift, gated when binomial p < {rules['ngram_alpha']} / n",
-        "min_arcs": rules["min_arcs"],
-    }
-    report = f"{sum(y)} evidence records, below {rules['min_evidence']}" if sum(y) < rules["min_evidence"] else None
-    return write(data, result("GV-3", not problems, threshold, value, len(pool), problems, report))
