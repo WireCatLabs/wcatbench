@@ -502,12 +502,44 @@ def readable(path: Path) -> list[tuple[str, str]]:
     return []
 
 
+LIBRARY = re.compile(r"python|openpyxl|xlsxwriter|reportlab|pypdf|fpdf|steve canny|generated (?:by|using)", re.I)
+OFFICE_PEOPLE = ("dc:creator", "cp:lastModifiedBy")
+OFFICE_TOOLS = ("dc:description", "Application", "Company", "Manager", "Template")
+PDF_PEOPLE = ("Author",)
+PDF_TOOLS = ("Creator", "Producer", "Subject", "Keywords")
+
+
+def metadata_fields(path: Path) -> list[tuple[str, str, str]]:
+    """(field, value, role) from an Office file's docProps/core.xml and app.xml or a PDF's info dictionary. The role
+    is `person` for author fields, `tool` for the fields that name the program which wrote the file."""
+    out: list[tuple[str, str, str]] = []
+    if path.suffix in (".docx", ".xlsx", ".pptx"):
+        with zipfile.ZipFile(path) as archive:
+            names = set(archive.namelist())
+            xml = "".join(
+                archive.read(n).decode(errors="replace")
+                for n in ("docProps/core.xml", "docProps/app.xml")
+                if n in names
+            )
+        for tag in OFFICE_PEOPLE + OFFICE_TOOLS:
+            for value in re.findall(rf"<{tag}(?:\s[^>]*)?>([^<]*)</{tag}>", xml):
+                out.append((tag, value, "person" if tag in OFFICE_PEOPLE else "tool"))
+    elif path.suffix == ".pdf":
+        raw = path.read_bytes()
+        for key in PDF_PEOPLE + PDF_TOOLS:
+            for value in re.findall(rb"/" + key.encode() + rb"\s*\(((?:[^()\\]|\\.)*)\)", raw):
+                out.append((key, value.decode("latin-1"), "person" if key in PDF_PEOPLE else "tool"))
+    return out
+
+
 def t2(inputs: Inputs) -> dict[str, Any]:
     """No record id, unit id or world id (person, organisation, chat, sender, arc) in a path, file name, identifier
     or file content a contestant sees. imports.json is the harness's file, never mounted for a contestant."""
     ids = {r["id"] for r in inputs.records}
     units = {str(r.get("unit")) for r in inputs.records}
     banned = ids | units | world_ids(inputs.world.raw)
+    raw = inputs.world.raw
+    people = {str(p["name"]) for p in raw.get("people") or []} | {str(s["name"]) for s in raw.get("mail_senders") or []}
 
     def tokens(text: str) -> set[str]:
         # Every word-or-dash run, and each dash-free part of it, checked against the banned ids: one pass per file.
@@ -525,6 +557,9 @@ def t2(inputs: Inputs) -> dict[str, Any]:
         problems += [{"path": rel, "id": token, "where": "path"} for token in sorted(tokens(rel))]
         for member, text in readable(path):
             problems += [{"path": rel + member, "id": token, "where": "content"} for token in sorted(tokens(text))]
+        for key, value, role in metadata_fields(path):
+            if LIBRARY.search(value) or (role == "person" and value and value not in people):
+                problems.append({"path": rel, "id": value, "where": f"metadata.{key}"})
     for record in inputs.records:
         nat = native(record)
         for name in ("message_id", "gmail_id", "thrid", "uid", "ts", "external_id", "key", "chat_id"):

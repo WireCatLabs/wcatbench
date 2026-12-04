@@ -158,6 +158,22 @@ def describe_checks() -> None:
             seed.write_text(original)
         assert {"path": "slack/work/seed.json", "id": "p-priya", "where": "content"} in problems
 
+    def it_flags_a_library_default_author_in_office_metadata(data: Path, tmp_path: Path) -> None:
+        from pptx import Presentation
+
+        inputs = Inputs.load(data, "1x")
+        leaked = inputs.out / "documents" / "local" / "Deck.pptx"
+        Presentation().save(str(leaked))
+        try:
+            problems = ingest.t2(inputs)["problems"]
+        finally:
+            leaked.unlink()
+        assert {
+            "path": "documents/local/Deck.pptx",
+            "id": "Steve Canny",
+            "where": "metadata.cp:lastModifiedBy",
+        } in problems
+
 
 @pytest.mark.slow
 @pytest.mark.skipif(not (TOOLS / "node_modules/.bin/wcat-wirecat").exists(), reason="pinned WireCat CLIs not installed")
