@@ -182,10 +182,14 @@ def flatten_services(led: Ledger, units: list[dict[str, Any]], rnd: random.Rando
     pools: dict[str, tuple[list[str], list[dict[str, Any]]]] = {}
     for account in ("personal", "work"):
         mine = [u for u in one if u["account"] == account]
+        # Every sender of the account joins, also those with no 1x mail yet: a longer tail of senders with a few
+        # mails each lowers s and leaves room for more storyline mail at the head.
         senders = sorted(
-            {u["sender"] for u in mine if u["sender"] not in holding and u["sender"] not in keep},
+            {u["sender"] for u in mine}
+            | {s for s, v in led.senders.items() if v.get("account") == account and s not in count},
             key=lambda s: (-count[s], s),
         )
+        senders = [s for s in senders if s not in holding and s not in keep]
         mail = sorted((u for u in mine if u["sender"] in senders), key=lambda u: (u["date"], u["unit"]))
         pools[account] = (senders, mail)
 
@@ -194,7 +198,11 @@ def flatten_services(led: Ledger, units: list[dict[str, Any]], rnd: random.Rando
         for account, (senders, mail) in pools.items():
             weights = [1 / (k + 1) ** exponent for k in range(len(senders))]
             quota = [max(2, round(len(mail) * w / sum(weights))) for w in weights]
-            plan = [s for s, q in zip(senders, quota, strict=True) for _ in range(q)][: len(mail)]
+            plan: list[str] = []
+            for s, q in zip(senders, quota, strict=True):
+                # A cut quota of one would add a one-off beyond ONE_OFF_KEEP.
+                if len(mail) - len(plan) >= 2:
+                    plan += [s] * min(q, len(mail) - len(plan))
             out[account] = plan + senders[:1] * (len(mail) - len(plan))
         return out
 

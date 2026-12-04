@@ -407,6 +407,15 @@ class Assembler:
         # 19 in 20 use its main template when the values fit it, and the rest spread over the others.
         draw = float(slot.get("template_draw", 0.0))
         main = draw < 0.95 and options[0] in fitting and options[0].get("kind") != "cancellation"
+        own_mail = sender["id"].startswith("ms-org-") and not keys
+        if own_mail:
+            # An organisation's evidence sits in the template that carries the key (main template in 0.18 of
+            # evidence against 0.67 of other mail, cancellations 0.25 against 0.03): its other mail spreads the same.
+            pick = self.draw("org-template", slot["id"])
+            main = main and pick.random() < ORG_MAIN
+            cancels = [t for t in options if t.get("kind") == "cancellation"]
+            if cancels and pick.random() < ORG_CANCEL:
+                fitting = cancels
         template = options[0] if main else fitting[int(draw * 997) % len(fitting)]
         fills = self.auto_values(slot, sender, own.get("vocabulary") or {}, template)
         fills |= {k["slot"]: k["shown"] for k in keys}
@@ -414,8 +423,7 @@ class Assembler:
         if weekday in WEEKDAYS and "date" not in wanted:
             sent = datetime.fromisoformat(slot["time"])
             ahead = (WEEKDAYS.index(weekday) - sent.weekday()) % 7 or 7
-            style = self.draw(sender["id"], "date").randrange(len(DATE_STYLES))
-            fills["date"] = date_text(sent + timedelta(days=ahead), style)
+            fills["date"] = date_text(sent + timedelta(days=ahead), KEY_DATE_STYLE)
         subject = tidy(fill(template["subject"], fills))
         body = tidy(fill(template["body"], fills))
         rec = self.base(spec, slot, body, str(sender["name"]), "script", "Inbox", slot["native"].get("thrid"))
@@ -474,7 +482,12 @@ class Assembler:
         count_low, count_high = template.get("count_low") or 0, template.get("count_high") or 0
         if not 1 <= count_low <= count_high:
             count_low, count_high = COUNT_RANGE.get(str(sender.get("category")), (1, 12))
-        style = self.draw(sender["id"], "date").randrange(len(DATE_STYLES))
+        # Key dates are written as show_value writes them ("Tuesday 3 March 2026"), so filler dates are too: weekday
+        # names marked evidence (0.55 of evidence, 0.25 of other mail on the scratch 1x, round 17).
+        style = KEY_DATE_STYLE
+        clock = f"{rnd.randint(8, 18):02d}:{rnd.choice(('00', '15', '30', '45'))}"
+        if "date" not in template["slots"] and rnd.random() < TIME_WEEKDAY:
+            clock = f"{WEEKDAYS[(sent + timedelta(days=rnd.randint(1, 7))).weekday()]} {clock}"
 
         def word(key: str) -> str:
             # A sender mostly mails about the same thing (one subscription, one standing order); R4's within-sender
@@ -487,8 +500,8 @@ class Assembler:
             "first_name": self.owner["name"].split()[0],
             "date": date_text(sent + timedelta(days=rnd.randint(1, 20)), style),
             "date_past": date_text(sent - timedelta(days=rnd.randint(1, 20)), style),
-            "time": f"{rnd.randint(8, 18):02d}:{rnd.choice(('00', '15', '30', '45'))}",
-            "amount": f"£{price(rnd, float(low), float(high)):,.2f}",
+            "time": clock,
+            "amount": money_text(price(rnd, float(low), float(high))),
             "item": word("item"),
             "place": word("place"),
             "ref": "".join(rnd.choice(string.ascii_uppercase + string.digits) for _ in range(8)),
@@ -743,7 +756,25 @@ def late_corrections(ctx: Context, spec: dict[str, Any]) -> list[tuple[int, dict
     return out
 
 
-DATE_STYLES = ("{d:%a} {day} {d:%b}", "{d:%d/%m/%Y}", "{day} {d:%B %Y}", "{d:%A} {day} {d:%B}", "{day} {d:%b %Y}")
+DATE_STYLES = (
+    "{d:%a} {day} {d:%b}",
+    "{d:%d/%m/%Y}",
+    "{day} {d:%B %Y}",
+    "{d:%A} {day} {d:%B}",
+    "{day} {d:%b %Y}",
+    "{d:%A} {day} {d:%B %Y}",
+)
+KEY_DATE_STYLE = 5
+ORG_MAIN = 0.2
+ORG_CANCEL = 0.25
+# Share of key times shown with a weekday ("Tuesday 08:00"): 37 of 91 on the full 1x.
+TIME_WEEKDAY = 0.4
+
+
+def money_text(amount: float) -> str:
+    """As show_value writes a key: whole pounds without pence (filler "£40.00" was in 0.46 of other mail, 0.05 of
+    evidence)."""
+    return f"£{amount:,.2f}" if amount != int(amount) else f"£{int(amount):,}"
 
 
 def date_text(day: datetime, style: int) -> str:

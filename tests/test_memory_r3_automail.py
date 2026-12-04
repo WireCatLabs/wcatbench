@@ -201,3 +201,14 @@ def test_prices_look_like_prices() -> None:
     for _ in range(200):
         cents = f"{assemble.price(rnd, 3, 4000):.2f}".split(".")[1]
         assert cents in ("99", "49", "00")
+
+
+def test_filler_dates_and_amounts_are_written_like_key_values() -> None:
+    asm = assembler()
+    sender = asm.ctx.senders["ms-grocer"]
+    receipt = TEMPLATE["templates"][1]
+    for n in range(40):
+        fills = asm.auto_values(spec("ms-grocer", [])["slots"][0] | {"id": f"r{n}"}, sender, {}, receipt)
+        assert not fills["amount"].endswith(".00")
+        day = datetime.strptime(fills["date"], "%A %d %B %Y")
+        assert fills["date"] == write.show_value({"type": "date", "v": day.date().isoformat()})
