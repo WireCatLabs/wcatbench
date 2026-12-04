@@ -170,6 +170,18 @@ def describe_review_2() -> None:
         assert "<Words>5</Words>" in app
         assert {i.date_time for i in archive.infolist()} == {(1980, 1, 1, 0, 0, 0)}
 
+    def it_never_repeats_a_sheet_name_in_any_case() -> None:
+        from datetime import datetime
+
+        from wcatbench.datasets.memory_r3.export import render
+
+        markdown = "| a |\n|---|\n| 1 |\n\nNOTES\n\n| b |\n|---|\n| 2 |\n\nnotes\n\n| c |\n|---|\n| 3 |\n\nNotes"
+        data = render.render(
+            "xlsx", markdown, "Plan", "Hannah Doyle", datetime.fromisoformat("2026-06-01T11:33:00+01:00")
+        )
+        workbook = zipfile.ZipFile(io.BytesIO(data)).read("xl/workbook.xml").decode()
+        assert workbook.count("<sheet ") == 4
+
     def it_names_iphone_media_as_the_iphone_export_does(data: Path) -> None:
         from datetime import datetime
 
