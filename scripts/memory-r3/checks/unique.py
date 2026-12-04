@@ -125,6 +125,7 @@ def internal_ids(data: Round) -> set[str]:
     return {i for i in ids if len(i) >= 4}
 
 
+T2_EXEMPT = frozenset({"copy_of"})
 TOKEN = re.compile(r"[A-Za-z0-9_-]{4,}")
 PART = re.compile(r"[A-Za-z0-9]{4,}")
 
@@ -141,7 +142,9 @@ def t2(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
     problems = []
     for record in data.corpus:
         visible = [str(record.get("text") or ""), str(record.get("author") or ""), str(record.get("source") or "")]
-        visible += _strings(record.get("metadata") or {})
+        # copy_of holds a record id by lead ruling (2026-12-04): internal, never written into a native file, which
+        # the scan below still covers.
+        visible += _strings({k: v for k, v in (record.get("metadata") or {}).items() if k not in T2_EXEMPT})
         blob = "\n".join(visible)
         found = MARKER.search(blob)
         if found:

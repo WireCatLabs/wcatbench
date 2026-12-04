@@ -7,6 +7,7 @@ kind of identifier only.
 
 from __future__ import annotations
 
+import calendar
 import json
 import re
 import shutil
@@ -124,16 +125,47 @@ def _texts(data: Round) -> list[tuple[str, str]]:
     return out
 
 
+def _values(value: Any) -> list[str]:
+    if isinstance(value, dict):
+        return [s for v in value.values() for s in _values(v)]
+    if isinstance(value, list):
+        return [s for v in value for s in _values(v)]
+    return [str(value)] if value is not None else []
+
+
+def _string_values(data: Round) -> list[tuple[str, str]]:
+    """Each string value on its own, so a name never spans two list items (aliases "Mitch", "Mitchell")."""
+    out = []
+    for r in data.corpus:
+        out += [(r["id"], s) for s in [r.get("text"), r.get("author"), r.get("source")] if s]
+        out += [(r["id"], s) for s in _values(r.get("metadata") or {})]
+    for path in sorted((data.root / "world").glob("*.json")) if (data.root / "world").exists() else []:
+        out += [(f"world:{path.name}", s) for s in _values(json.loads(path.read_text()))]
+    return out
+
+
+MONTHS = frozenset(calendar.month_name[1:])
+
+
+def thing_words(data: Round) -> set[str]:
+    """Words of the world's non-person names (places, organisations, matters): "August Sunnyside" is a month and a
+    place, not a person."""
+    return {w for e in data.entities.values() if e.get("group") != "people" for w in str(e.get("name") or "").split()}
+
+
 def pii1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
     data = load(size_dir, sealed_dir)
     pool = lists()
+    things = thing_words(data)
     problems, outside = [], 0
-    for rid, body in _texts(data):
+    for rid, body in _string_values(data):
         problems += [f"{rid}: a famous person's full name" for _ in find(body, pool["famous"])]
         if not pool["first"]:
             continue
         for match in FULL_NAME.finditer(body):
             first, last = match.groups()
+            if first in MONTHS and last in things:
+                continue
             if first in pool["first"] and last not in pool["last"] and last.lower() not in pool["words"]:
                 outside += 1
                 if outside <= 50:
@@ -238,9 +270,15 @@ def pii3(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
     pool = lists()
     problems = []
     hits: dict[str, int] = {}
-    for rid, body in _texts(data):
-        for name in find(body, pool["brands"], pool["common"]):
+    common: dict[str, int] = {}
+    for rid, body in _string_values(data):
+        for name in find(body, pool["brands"]):
+            # Lead ruling 2026-12-04: a brand that is also an ordinary English word ("Next", "Three", "Orange") is
+            # reported, never failed: in this corpus it is the word far more often than the shop.
+            if name in pool["common"]:
+                common[name] = common.get(name, 0) + 1
+                continue
             hits[name] = hits.get(name, 0) + 1
             problems.append(f"{rid}: brand or public body {name!r}")
-    value = {"lists": pool["sizes"], "names_hit": hits}
+    value = {"lists": pool["sizes"], "names_hit": hits, "common_word_brands (reported only)": common}
     return write(data, result("PII-3", not problems, 0, value, len(data.corpus), problems))

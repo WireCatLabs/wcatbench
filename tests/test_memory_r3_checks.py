@@ -142,12 +142,30 @@ def describe_pii() -> None:
         append_record(small["size_dir"], record("eeeeeeeeee", "grabbed a drink at 7-Eleven"))
         assert any("eeeeeeeeee" in p for p in problems("PII-3", small))
 
+    def it_pii1_never_joins_two_list_items_into_a_name(small: dict[str, Path]) -> None:
+        meta = {"chat_type": "dm", "aliases": ["Mitch", "Mitchell"]}
+        append_record(small["size_dir"], record("ffffffffff", "hi", metadata=meta))
+        assert not [p for p in problems("PII-1", small) if "ffffffffff" in p]
+        append_record(small["size_dir"], record("fffffffff2", "saw Mitch Mitchell"))
+        assert [p for p in problems("PII-1", small) if "fffffffff2" in p]
+
+    def it_pii3_reports_common_word_brands_without_failing(small: dict[str, Path]) -> None:
+        append_record(small["size_dir"], record("abababab12", "ok so we meet Next week, Three of us"))
+        out = run("PII-3", small)
+        assert not [p for p in out["problems"] if "abababab12" in p]
+        assert out["value"]["common_word_brands (reported only)"]
+
 
 def describe_ids_and_duplicates() -> None:
     def it_t2_finds_an_internal_id_in_a_file_name(small: dict[str, Path]) -> None:
         rid = evidence(small, "f_09")
         edit_record(small, rid, lambda r: r["metadata"].update(filename=f"budget-{rid}.docx"))
         assert run("T2", small)["problems"]
+
+    def it_t2_exempts_copy_of(small: dict[str, Path]) -> None:
+        rid, other = evidence(small, "f_09"), evidence(small, "f_01")
+        edit_record(small, rid, lambda r: r["metadata"].update(copy_of=other))
+        assert not [p for p in run("T2", small)["problems"] if rid in p]
 
     def it_u1_finds_exact_duplicates(small: dict[str, Path]) -> None:
         rows = read_corpus(small["size_dir"])
