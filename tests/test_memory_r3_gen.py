@@ -561,3 +561,11 @@ def test_queue_falls_back_to_claude_while_codex_is_blocked(tmp_path: Path, monke
     assert result["by_writer"]["claude"] == 2
     assert calls[0] == "codex"
     assert json.loads((tmp_path / "b1.json").read_text())["writer"] == "claude"
+
+
+def test_version_swap_replaces_whole_values_only() -> None:
+    text = "Rent £1,285, due on the 8th. Break after 8 months. Ends 11 February."
+    text, count = assemble.swap(text, "8", "22")
+    assert count == 2
+    assert text == "Rent £1,285, due on the 22nd. Break after 22 months. Ends 11 February."
+    assert assemble.swap(text, "Feb", "Mar")[1] == 0

@@ -67,6 +67,7 @@ DEFAULTS: dict[str, dict[str, Any]] = {
     "document": {"copy_of": None},
     "payment": {"payment_type": "card"},
 }
+VERSION_SUFFIX = re.compile(r"[\s_-]*\(?(v\d+(\.\d+)?|version \d+|draft|final)\)?$", re.IGNORECASE)
 UNIT_FIELDS = ("rrule", "title", "format", "daily", "chain", "domain", "chat_type", "mail_type", "series", "sender")
 FILLER = {
     "item": [
@@ -407,6 +408,8 @@ class Assembler:
 
     def document(self, spec: dict[str, Any], reply: dict[str, Any], writer: str) -> list[dict[str, Any]]:
         title = safe_name(str(reply.get("title") or spec.get("topic") or "Untitled"))
+        # The version label comes from the spec; a writer told "version 1" sometimes puts its own in the title.
+        title = VERSION_SUFFIX.sub("", title) or title
         first = str(reply.get("text", ""))
         fmt = spec.get("format", "md")
         out = []
@@ -458,21 +461,25 @@ class Assembler:
         for at, old, new in late:
             if slot["slot"] < at:
                 continue
+            shown = show_value(new["value"], self.ctx)
+            pairs = [(show_value(old["value"], self.ctx), shown)]
+            if old["value"]["type"] != "date":
+                # A bare day number or month name is shared by unrelated text ("Feb" in "February"); only whole
+                # dates are swapped for dates.
+                pairs += list(
+                    zip(value_forms(old["value"], self.ctx), value_forms(new["value"], self.ctx), strict=False)
+                )
             replaced = False
-            for form_old, form_new in zip(
-                value_forms(old["value"], self.ctx), value_forms(new["value"], self.ctx), strict=False
-            ):
-                if form_old and form_old in text and len(form_old) >= 3:
-                    text = text.replace(form_old, form_new)
+            for form_old, form_new in pairs:
+                text, count = swap(text, form_old, form_new)
+                if count:
                     replaced = True
                     break
-            shown = show_value(new["value"], self.ctx)
-            if not replaced or show_value(old["value"], self.ctx) in text:
-                text = text.replace(show_value(old["value"], self.ctx), shown)
-                if shown not in text:
-                    notes.append(
-                        f"- {self.ctx.subject_name(new['subject'])}, {new['attribute'].replace('_', ' ')}: now {shown}"
-                    )
+            if not replaced:
+                subject = self.ctx.subject_name(new["subject"])
+                attribute = new["attribute"].replace("_", " ")
+                what = subject if attribute in subject.lower() else f"{subject}, {attribute}"
+                notes.append(f"- {what}: now {shown}")
         when = datetime.fromisoformat(slot["time"])
         stamp = f"\n\nRevised {when.day} {when:%B %Y} ({slot.get('version_label') or 'v' + str(slot['version'])})"
         if notes:
@@ -580,6 +587,26 @@ def late_corrections(ctx: Context, spec: dict[str, Any]) -> list[tuple[int, dict
 
 def fill(text: str, values: dict[str, str]) -> str:
     return re.sub(r"\{(\w+)\}", lambda m: values.get(m.group(1), m.group(0)), text)
+
+
+def ordinal(number: str) -> str:
+    n = int(number)
+    suffix = "th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{n}{suffix}"
+
+
+def swap(text: str, old: str, new: str) -> tuple[str, int]:
+    """Replace a whole value only: "8" must not touch "£1,285", and "8th" becomes "22nd", not "22th"."""
+    if not old:
+        return text, 0
+    ordinal_ok = old.isdigit() and new.isdigit()
+    tail = r"(st|nd|rd|th)?" if ordinal_ok else "()"
+    pattern = re.compile(r"(?<![\w.,£$€])" + re.escape(old) + tail + r"(?![\w]|[.,]\d)")
+
+    def put(match: re.Match[str]) -> str:
+        return ordinal(new) if match.group(1) else new
+
+    return pattern.subn(put, text)
 
 
 def safe_name(name: str) -> str:

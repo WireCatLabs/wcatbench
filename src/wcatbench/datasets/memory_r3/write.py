@@ -45,6 +45,7 @@ people write it, each person in their own voice (given as a voice card). Rules:
   everyday thing. With states, answers, corrects and contradicts, write the value as given at least once in that
   slot. Never put a fact's value in a slot that does not carry it.
 - "Do not mention" lists things this unit must not state (they are decided elsewhere).
+- Write only the record itself. Never comment on the task, the facts, versions, these rules or the archive.
 """
 
 FORMAT = {
@@ -66,7 +67,7 @@ name, or "Zoom") and a description (often empty, or one or two lines: agenda, wh
 mostly pipe tables (several sheets as "## Sheet name" sections with a table each); pptx = "# " per slide with bullets;
 docx and pdf = a titled document with headings, paragraphs and some lists or a table; md = working notes. The title
 is the file name without extension (how people name files: "Q3 support staffing plan", "Kitchen quotes
-comparison"). Reply JSON: {"units": [{"unit", "title", "text"}]}.""",
+comparison"), with no version label (the script adds those). Reply JSON: {"units": [{"unit", "title", "text"}]}.""",
     "transcript": """Transcripts made by speech recognition, for a Zoom call or a recorded phone call: one turn per
 line of speech, speaker by name. Write it as recognition output, not as clean prose: mostly lower case, little
 punctuation, fillers (um, uh, like, you know, sort of), false starts, people cutting in ("--"), a few misheard words,
@@ -275,7 +276,10 @@ def describe(spec: dict[str, Any], ctx: Context) -> str:
             f"target length: about {spec['slots'][0]['len']} characters"
         )
         if spec.get("chain"):
-            lines.append("this is version 1 of a document that will get later versions; write version 1")
+            lines.append(
+                "a working document that will be edited later: write it as it stands today; never mention versions, "
+                "drafts, revisions or this instruction"
+            )
         if spec["slots"][0].get("big"):
             lines.append("a large file: keep the prose to the target length; the script appends the data tables")
     if kind == "transcript":
