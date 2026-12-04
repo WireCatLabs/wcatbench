@@ -175,6 +175,14 @@ class Assembler:
         meta: dict[str, Any] = {k: slot[k] for k in SLOT_FIELDS if k in slot}
         meta |= {k: spec[k] for k in UNIT_FIELDS if k in spec}
         meta["native"] = dict(slot.get("native") or {})
+        if meta["native"].get("gmail_id"):
+            meta["native"]["gmail_id"] = not_card_hex(meta["native"]["gmail_id"])
+            meta["native"]["thrid"] = str(int(not_card_hex(format(int(meta["native"]["thrid"]), "016x")), 16))
+        # Person ids are the generator's; the record shows names, as the apps do.
+        if "assignee" in meta:
+            meta["assignee"] = self.name(meta["assignee"])
+        if "participants" in meta:
+            meta["participants"] = [self.name(p) for p in meta["participants"]]
         for key, value in DEFAULTS.get(spec["kind"], {}).items():
             meta.setdefault(key, value)
         by_slot = {s["slot"]: s for s in spec["slots"]}
@@ -587,6 +595,18 @@ def late_corrections(ctx: Context, spec: dict[str, Any]) -> list[tuple[int, dict
 
 def fill(text: str, values: dict[str, str]) -> str:
     return re.sub(r"\{(\w+)\}", lambda m: values.get(m.group(1), m.group(0)), text)
+
+
+def luhn_valid(digits: str) -> bool:
+    rev = [int(c) for c in digits][::-1]
+    return (sum(rev[0::2]) + sum(sum(divmod(2 * d, 10)) for d in rev[1::2])) % 10 == 0
+
+
+def not_card_hex(gmail_id: str) -> str:
+    """A Gmail thread id shows as a 19-digit decimal; one in ten such numbers would pass Luhn like a card number
+    (AGENT-RULES: card numbers fail Luhn). Flipping the lowest bit always breaks the checksum."""
+    value = int(gmail_id, 16)
+    return format(value ^ 1, f"0{len(gmail_id)}x") if luhn_valid(str(value)) else gmail_id
 
 
 def ordinal(number: str) -> str:

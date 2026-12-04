@@ -569,3 +569,9 @@ def test_version_swap_replaces_whole_values_only() -> None:
     assert count == 2
     assert text == "Rent £1,285, due on the 22nd. Break after 22 months. Ends 11 February."
     assert assemble.swap(text, "Feb", "Mar")[1] == 0
+
+
+def test_gmail_thread_ids_never_pass_luhn() -> None:
+    for value in range(10**18, 10**18 + 200):
+        fixed = int(assemble.not_card_hex(format(value, "016x")), 16)
+        assert not assemble.luhn_valid(str(fixed))
