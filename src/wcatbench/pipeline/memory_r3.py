@@ -229,10 +229,7 @@ def dataset_view(corpus: Path, questions: Path, into: Path) -> Path:
     if questions.resolve().is_relative_to((DATA / "sealed").resolve()):
         into.chmod(0o700)
     pairs = {"corpus.jsonl": corpus}
-    pairs |= {
-        name: questions / name
-        for name in ("questions.json", "keys.json", "key.json", "variants.json", "bm25-ranks.json")
-    }
+    pairs |= {name: questions / name for name in ("questions.json", "keys.json", "key.json", "variants.json")}
     for name, source in pairs.items():
         link = into / name
         if link.is_symlink() or link.exists():

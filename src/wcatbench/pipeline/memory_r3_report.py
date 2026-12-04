@@ -243,27 +243,21 @@ def stale_given(verdicts: Verdicts, rows: list[str]) -> dict[str, dict[str, int]
     }
 
 
-OVERLAP_BUCKETS = (("1", 1, 1), ("2-5", 2, 5), ("6-30", 6, 30), ("lower", 31, None))
-
-
-def overlap_bucket(rank: int | None) -> str:
-    for name, low, high in OVERLAP_BUCKETS:
-        if rank is not None and rank >= low and (high is None or rank <= high):
-            return name
-    return "lower"
+# r3-checks' `rank_bucket` per key (keys.json): the BM25 rank of the evidence for the final question at 1x.
+OVERLAP_BUCKETS = ("1", "2-5", "6-30", "31+ or not found")
 
 
 def by_overlap(
-    scored: dict[Key, bool], ranks: dict[str, int | None], rows: list[str], answerable: set[str]
+    scored: dict[Key, bool], buckets: dict[str, str | None], rows: list[str], answerable: set[str]
 ) -> dict[str, dict[str, dict[str, int]]]:
-    """IDEA-25: per row, answerable accuracy by the BM25 rank of the question's evidence (r3-checks' export): rank 1
-    means the question's own words find the evidence first; "lower" includes evidence BM25 never ranks."""
+    """IDEA-25: per row, answerable accuracy by the question's `rank_bucket`: "1" means the question's own words find
+    the evidence first. A question without a bucket is left out."""
     out: dict[str, dict[str, dict[str, int]]] = {}
     for row in rows:
-        cells = {name: {"n": 0, "right": 0} for name, _l, _h in OVERLAP_BUCKETS}
-        for qid in sorted(answerable & set(ranks)):
+        cells = {name: {"n": 0, "right": 0} for name in OVERLAP_BUCKETS}
+        for qid in sorted(answerable & {q for q, b in buckets.items() if b in cells}):
             if (row, qid) in scored:
-                cell = cells[overlap_bucket(ranks[qid])]
+                cell = cells[str(buckets[qid])]
                 cell["n"] += 1
                 cell["right"] += int(scored[(row, qid)])
         out[row] = cells

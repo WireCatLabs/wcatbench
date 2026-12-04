@@ -83,13 +83,14 @@ preregistration:
   overlap:
     idea: IDEA-25 (owner, 2026-12-04), secondary, descriptive
     what: >-
-      Answerable accuracy per row by the BM25 rank of the question's evidence, as r3-checks exports it per key
-      (`bm25-ranks.json` in the set, {question id: rank or null}): buckets 1, 2-5, 6-30, lower (null counts as lower).
-      Never tested. memory_r3_report.by_overlap.
+      Answerable accuracy per row by the BM25 rank of the question's evidence, read from each key in keys.json as
+      r3-checks writes it (`evidence_rank`, post-error rank at 1x; `rank_bucket` "1", "2-5", "6-30", "31+ or not
+      found"; checks commit 95a3487). Never tested. memory_r3_report.by_overlap.
   judge_controls:
     idea: IDEA-28 (owner, 2026-12-04), before any data
     stale: >-
-      Keys carry `stale_forms` (r3-checks writes them, key.json `stale_answers`, the sheet's `stale_values`). The
+      Keys carry `stale_forms` and `stale_kinds` in keys.json and `stale_answers` in key.json (r3-checks, 95a3487);
+      the sheet shows `stale_answers` as `stale_values`. The
       frozen judge text has a verdict "stale": an older value given as the current answer. It scores as not correct
       and is reported as its own error column per row and judge (memory_r3_report.stale_given).
     planted: >-

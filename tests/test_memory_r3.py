@@ -284,13 +284,13 @@ def describe_secondary_tables():
 
     def it_buckets_accuracy_by_the_evidence_bm25_rank():
         scored = {("wcat-b", q): q in ("q1", "q4") for q in ("q1", "q2", "q3", "q4")}
-        ranks = {"q1": 1, "q2": 4, "q3": 30, "q4": None}
-        out = report3.by_overlap(scored, ranks, ["wcat-b"], {"q1", "q2", "q3", "q4"})
+        buckets = {"q1": "1", "q2": "2-5", "q3": "6-30", "q4": "31+ or not found", "q5": None}
+        out = report3.by_overlap(scored, buckets, ["wcat-b"], {"q1", "q2", "q3", "q4", "q5"})
         assert out["wcat-b"] == {
             "1": {"n": 1, "right": 1},
             "2-5": {"n": 1, "right": 0},
             "6-30": {"n": 1, "right": 0},
-            "lower": {"n": 1, "right": 1},
+            "31+ or not found": {"n": 1, "right": 1},
         }
 
     def it_plants_wrong_answers_that_never_repeat_the_key(world: dict[str, Path], tmp_path: Path):
@@ -670,7 +670,7 @@ def describe_dry_stage():
         assert tables["planted"]["claude"] == {"n": 4, "passed": 4}
         mapping = json.loads((folder / "blind-map.json").read_text())
         assert {r for letters in mapping.values() for r in letters.values()} >= {"planted-1", "planted-2"}
-        assert set(tables["by_overlap"]["ceiling"]) == {"1", "2-5", "6-30", "lower"}
+        assert set(tables["by_overlap"]["ceiling"]) == set(report3.OVERLAP_BUCKETS)
         assert tables["splits"]["ceiling"]["answerable"] == {"n": 1, "right": 1}
         assert tables["splits"]["ceiling"]["unanswerable"]["n"] == 1
         assert tables["splits"]["ceiling"]["evidence_seen_by_call_5"] == 1

@@ -169,13 +169,6 @@ def v3_calls(result: dict[str, Any]) -> dict[str, Any]:
     return result | {"calls": calls}
 
 
-def ranks_of(dataset: Path) -> dict[str, int | None]:
-    """r3-checks' per-key BM25 rank of the evidence ({question id: rank or null}), linked into the view; empty when
-    the set has none yet."""
-    path = dataset / "bm25-ranks.json"
-    return dict(json.loads(path.read_text())) if path.exists() else {}
-
-
 def joint_sheets(
     bank: judge3.R3Bank, results: list[dict[str, Any]], questions: list[str], seed: str
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, str]]]:
@@ -242,7 +235,9 @@ def stage(args: argparse.Namespace, agent_: Any = None, judge: Any = None) -> in
         "mean_correct": {f"{r}|{q}": v for (r, q), v in sorted(report3.mean_correct([verdicts]).items()) if r in rows},
         "planted": report3.planted_pass(verdicts, judge3.PLANTED_ROW),
         "stale_given": report3.stale_given(verdicts, rows),
-        "by_overlap": report3.by_overlap(scored, ranks_of(round_.dataset), rows, answerable),
+        "by_overlap": report3.by_overlap(
+            scored, {q: bank.slot(q).get("rank_bucket") for q in questions}, rows, answerable
+        ),
         "sg_store": stored,
         "skills": r3.skill_problems(results),
     }
