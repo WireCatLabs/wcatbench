@@ -1,0 +1,95 @@
+"""memory-r3 call counting on top of round 2's, which stays byte for byte as it was: its file's hash is round 2's
+counting hash (memory_r2_provenance.counting_sha), so every v3 difference lives here.
+
+- slk and zm are memory CLIs: wcat 3.10.21's search has no Slack provider, so wcat-b may run the CLIs its store was
+  built with (lead, 2026-12-04). Their shims log and stop them like any memory CLI.
+- A read of the row's own guide files by any reader (awk, python3, a shell loop) is orientation, and its output adds
+  no pages in the big-output form, as a Hermes skill page does not (Memory Bank audit DEBT-1).
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from pathlib import Path
+from typing import Any
+
+from wcatbench.pipeline.memory_r2_calls import (
+    FREE_ORIENTATION,
+    GUIDE_ARG,
+    HARD_STOP,
+    HELP_WORDS,
+    MEMORY_CLIS,
+    READERS,
+    RECURSIVE,
+    SCRIPT_RUNNERS,
+    SHELLS,
+    SHIM,
+    WORKDIR,
+    MemoryView,
+    absolute,
+    split_top,
+    words_of,
+    write_executable,
+)
+
+STOP_MESSAGE = "The memory call limit is reached (10). Answer from what you have already found."
+R3_MEMORY_CLIS = MEMORY_CLIS | {"slk", "zm", "wcat-slk", "wcat-zm"}
+R3_GUIDE_READERS = READERS | SHELLS
+
+
+def shim_text(name: str, real: str) -> str:
+    return SHIM.format(
+        name=name,
+        real=real,
+        memory_clis=sorted(R3_MEMORY_CLIS),
+        recursive=sorted(RECURSIVE),
+        script_runners=sorted(SCRIPT_RUNNERS),
+        help_words=sorted(HELP_WORDS),
+        hard_stop=HARD_STOP,
+        free=FREE_ORIENTATION,
+        guide_readers=sorted(R3_GUIDE_READERS),
+        guide_arg=GUIDE_ARG,
+        stop=STOP_MESSAGE,
+    )
+
+
+def install_shims(folder: Path, cli_bin: str, real: dict[str, str], readers_bin: str = "/usr/bin") -> list[str]:
+    """Round 2's shim folder with v3's CLI set, guide readers and English stop (memory_r2_calls.install_shims)."""
+    folder.mkdir(parents=True, exist_ok=True)
+    names = []
+    for name in sorted(R3_MEMORY_CLIS):
+        write_executable(folder / name, shim_text(name, real.get(name, f"{cli_bin}/{name}")))
+        names.append(name)
+    for name in sorted(READERS):
+        # /usr/bin/awk is a link into /etc/alternatives, which the jail does not mount: point at the program itself.
+        default = os.path.realpath(f"{readers_bin}/{name}") if Path(f"{readers_bin}/{name}").exists() else ""
+        write_executable(folder / name, shim_text(name, real.get(name, default or f"{readers_bin}/{name}")))
+        names.append(name)
+    return names
+
+
+def guide_read(words: list[str], view: MemoryView, cwd: str) -> bool:
+    """A read of the row's own instructions only (the files its managed block names), by any reader."""
+    if not words or not view.guides or Path(words[0]).name not in R3_GUIDE_READERS:
+        return False
+    named = [w for w in words[1:] if not w.startswith("-") and not re.fullmatch(GUIDE_ARG, w)]
+    return bool(named) and all(absolute(w, cwd) in view.guides for w in named)
+
+
+def guide_only(command: str, view: MemoryView, cwd: str = WORKDIR) -> bool:
+    """Every piece of a terminal call is a guide read: its output is instructions, not the store."""
+    pieces = split_top(command)
+    return bool(pieces) and all(guide_read(words_of(p), view, cwd) for p in pieces)
+
+
+def adjusted(per_call: list[dict[str, Any]], view: MemoryView) -> list[dict[str, Any]]:
+    """Round 2's per-call counts with a guide-only call moved from memory to orientation. Round 2 reads `awk
+    AGENTS.md` as a read inside the memory roots; v3's shim already logs it as orientation, the static count did not."""
+    out = []
+    for call in per_call:
+        command = str(call.get("command") or "")
+        if call.get("tool") == "terminal" and view.guides and guide_only(command, view):
+            call = {**call, "memory": 0, "orientation": 1, "guide": True}
+        out.append(call)
+    return out

@@ -20,6 +20,7 @@ import os
 import signal
 import subprocess  # nosec B404
 import time
+from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
@@ -181,9 +182,12 @@ def stop(root: Path) -> None:
         pid_file.unlink()
 
 
-def write_files(dataset: Path, folder: Path) -> int:
+Units = Callable[[list[dict[str, Any]]], list[dict[str, Any]]]
+
+
+def write_files(dataset: Path, folder: Path, units_of: Units = units) -> int:
     taken: set[str] = set()
-    for unit in units(archive.load(dataset)):
+    for unit in units_of(archive.load(dataset)):
         first_line = unit["messages"][0]["content"].split("\n", 1)[0]
         name = archive.safe_name(first_line, taken, ".md")
         (folder / name).write_text("\n\n".join(m["content"] for m in unit["messages"]) + "\n")
@@ -194,11 +198,11 @@ def disk(path: Path) -> int:
     return sum(f.stat().st_size for f in path.rglob("*") if f.is_file())
 
 
-def build(dataset: Path, root: Path, limit: int = 0) -> dict[str, Any]:
+def build(dataset: Path, root: Path, limit: int = 0, units_of: Units = units) -> dict[str, Any]:
     """Write the unit files, start the server and add the folder; `limit` adds only the first files (a pilot)."""
     prepare(root)
     p = paths(root)
-    files = write_files(dataset, p["files"])
+    files = write_files(dataset, p["files"], units_of)
     source = p["files"]
     if limit:
         source = root / "pilot-files"

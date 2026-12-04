@@ -1,0 +1,364 @@
+"""Round 3 steps on one size (configs/rounds/memory-r3.yml). Each step skips what it already finished.
+
+  uv run python -I scripts/memory-r3/round.py tools    --size 1x
+  uv run python -I scripts/memory-r3/round.py view     --size 1x --set dev
+  uv run python -I scripts/memory-r3/round.py build    --size 1x [--pilot]
+  uv run python -I scripts/memory-r3/round.py sg-store --size 1x --set dev --rows wcat-b,ceiling
+  uv run python -I scripts/memory-r3/round.py mem0-plan --size 1x
+  uv run python -I scripts/memory-r3/round.py mem0-build --size 1x --rows mem0-default
+  uv run python -I scripts/memory-r3/round.py openviking-pilot --size 1x
+  uv run python -I scripts/memory-r3/round.py openviking-build --size 1x
+  uv run python -I scripts/memory-r3/round.py bank-build --size 1x
+  uv run python -I scripts/memory-r3/round.py stage    --size 1x --set dev --name pilot --rows ... --questions q1,q2
+
+A stage over the pilot's question count needs a pilot of its rows whose pilot.json checks passed and whose
+PILOT-REVIEW.md (a fresh reviewer) says GO per row (SG-pilot). Every stage runs SG-store first on every row's own
+store. Sessions are pruned as they finish (memory_r3.prune). Results go to <RUNS>/<size>/<set>/<name>/.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import random
+import sys
+from pathlib import Path
+from typing import Any
+
+from wcatbench.agents.hermes import HermesAgent
+from wcatbench.core.relay import Relay
+from wcatbench.pipeline import memory_r2 as r2
+from wcatbench.pipeline import memory_r2_calls as r2_calls
+from wcatbench.pipeline import memory_r2_openviking as viking
+from wcatbench.pipeline import memory_r3 as r3
+from wcatbench.pipeline import memory_r3_count as count_
+from wcatbench.pipeline import memory_r3_judge as judge3
+from wcatbench.pipeline import memory_r3_report as report3
+from wcatbench.pipeline import memory_r3_rivals as rivals
+from wcatbench.pipeline import memory_r3_stores as stores_
+from wcatbench.pipeline import setup_gates as setup_
+from wcatbench.pipeline.memory_r2 import HERMES_CONFIG
+
+MODEL = "gpt-5.6-terra"
+CONFIGS = Path(__file__).resolve().parents[2] / "configs" / "rounds"
+GATES = CONFIGS / "memory-r3-setup-gates.json"
+DEFAULT_ROWS = ["wcat-b", "ceiling", "gate-key", "gate-none"]
+
+
+def corpus_of(size: str) -> Path:
+    return r3.DATA / "corpus" / size / "corpus.jsonl"
+
+
+SEALED_SETS = ("heldout", "gate-dropped")
+# The rows of the easy stratum (lead A1): wcat-b, the primary rival and the ceiling.
+GATE_DROPPED_ROWS = {"wcat-b", "mem0-default", "mem0-raw", "openviking-b", "ceiling"}
+
+
+def sealed(name: str) -> bool:
+    return name.startswith(SEALED_SETS)
+
+
+def questions_of(name: str) -> Path:
+    """dev under questions/; held-out batches (`heldout-1`, `heldout-2`) under sealed/; the gate-dropped stratum is
+    one file per set (sealed/gate-dropped/<set>.json, the three question files as lists), unpacked beside it."""
+    if name.startswith("gate-dropped"):
+        of_set = name.removeprefix("gate-dropped").lstrip("-") or "heldout"
+        source = r3.DATA / "sealed" / "gate-dropped" / f"{of_set}.json"
+        return r3.unpack_set(source, r3.DATA / "sealed" / "gate-dropped" / name)
+    return r3.DATA / "sealed" / name if sealed(name) else r3.DATA / "questions" / name
+
+
+def view_of(args: argparse.Namespace) -> Path:
+    base = r3.DATA / "sealed" / "views" if sealed(args.set) else r3.DATA / "views"
+    return base / f"{args.size}-{args.set}"
+
+
+def heldout(args: argparse.Namespace) -> bool:
+    return sealed(args.set)
+
+
+def agent() -> HermesAgent:
+    return HermesAgent(model=MODEL, toolsets="terminal,skills", config=HERMES_CONFIG, timeout=1200)
+
+
+def round_of(args: argparse.Namespace, agent_: Any = None, run: Path | None = None) -> r3.R3Round:
+    dataset = r3.dataset_view(corpus_of(args.size), questions_of(args.set), view_of(args))
+    return r3.R3Round(
+        dataset=dataset,
+        size=args.size,
+        agent=agent_ or agent(),
+        run=run,
+        native=r3.native_root(args.size, args.pilot),
+        counter=count_.counter(judge3.R3Bank(dataset)),
+    )
+
+
+def rows_of(args: argparse.Namespace) -> list[str]:
+    return args.rows.split(",") if args.rows else DEFAULT_ROWS
+
+
+def user_of(round_: r3.R3Round) -> Any:
+    return lambda row: (rivals.mem0_user(round_.dataset, row), rivals.MEM0_ACCOUNT)
+
+
+def searches(round_: r3.R3Round, rows: list[str]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    if "wcat-b" in rows:
+        out["wcat-b"] = stores_.wcat_search(round_)
+    for row in ("mem0-default", "mem0-raw"):
+        if row in rows:
+            out[row] = rivals.mem0_search(round_.dataset, row)
+    return out
+
+
+def sg_store(args: argparse.Namespace, round_: r3.R3Round, rows: list[str], into: Path) -> dict[str, Any]:
+    config = setup_.GateConfig.load(GATES)
+    return stores_.sg_store(round_, rows, config, into, heldout(args), searches(round_, rows), user_of(round_))
+
+
+def start_relay(round_: r3.R3Round, rows: list[str]) -> None:
+    tools = {}
+    for row in rows:
+        kind = r3.ROWS[row].kind
+        if kind == "mem0":
+            tools["mem0"] = rivals.mem0_relay(round_.dataset, row)
+        if kind == "openviking":
+            tools["ov"] = viking.relay_tool(rivals.openviking_root(round_.size))
+    if len({r for r in rows if r3.ROWS[r].kind == "mem0"}) > 1:
+        raise SystemExit("mem0-default and mem0-raw share the relay's `mem0` tool: run them in separate stages")
+    if tools:
+        round_.relay = Relay(tools)
+        round_.relay.start()
+
+
+def stop_relay(round_: r3.R3Round, rows: list[str]) -> None:
+    if round_.relay:
+        round_.relay.stop()
+        round_.relay = None
+    if any(r3.ROWS[r].kind == "openviking" for r in rows):
+        viking.stop(rivals.openviking_root(round_.size))
+
+
+def pilot_gate(args: argparse.Namespace, runs: Path, rows: list[str], questions: list[str]) -> list[str]:
+    """SG-pilot: a full stage needs a pilot of these rows on the dev set whose review says GO per row."""
+    config = setup_.GateConfig.load(GATES)
+    if len(questions) <= config.pilot_questions:
+        return []
+    if heldout(args):
+        dev = runs.parent / "dev"
+        pilots = sorted(dev.glob("*/pilot.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+    else:
+        pilots = sorted(runs.glob("*/pilot.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+    covering = [p for p in pilots if set(rows) <= set(json.loads(p.read_text()).get("rows", {}))]
+    chosen = (covering or pilots or [runs / "<pilot stage>" / "pilot.json"])[0]
+    dataset = json.loads(chosen.read_text()).get("dataset", "") if chosen.exists() else str(r3.DATA)
+    problems, _ = setup_.pilot_problems(chosen, rows, dataset)
+    return problems
+
+
+def v3_calls(result: dict[str, Any]) -> dict[str, Any]:
+    """The pilot gate reads `calls`: give it v3's counts (refusals cost 0, guide reads are orientation), not round
+    2's, with the stop recomputed from them."""
+    counts = result.get("r3")
+    if not counts:
+        return result
+    memory, orientation = int(counts["memory"]), int(counts["orientation"])
+    over = memory + max(0, orientation - r2_calls.FREE_ORIENTATION) > r2_calls.HARD_STOP
+    calls = dict(result.get("calls") or {}) | {"memory": memory, "orientation": orientation, "over_stop": over}
+    return result | {"calls": calls}
+
+
+def joint_sheets(
+    bank: judge3.R3Bank, results: list[dict[str, Any]], questions: list[str], seed: str
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, str]]]:
+    """One blind sheet per question with every row's answer on it, in a seeded random order."""
+    rng = random.Random(seed)  # noqa: S311  # nosec B311
+    sheets, mapping = [], {}
+    for qid in questions:
+        rows = [r for r in results if r["question"] == qid]
+        rng.shuffle(rows)
+        letters = [f"A{n:03d}" for n in range(1, len(rows) + 1)]
+        mapping[qid] = {letter: r["row"] for letter, r in zip(letters, rows, strict=True)}
+        sheets.append(bank.sheet(qid, [(letter, r["answer"]) for letter, r in zip(letters, rows, strict=True)]))
+    return sheets, mapping
+
+
+def stage(args: argparse.Namespace, agent_: Any = None, judge: Any = None) -> int:
+    rows = rows_of(args)
+    if args.set.startswith("gate-dropped") and not set(rows) <= GATE_DROPPED_ROWS:
+        raise SystemExit(f"the gate-dropped stratum runs only {sorted(GATE_DROPPED_ROWS)} (lead A1)")
+    questions = args.questions.split(",")
+    base = r3.RUNS / args.size / args.set
+    folder = base / args.name
+    folder.mkdir(parents=True, exist_ok=True)
+    # Sessions per stage: run 2 of a set must not reuse run 1's cached sessions.
+    round_ = round_of(args, agent_, run=folder / "sessions")
+    bank = judge3.R3Bank(round_.dataset)
+    blocked = [f"key lint: {p}" for p in judge3.key_lint(bank, questions)]
+    blocked += [f"SG-pilot: {p}" for p in pilot_gate(args, base, rows, questions)]
+    stored = sg_store(args, round_, rows, folder / "sg-store")
+    blocked += [f"SG-store: {row}" for row, r in stored["rows"].items() if not r["passed"]]
+    if blocked:
+        (folder / "BLOCKED.md").write_text(
+            "# Stage blocked before any session\n\n" + "".join(f"- {b}\n" for b in blocked)
+        )
+        print("\n".join(blocked))
+        return 2
+    try:
+        start_relay(round_, rows)
+        results = round_.go(rows, questions)
+    finally:
+        stop_relay(round_, rows)
+    (folder / "results.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in results))
+    sheets, mapping = joint_sheets(bank, results, questions, f"{args.set}-{args.name}")
+    (folder / "sheets.json").write_text(json.dumps(sheets, ensure_ascii=False, indent=1))
+    (folder / "blind-map.json").write_text(json.dumps(mapping, ensure_ascii=False, indent=1))
+    raw = (judge or judge3.judge_all)(sheets, folder / "verdicts")
+    verdicts = {
+        name: {
+            (mapping[v["question"]][v["letter"]], v["question"]): v
+            for v in items
+            if v["letter"] in mapping[v["question"]]
+        }
+        for name, items in raw.items()
+    }
+    answerable = {q for q in questions if bank.answerable(q)}
+    scored = report3.outcomes([verdicts], [report3.third_reads(folder / "third-reads.jsonl")])
+    tables: dict[str, Any] = {
+        "splits": report3.split_scores(results, scored, answerable, rows, wrong=report3.confidently_wrong([verdicts])),
+        "judge_splits": len(report3.splits(verdicts)),
+        "mean_correct": {f"{r}|{q}": v for (r, q), v in sorted(report3.mean_correct([verdicts]).items())},
+        "sg_store": stored,
+        "skills": r3.skill_problems(results),
+    }
+    config = setup_.GateConfig.load(GATES)
+    if len(questions) <= config.pilot_questions:
+        replies: dict[tuple[str, str], str] = {}
+        for r in results:
+            with r3.transcript(round_.trial(r3.ROWS[r["row"]], r["question"])) as home:
+                replies[(r["row"], r["question"])] = "\n".join(r3.tool_outputs(home / "state.db"))
+        waived = {row: config.waiver(row, "pilot") for row in rows if config.waiver(row, "pilot")}
+        pilot = setup_.pilot_record(
+            folder,
+            str(round_.dataset),
+            [v3_calls(r) for r in results],
+            verdicts,
+            replies,
+            answerable,
+            config.bounds,
+            waived,
+        )
+        for row, record in pilot["rows"].items():
+            missing = [p for p in tables["skills"] if p.startswith(f"{row}/")]
+            record["checks"].append({"name": "the row's own skill in the index", "ok": not missing, "detail": missing})
+            record["passed"] = bool(record.get("waived")) or all(c["ok"] for c in record["checks"])
+        (folder / "pilot.json").write_text(json.dumps(pilot, ensure_ascii=False, indent=1))
+        tables["pilot"] = pilot
+        print(
+            f"pilot {pilot['run']}: a fresh reviewer writes {folder / 'PILOT-REVIEW.md'} (reviewer, run id, GO per row)"
+        )
+    (folder / "tables.json").write_text(json.dumps(tables, ensure_ascii=False, indent=1, default=str))
+    print(folder / "tables.json")
+    return 0
+
+
+HUMAN = r3.RUNS / "human-agreement"
+
+
+def owner_sample(args: argparse.Namespace) -> int:
+    """Lead A6: 30 blind items from batch 1 for the owner to grade. The sheet has no row and no verdict; the key
+    beside it is sealed (0600) until the grades are in."""
+    base = r3.RUNS / args.size / args.set
+    stages = [base / n for n in args.stages.split(",") if n]
+    sheet, key = report3.owner_sample(stages, seed=f"{args.set}:{args.stages}")
+    HUMAN.mkdir(parents=True, exist_ok=True)
+    (HUMAN / "sheet.json").write_text(json.dumps(sheet, ensure_ascii=False, indent=1))
+    (HUMAN / "key.json").write_text(json.dumps(key, ensure_ascii=False, indent=1))
+    (HUMAN / "key.json").chmod(0o600)
+    grades = HUMAN / "grades.json"
+    if not grades.exists():
+        grades.write_text(json.dumps({item["id"]: "" for item in sheet}, indent=1))
+    print(f"{len(sheet)} items: {HUMAN / 'sheet.json'}; grade each correct, partial or wrong in {grades}")
+    return 0
+
+
+def owner_kappa(args: argparse.Namespace) -> int:
+    key = json.loads((HUMAN / "key.json").read_text())
+    grades = {k: v for k, v in json.loads((HUMAN / "grades.json").read_text()).items() if v}
+    result = report3.judge_agreement(key, grades)
+    (HUMAN / "agreement.json").write_text(json.dumps(result, indent=1))
+    print(json.dumps(result, indent=1))
+    return 0 if result["items"] else 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "step",
+        choices=[
+            "tools",
+            "view",
+            "build",
+            "sg-store",
+            "mem0-plan",
+            "mem0-build",
+            "openviking-pilot",
+            "openviking-build",
+            "bank-build",
+            "stage",
+            "owner-sample",
+            "owner-kappa",
+        ],
+    )
+    parser.add_argument("--size", required=True)
+    parser.add_argument("--set", default="dev", help="dev, heldout, or a question folder under questions/")
+    parser.add_argument("--pilot", action="store_true", help="the pilot's native export (native/pilot)")
+    parser.add_argument("--rows", default="")
+    parser.add_argument("--questions", default="")
+    parser.add_argument("--name", default="pilot", help="stage: the run's folder name")
+    parser.add_argument("--stages", default="", help="owner-sample: the batch-1 run folders, comma-separated")
+    args = parser.parse_args(argv)
+    if args.step == "tools":
+        print(json.dumps(r3.build_pyx(), indent=1))
+        r3.relocated_bin(r3.WCAT_PREFIX, r3.WCAT_BIN)
+        print(json.dumps(stores_.download_models(r3.MODELS, r3.WCAT_PREFIX, r3.WCAT_BIN, r2.NODE), indent=1))
+    elif args.step == "view":
+        print(r3.dataset_view(corpus_of(args.size), questions_of(args.set), view_of(args)))
+    elif args.step == "build":
+        print(json.dumps(round_of(args).build(), ensure_ascii=False)[:2000])
+    elif args.step == "sg-store":
+        round_ = round_of(args)
+        result = sg_store(args, round_, rows_of(args), round_.stores / f"sg-store-{args.set}")
+        return 0 if result["passed"] else 1
+    elif args.step == "mem0-plan":
+        print(json.dumps(rivals.mem0_plan(round_of(args).dataset), indent=1))
+    elif args.step == "mem0-build":
+        round_ = round_of(args)
+        for row in rows_of(args):
+            print(json.dumps(rivals.mem0_build(round_.dataset, round_.stores / row, row).build(), indent=1)[:2000])
+    elif args.step == "openviking-pilot":
+        print(json.dumps(rivals.openviking_pilot(round_of(args).dataset, args.size), indent=1)[:2000])
+    elif args.step == "openviking-build":
+        estimate = rivals.openviking_root(f"pilot-{args.size}") / "pilot-estimate.json"
+        if not estimate.exists() or not json.loads(estimate.read_text()).get("runs"):
+            print(f"no passing pilot estimate at {estimate}: the row does not run (round config openviking_build)")
+            return 2
+        round_ = round_of(args)
+        root = rivals.openviking_root(args.size)
+        try:
+            print(json.dumps(viking.build(round_.dataset, root, 0, r3.units), indent=1)[:2000])
+        finally:
+            viking.stop(root)
+    elif args.step == "bank-build":
+        print(json.dumps(rivals.bank_build(round_of(args)), indent=1)[:2000])
+    elif args.step == "owner-sample":
+        return owner_sample(args)
+    elif args.step == "owner-kappa":
+        return owner_kappa(args)
+    else:
+        return stage(args)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
