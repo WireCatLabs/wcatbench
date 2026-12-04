@@ -865,10 +865,13 @@ def describe_rivals():
         assert rivals.mem0_user(dev, "mem0-default") == rivals.mem0_user(other, "mem0-default")
         assert rivals.mem0_user(dev, "mem0-default").startswith("r3-1x-")
 
-    def it_plans_mem0_adds_against_the_free_plan_and_builds_each_mode(world: dict[str, Path], tmp_path: Path):
+    def it_plans_mem0_adds_per_kind_with_their_sizes_and_builds_each_mode(world: dict[str, Path], tmp_path: Path):
         dataset = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
         plan = rivals.mem0_plan(dataset)
         assert plan["adds"] == 8
+        assert sum(k["adds"] for k in plan["by_kind"].values()) == 8
+        assert plan["metadata_over_2000"] == 0
+        assert plan["largest_add_chars"] >= plan["largest_message_chars"] > 0
         assert plan["fits_adds"]
         default = rivals.mem0_build(dataset, tmp_path / "m", "mem0-default")
         raw = rivals.mem0_build(dataset, tmp_path / "m", "mem0-raw")
