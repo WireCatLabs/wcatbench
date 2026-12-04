@@ -70,6 +70,14 @@ def seed_money_stratum(
             tags.write(json.dumps({"record": other["id"], "fact": "f_bgm", "role": "states"}) + "\n")
 
 
+def distinct_values(paths: dict[str, Path]) -> None:
+    """After seed_money_stratum: each evidence record its own £ value, two background records other £ values."""
+    for n in range(14):
+        edit_record(paths, f"c1c1c1c1{n:02d}", lambda row, n=n: row.update(text=f"the bill came to £4{n:02d}"))
+    for n in range(2):
+        edit_record(paths, f"c2c2c2c2{n:02d}", lambda row, n=n: row.update(text=f"paid £{n}7 for lunch"))
+
+
 def evidence(paths: dict[str, Path], fact: str) -> str:
     tags = [json.loads(line) for line in (paths["sealed"] / "tags.jsonl").read_text().splitlines()]
     return next(t["record"] for t in tags if t["fact"] == fact)
@@ -554,6 +562,29 @@ def describe_scripted_bands() -> None:
         assert not any("£ amount" in p for p in out["problems"]), out["problems"]
         passed = out["value"]["value-form cells passed on their kind's floor (reported)"]
         assert any(c["pattern"] == "£ amount" for c in passed)
+
+    def it_gv3_fails_a_value_repeated_in_background_beside_its_evidence(small: dict[str, Path]) -> None:
+        seed_money_stratum(small, ["a_01", "a_02", "a_03", "a_04"], "the bill came to £4")
+        distinct_values(small)
+        with (small["sealed"] / "tags.jsonl").open("a") as tags:
+            for n in range(4):
+                rid = f"c4c4c4c4{n:02d}"
+                append_record(small["size_dir"], record(rid, f"so the bill came to £4{n:02d}", unit=f"u-zebra-{n}"))
+                tags.write(json.dumps({"record": rid, "fact": "f_bgm", "role": "states"}) + "\n")
+        problems = run("GV-3", small)["problems"]
+        assert any("£ amount" in p and "own arc" in p for p in problems), problems
+
+    def it_gv3_ignores_a_quoted_copy_of_the_key_in_its_unit(small: dict[str, Path]) -> None:
+        seed_money_stratum(small, ["a_01", "a_02", "a_03", "a_04"], "the bill came to £4")
+        distinct_values(small)
+        with (small["sealed"] / "tags.jsonl").open("a") as tags:
+            for n in range(4):
+                rid = f"c4c4c4c4{n:02d}"
+                append_record(small["size_dir"], record(rid, f"so the bill came to £4{n:02d}", unit=f"u-zebra-{n}"))
+                tags.write(json.dumps({"record": rid, "fact": "f_bgm", "role": "states"}) + "\n")
+                tags.write(json.dumps({"record": rid, "fact": "f_02", "role": "copy_of"}) + "\n")
+        out = run("GV-3", small)
+        assert not any("£ amount" in p for p in out["problems"]), out["problems"]
 
     def it_r6_fails_a_calendar_without_attendees_at_any_size(small: dict[str, Path]) -> None:
         out = run("R6", small)

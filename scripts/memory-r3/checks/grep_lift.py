@@ -42,7 +42,8 @@ class ValueForms:
     """Per kind: background units carrying a value form, the most common background value's share, and evidence
     units whose value appears in background only inside their own arc."""
 
-    def __init__(self, strata: Strata, texts: list[str], rules: dict[str, Any]) -> None:
+    def __init__(self, data: Round, strata: Strata, texts: list[str], rules: dict[str, Any]) -> None:
+        self.tags = data.tags_by_record
         self.strata = strata
         self.texts = texts
         self.rules = rules
@@ -57,11 +58,19 @@ class ValueForms:
     def measure(self, name: str, pattern: str) -> dict[str, dict[str, Any]]:
         rx = re.compile(WHOLE_VALUE.get(name, pattern), re.I)
         found = [[m.group(0).lower() for m in rx.finditer(t)] for t in self.texts]
-        arcs_of: dict[str, set[str]] = {}
+        # value -> (arc, unit, facts the record copies) of each background record carrying it
+        seen_in: dict[str, list[tuple[str, str, set[str]]]] = {}
         for (_kind, unit), idx in self.sides["background"].items():
             for i in idx:
+                copied = {f for f, role in self.tags.get(self.strata.rows[i]["id"], []) if role == "copy_of"}
                 for v in found[i]:
-                    arcs_of.setdefault(v, set()).add(self.strata.arc[unit])
+                    seen_in.setdefault(v, []).append((self.strata.arc[unit], unit, copied))
+
+        def near_only(value: str, unit: str, facts: set[str]) -> bool:
+            # Lead ruling 2026-12-04: a quoted copy of the key in the same unit is not a lookalike.
+            arcs = {a for a, u, copied in seen_in.get(value, []) if not (u == unit and copied & facts)}
+            return arcs == {self.strata.arc[unit]}
+
         out: dict[str, dict[str, Any]] = {}
         for kind in sorted(set(self.kind)):
             bg = [idx for (k, _u), idx in self.sides["background"].items() if k == kind]
@@ -73,7 +82,10 @@ class ValueForms:
                 if k != kind or not values:
                     continue
                 ev_hits += 1
-                near += any(arcs_of.get(v) == {self.strata.arc[unit]} for v in values)
+                facts = {
+                    f for i in idx for f, role in self.tags.get(self.strata.rows[i]["id"], []) if role != "copy_of"
+                }
+                near += any(near_only(v, unit, facts) for v in values)
             out[kind] = {
                 "background share": round(hits / len(bg), 3) if bg else 0.0,
                 "top value share": round(max(occurrences.values()) / sum(occurrences.values()), 2)
@@ -206,7 +218,7 @@ def gv3(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
     pooled: list[tuple[str, str, dict[str, Any], list[bool]]] = []
     problems: list[str] = []
     failed: list[dict[str, Any]] = []
-    forms = ValueForms(strata, texts, rules)
+    forms = ValueForms(data, strata, texts, rules)
     measured: dict[str, dict[str, dict[str, Any]]] = {}
     excused: list[dict[str, Any]] = []
     sources = GREP_FIXED | GREP_VALUE_FORMS
