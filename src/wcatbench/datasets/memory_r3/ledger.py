@@ -15,6 +15,7 @@ import random
 import re
 import subprocess  # nosec B404  # runs r3-checks' Q1 in its own worktree until the branches merge
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -1621,7 +1622,7 @@ UK_BANK_HOLIDAYS = tuple(
 MONTH_WORDS = {"easter": (3, 4), "may": (5,), "spring": (5,), "august": (8,), "summer": (8,), "christmas": (12,)}
 
 
-NAMED_HOLIDAYS = {
+NAMED_HOLIDAYS: dict[str, Callable[[date], bool]] = {
     "good friday": lambda h: h.month in (3, 4) and h.weekday() == 4,
     "easter monday": lambda h: h.month in (3, 4) and h.weekday() == 0,
     "boxing day": lambda h: h.month == 12 and h.day >= 26,
