@@ -171,6 +171,15 @@ def describe_ids_and_duplicates() -> None:
         edit_record(small, rid, lambda r: r["metadata"].update(copy_of=other))
         assert not [p for p in run("T2", small)["problems"] if rid in p]
 
+    def it_t2_skips_the_import_manifest_but_not_other_native_files(small: dict[str, Path]) -> None:
+        rid = evidence(small, "f_09")
+        native = small["root"] / "native" / "1x"
+        native.mkdir(parents=True)
+        (native / "imports.json").write_text(json.dumps({"records": [rid]}))
+        assert not run("T2", small)["problems"]
+        (native / "mail.json").write_text(json.dumps({"records": [rid]}))
+        assert any("mail.json" in p for p in run("T2", small)["problems"])
+
     def it_u1_finds_exact_duplicates(small: dict[str, Path]) -> None:
         rows = read_corpus(small["size_dir"])
         copies = [
