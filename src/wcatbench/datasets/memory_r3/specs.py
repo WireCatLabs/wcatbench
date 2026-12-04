@@ -56,7 +56,8 @@ OWNER_SHARE = {
 QUOTE_SHARE = {"dm": 0.08, "group": 0.20, "group_dm": 0.20, "large_group": 0.30, "channel": 0.0, "slack_channel": 0.0}
 MEDIA_SHARE = {"dm": 0.12, "group": 0.22, "group_dm": 0.1, "large_group": 0.18, "channel": 0.3, "slack_channel": 0.08}
 SLACK_THREAD_SHARE = 0.25
-SLACK_BOT_SHARE = 0.08
+# Bots post only in work channels, so the per-channel share is set above R2's 4-14 % of all Slack messages.
+SLACK_BOT_SHARE = 0.14
 EDIT_SHARE = 0.03
 DOC_FORMATS = {"docx": 0.35, "xlsx": 0.25, "pdf": 0.25, "pptx": 0.05, "md": 0.10}
 HEX = "0123456789abcdef"
@@ -202,7 +203,9 @@ class Builder:
             elif run <= 0:
                 choices = [m for m in authors_today if m != author] or authors_today or ["owner"]
                 author = "owner" if author != "owner" and draw.random() < owner_p * 1.15 else draw.choice(choices)
-                run = 1 if draw.random() < 0.875 else draw.randint(2, 4)
+                # R1 wants 20-40 % of same-author runs to be bursts; bots, G3 speaker swaps and day joins break
+                # some, so the spec aims near 30 %.
+                run = 1 if draw.random() < 0.70 else draw.randint(2, 4)
             if container["sub"] == "slack-work" and ctype == "slack_channel" and draw.random() < SLACK_BOT_SHARE:
                 bot_author = f"bot:{draw.choice(BOTS)}"
                 slot = self.slot(spec, moment, bot_author, len=rhythm.lognormal_len(draw, 70, 140), bot=True)
@@ -210,7 +213,7 @@ class Builder:
                 length = (
                     rhythm.lognormal_len(draw, 260, 600, 40, 2500)
                     if ctype == "channel"
-                    else rhythm.lognormal_len(draw, 45, 120)
+                    else rhythm.lognormal_len(draw, 50, 125)
                 )
                 slot = self.slot(spec, moment, author, len=length, bot=False)
                 run -= 1
@@ -265,12 +268,16 @@ class Builder:
         first_author = "owner" if draw.random() < 0.35 else others[0]
         author = first_author
         thrid = None
-        forward = draw.random() < 0.10
+        # R5 wants 5-15 % of human mail rows to be forwards with an attachment; one per thread at most.
+        forward = draw.random() < 0.25
         for i in range(size):
             participants = ["owner", *others]
-            to = [p for p in participants if p != author][:1] or ["owner"]
-            cc = [p for p in participants if p not in (author, *to)]
-            if not cc and draw.random() < 0.30 and len(people) > 3:
+            # R5: about 30 % of human mail carries a CC; the other participants are usually all on To.
+            to = [p for p in participants if p != author] or ["owner"]
+            cc: list[str] = []
+            if len(to) > 1 and draw.random() < 0.45:
+                to, cc = to[:1], to[1:]
+            elif draw.random() < 0.10 and len(people) > 3:
                 cc = [draw.choice([p for p in people if p not in participants])]
             gmail_id = self.rid(16)
             thrid = thrid or str(int(gmail_id, 16))

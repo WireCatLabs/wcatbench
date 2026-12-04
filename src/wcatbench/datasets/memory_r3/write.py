@@ -42,8 +42,8 @@ people write it, each person in their own voice (given as a voice card). Rules:
   giving the value; answers = give the value in reply; corrects = correct an earlier value to this one; confirms =
   refer back to it or confirm it ("done", "the one Priya sent"), the value may or may not be repeated; implies = make
   it follow without saying it outright; contradicts = state this other value as if sure; background = mention this
-  everyday thing. With states, answers, corrects and contradicts, write the value as given at least once in that
-  slot. Never put a fact's value in a slot that does not carry it.
+  everyday thing, with its value when one is given. With states, answers, corrects, contradicts and background,
+  write the value as given at least once in that slot. Never put a fact's value in a slot that does not carry it.
 - "Do not mention" lists things this unit must not state (they are decided elsewhere).
 - Write only the record itself. Never comment on the task, the facts, versions, these rules or the archive.
 """
@@ -70,9 +70,9 @@ is the file name without extension (how people name files: "Q3 support staffing 
 comparison"), with no version label (the script adds those). Reply JSON: {"units": [{"unit", "title", "text"}]}.""",
     "transcript": """Transcripts made by speech recognition, for a Zoom call or a recorded phone call: one turn per
 line of speech, speaker by name. Write it as recognition output, not as clean prose: mostly lower case, little
-punctuation, fillers (um, uh, like, you know, sort of), false starts, people cutting in ("--"), a few misheard words,
-small talk at the start and end, side topics. Reply JSON: {"units": [{"unit", "title", "turns": [{"speaker",
-"text"}]}]}; speaker is the person's full name.""",
+punctuation, fillers (um, uh, like, you know, sort of: at least two in every 100 words), false starts, people
+cutting in ("--"), a few misheard words, small talk at the start and end, side topics. Reply JSON: {"units":
+[{"unit", "title", "turns": [{"speaker", "text"}]}]}; speaker is the person's full name.""",
     "note": """Personal notes in an Obsidian vault, as Markdown: lists, half-sentences, checkboxes, [[links]] to
 people or matters by name, sometimes a heading. A daily note is a log of that day. Reply JSON: {"units": [{"unit",
 "title", "text", "tags": [...]}]}.""",
@@ -158,7 +158,10 @@ class Context:
     def fact_line(self, entry: dict[str, Any]) -> str:
         fact = self.facts[entry["fact"]]
         if entry["role"] == "background":
-            return f"background: {fact['value']['v']}"
+            # Same "role: what = value" shape as a key fact, so the writer treats both alike (GV-1).
+            if fact["value"]["type"] == "text":
+                return f"background: {fact['about']}"
+            return f"background: {fact['about']} = {show_value(fact['value'], self)}"
         hint = ""
         for st in fact["statements"]:
             if st.get("wording_hint") and st["role"] == entry["role"]:
@@ -176,7 +179,16 @@ class Context:
         items = []
         for key in spec.get("forbid") or []:
             subject, _, attribute = key.rpartition(".")
-            items.append(f"{self.subject_name(subject)}'s {attribute.replace('_', ' ')}")
+            # Text values are ordinary phrases ("in progress"); naming them keeps the writer from using them (N1).
+            words = sorted(
+                {
+                    str(f["value"]["v"])
+                    for f in self.facts.values()
+                    if f["subject"] == subject and f["attribute"] == attribute and f["value"]["type"] == "text"
+                }
+            )
+            said = f" (avoid the words {', '.join(repr(w) for w in words[:3])})" if words else ""
+            items.append(f"{self.subject_name(subject)}'s {attribute.replace('_', ' ')}{said}")
         return f"Do not mention: {'; '.join(items[:12])}" if items else ""
 
 

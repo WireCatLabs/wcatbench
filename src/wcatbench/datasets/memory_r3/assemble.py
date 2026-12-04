@@ -309,7 +309,11 @@ class Assembler:
             self.missing.append(spec["unit"])
             return []
         fitting = [t for t in options if wanted <= set(t["slots"])] or options
-        template = fitting[int(slot.get("template_draw", 0.0) * len(fitting)) % len(fitting)]
+        # A sender sends mostly one kind of mail (R4: consecutive mails of a sender share >= half their trigrams), so
+        # three in four use its first fitting template and the rest spread over the others.
+        draw = float(slot.get("template_draw", 0.0))
+        index = 0 if draw < 0.75 or len(fitting) == 1 else 1 + int((draw - 0.75) / 0.25 * (len(fitting) - 1))
+        template = fitting[min(index, len(fitting) - 1)]
         subject = fill(template["subject"], fills)
         body = fill(template["body"], fills)
         lost = [k for k in wanted if "{" + k + "}" not in template["subject"] + template["body"]]

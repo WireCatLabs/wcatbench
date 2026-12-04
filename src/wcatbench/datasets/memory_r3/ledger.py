@@ -23,6 +23,35 @@ from wcatbench.datasets.memory_r3.world import SUPPLY_NEED
 
 EXCLUSIVE = {"message", "document", "transcript", "task"}
 CHAIN_ARCS = 10
+COUNT_MAX = 100_000
+# §4.3 wants ~40 % of key facts stated in two or more records: someone echoes a plain statement or a correction
+# later ("ok, Friday then"), as people do.
+WORK_ACCOUNTS = {"work", "slack-work", "slack-community", "calendar-work", "zoom", "drive", "tracker"}
+# Ordinary things a record may mention with a value when its unit has no matter of its own.
+EVERYDAY = {
+    "work": (
+        "a meeting moved",
+        "a supplier invoice",
+        "a ticket queue",
+        "a room booking",
+        "a deadline for a small task",
+        "a train to the office",
+        "a team lunch",
+        "a report someone sent",
+    ),
+    "private": (
+        "a small purchase",
+        "a time to meet",
+        "a parcel delivery",
+        "a dinner booking",
+        "a household bill",
+        "a kids' club",
+        "a train or bus",
+        "a doctor or dentist slot",
+    ),
+}
+DIRECT_ECHO = 0.35
+CORRECTION_ECHO = 0.30
 PROMOTE_PENALTY = 400
 SATURATED = 1.5
 SAME_ARC_BONUS = {"document": 90, "note": 60, "transcript": 90, "task": 30, "message": 20, "mail": 20}
@@ -114,9 +143,14 @@ class Ledger:
         self.supply: Counter[str] = Counter()
         self.fact_buckets: dict[str, set[str]] = defaultdict(set)
         self.load: Counter[str] = Counter()
+        # Values already in an arc's chain document: a version edit swaps a value wherever it stands, so two facts
+        # of one document must never share one.
+        self.chain_values: dict[str, set[Any]] = defaultdict(set)
 
     # ---- values --------------------------------------------------------------------------------------------
-    def value(self, plan: dict[str, Any], avoid: Any = None, pence: bool = False) -> dict[str, Any]:
+    def value(
+        self, plan: dict[str, Any], avoid: Any = None, pence: bool = False, taken: set[Any] | None = None
+    ) -> dict[str, Any]:
         draw, kind = self.draw, plan["type"]
         arc = self.arcs[plan["arc"]]
         for _ in range(20):
@@ -130,7 +164,9 @@ class Ledger:
                 }
             elif kind == "count":
                 low, high = plan["range"]
-                out = {"type": "count", "v": draw.randint(int(low), int(high)), "range": [low, high]}
+                # r3-checks A4 bounds every count at 100,000; a G1 range may reach past it.
+                top = min(int(high), COUNT_MAX)
+                out = {"type": "count", "v": draw.randint(min(int(low), top), top), "range": [low, high]}
             elif kind == "date":
                 first, last = self.date_range(plan, arc)
                 span = max(0, (last - first).days)
@@ -146,7 +182,7 @@ class Ledger:
                     out = {"type": kind, "v": list(plan.get("choices") or [])}
                 else:
                     out = {"type": kind, "v": draw.choice(choices)}
-            if avoid is None or out["v"] != avoid.get("v"):
+            if (avoid is None or out["v"] != avoid.get("v")) and out["v"] not in (taken or ()):
                 return out
         return out
 
@@ -197,6 +233,9 @@ class Ledger:
         self, plan: dict[str, Any], allowed: tuple[str, ...] = tuple(SUPPLY_NEED), avoid: tuple[str, ...] = ()
     ) -> str:
         arc = self.arcs[plan["arc"]]
+        if plan.get("type") != "person":
+            # A call log row has no text: it can only hold who called (the pilot had booking statuses in calls).
+            avoid = (*avoid, "call")
         kinds = [k for k in plan.get("kinds") or [] if k in allowed and k not in avoid]
         anywhere = [k for k in allowed if k not in avoid and self.domain_ok(k, arc["domain"])]
         # A planned place already far over its §4.4 row gives way to one still short: every extra statement in a
@@ -240,7 +279,7 @@ class Ledger:
             fact = self.new_fact(plan, self.value(plan), "current", True)
             first = self.pick_bucket(plan)
             req(fact, "states", first)
-            if shape == "context":
+            if shape == "context" or self.draw.random() < DIRECT_ECHO:
                 req(fact, "confirms", self.pick_bucket(plan, CONVERSATION), later=True, other_speaker=True)
         elif shape == "qa":
             fact = self.new_fact(plan, self.value(plan), "current", True)
@@ -260,6 +299,8 @@ class Ledger:
                 later=True,
                 same_unit=bucket in CONVERSATION and self.draw.random() < 0.5,
             )
+            if self.draw.random() < CORRECTION_ECHO:
+                req(new, "confirms", self.pick_bucket(plan, CONVERSATION), later=True, other_speaker=True)
         elif shape == "cancellation":
             old = self.new_fact(plan, self.value(plan), "cancelled", True)
             new = self.new_fact(plan, {"type": "text", "v": "cancelled"}, "current", True)
@@ -275,8 +316,11 @@ class Ledger:
             req(a, "states", first)
             req(b, "contradicts", self.pick_bucket(plan, avoid=(first,)), later=True, other_speaker=True)
         elif shape == "version":
-            old = self.new_fact(plan, self.value(plan), "superseded", False)
-            new = self.new_fact(plan, self.value(plan, old["value"]), "current", True)
+            taken = self.chain_values[plan["arc"]]
+            old = self.new_fact(plan, self.value(plan, taken=taken), "superseded", False)
+            taken.add(old["value"]["v"])
+            new = self.new_fact(plan, self.value(plan, old["value"], taken=taken), "current", True)
+            taken.add(new["value"]["v"])
             self.link(old, new)
             req(old, "states", "document", version="early")
             req(new, "corrects", "document", version="late", same_unit=True)
@@ -411,11 +455,17 @@ class Ledger:
         out = {}
         for arc_id in arcs:
             arc = self.arcs[arc_id]
-            pool = [u for u in chains if u["arc"] is None] or [u for u in spare if u["arc"] is None]
+            free = [u for u in chains + spare if u["arc"] is None]
+            pool = (
+                [u for u in chains if u["arc"] is None and len(u["slots"]) >= 3]
+                or [u for u in free if len(u["slots"]) >= 3]
+                or free
+            )
             if not pool:
                 self.problems.append(f"no chain unit left for arc {arc_id}")
                 continue
-            unit = min(pool, key=lambda u: abs((date.fromisoformat(u["date"]) - mid(arc)).days))
+            # A chain unit dated near the as-of time lost its later versions in G2; a chain needs at least three.
+            unit = min(pool, key=lambda u: (len(u["slots"]) < 3, abs((date.fromisoformat(u["date"]) - mid(arc)).days)))
             self.move_unit(unit, mid(arc))
             unit["sizes"] = ["1x", "10x"]
             unit["arc"] = arc_id
@@ -443,6 +493,7 @@ class Ledger:
         target = min(max(target, lo), hi)
         last_unit: dict[str, Any] | None = None
         last_date = lo
+        early_at = 0
         span = max(1, (hi - lo).days)
         for item in reqs:
             if item.get("later"):
@@ -450,9 +501,12 @@ class Ledger:
             if item["bucket"] == "document" and item.get("version") and plan["arc"] in chains:
                 unit = chains[plan["arc"]]
                 versions = unit["slots"]
-                index = (
-                    self.draw.randint(0, max(0, len(versions) - 3)) if item["version"] == "early" else len(versions) - 1
-                )
+                # The change lands on any later version, so middle versions differ too, not only the last one.
+                if item["version"] == "early":
+                    index = self.draw.randint(0, max(0, len(versions) - 2))
+                else:
+                    index = min(len(versions) - 1, early_at + self.draw.choice((1, 1, 2)))
+                early_at = index
                 self.attach(unit, versions[index], item, arc)
                 last_unit, last_date = unit, date.fromisoformat(versions[index]["time"][:10])
                 continue
@@ -564,7 +618,8 @@ class Ledger:
                 if any(f["fact"] == item["fact"]["fact"] or f.get("plan") == item["fact"]["plan"] for f in s["facts"])
             ]
             if used:
-                slots = [s for s in slots if s["slot"] > max(used)] or slots
+                # No later turn here: the answer or follow-up goes to another unit, never the asking record itself.
+                slots = [s for s in slots if s["slot"] > max(used)]
         if not slots:
             return None
         speaker = item["speaker"]
@@ -581,11 +636,13 @@ class Ledger:
             options = [s for s in slots if s["author"] != "owner"]
             slots = options or slots
             exact = [s for s in slots if s["author"] == speaker]
-            return exact[0] if exact else self.draw.choice(slots[: max(1, len(slots) // 2)])
+            return self.draw.choice(exact or slots)
+        # Any position in the thread: taking the first free slot put mail evidence on thread openers only, and the
+        # later, quoting replies became a GV-1 giveaway (human mail AUC 0.95 on the pilot).
         exact = [s for s in slots if s["author"] == speaker]
         if exact:
-            return exact[0]
-        slot = slots[0] if unit["kind"] != "message" else self.draw.choice(slots)
+            return self.draw.choice(exact)
+        slot = self.draw.choice(slots)
         reassign = (
             unit["kind"] == "message" and container.get("type") not in ("large_group", "channel") and speaker in members
         ) or (unit["kind"] == "mail" and unit.get("mail_type") == "human" and speaker in mail_people)
@@ -621,14 +678,18 @@ class Ledger:
                 "direction": "out",
                 "amount": f"{float(amount):.2f}",
                 "currency": "GBP",
-                "reference": f"{str(fact['subject']).split('-')[0].upper()[:6]} {self.rid(6).upper()}",
+                # As specs.py writes a reference: the payee's name, never the subject id (its arc id leaked here).
+                "reference": f"{str(party)[:12].upper()} {self.rid(6).upper()}",
                 "native": {
                     "type": "FPO" if unit["account"] == "bank-current" else "POS",
                     "external_id": self.rid(18).upper(),
                 },
             }
         else:
-            person = self.people.get(item["speaker"]) if item["speaker"] != "owner" else None
+            # A call row shows only who and when: the fact it holds is the person (pick_bucket sends only those).
+            value = fact["value"]["v"]
+            person = self.people.get(value) if fact["value"]["type"] == "person" and isinstance(value, str) else None
+            person = person or (self.people.get(item["speaker"]) if item["speaker"] != "owner" else None)
             person = person or next(
                 (
                     self.people[p]
@@ -771,28 +832,25 @@ class Ledger:
     def background(self) -> None:
         """Background facts give units ordinary content up to the §4.4 densities, so evidence is not the only
         content-bearing record (GV-1). They never share a key's subject + attribute."""
-        lines: dict[str, list[dict[str, Any]]] = {}
+        # A background line must not carry a key's text value ("in progress", "support responsiveness"): N1 found
+        # an added 10x record that stated two of them through its background line.
+        key_texts: dict[str, set[str]] = defaultdict(set)
+        # Nor a key's exact value: N1 found '10:00' of a key in an added record that only had background.
+        key_values: dict[str | None, set[Any]] = defaultdict(set)
+        for f in self.facts:
+            if f["shape"] != "background" and not isinstance(f["value"]["v"], list):
+                key_values[f["arc"]].add(f["value"]["v"])
+        for fact in self.facts:
+            if fact["shape"] != "background" and isinstance(fact["value"]["v"], str) and len(fact["value"]["v"]) > 3:
+                key_texts[fact["arc"]].add(fact["value"]["v"].lower())
+        lines: dict[str, list[tuple[str, str, str]]] = {}
         for arc in self.arcs.values():
             subject = (arc.get("subjects") or [f"{arc['id']}-s0"])[0]
-            facts = []
-            for n, text in enumerate(arc.get("background") or []):
-                facts.append(
-                    self.new_fact(
-                        {
-                            "arc": arc["id"],
-                            "subject": subject,
-                            "attribute": f"background_{n + 1}",
-                            "shape": "background",
-                            "plan": f"{arc['id']}-bg{n + 1}",
-                            "about": text,
-                        },
-                        {"type": "text", "v": text},
-                        "current",
-                        False,
-                    )
-                )
-                facts[-1]["partition"] = "background"
-            lines[arc["id"]] = facts
+            lines[arc["id"]] = [
+                (subject, f"{arc['id']}-bg{n + 1}", text)
+                for n, text in enumerate(arc.get("background") or [])
+                if not any(value in text.lower() for value in key_texts[arc["id"]])
+            ]
         by_container: dict[str, list[str]] = defaultdict(list)
         for arc in self.arcs.values():
             for cid in arc.get("containers") or []:
@@ -809,26 +867,84 @@ class Ledger:
                     spec["arc"] = arc_id
                     spec["background_only"] = True
                     spec["topic"] = spec["topic"] or self.arcs[arc_id].get("title")
-            if arc_id is None or not lines.get(arc_id):
+            if spec.get("mail_type") == "auto":
                 continue
+            # GV-1 on the pilot: key evidence carried digits, money and dates (message: 50 % had a digit), other
+            # records hardly any. So every unit, with an arc or not, gets value-bearing background at its kind's
+            # density, written from the same "role: what = value" line a key fact gets.
+            domain = self.unit_domain(spec, arc_id)
+            mentions = lines.get(arc_id or "") or [("everyday", f"everyday-{domain}", t) for t in EVERYDAY[domain]]
             free = [
                 s
                 for s in spec["slots"]
                 if not s["facts"] and not s.get("bot") and (not s.get("media") or s.get("caption"))
             ]
-            want = round(share * len(spec["slots"])) - sum(1 for s in spec["slots"] if s["facts"])
+            # Not reduced by the unit's key slots: the other records of an evidence unit need values as often too.
+            exact = share * len(spec["slots"])
+            want = int(exact) + (self.draw.random() < exact - int(exact))
             for slot in self.draw.sample(free, max(0, min(len(free), want))):
-                fact = self.draw.choice(lines[arc_id])
-                slot["facts"].append({"fact": fact["fact"], "role": "background", "plan": fact["plan"]})
+                subject, plan_id, about = self.draw.choice(mentions)
+                fact = self.new_fact(
+                    {
+                        "arc": arc_id,
+                        "subject": subject,
+                        "attribute": "background",
+                        "shape": "background",
+                        "plan": plan_id,
+                        "about": about,
+                    },
+                    self.background_value(about, slot, domain, key_values[arc_id]),
+                    "current",
+                    False,
+                )
+                fact["partition"] = "background"
+                slot["facts"].append({"fact": fact["fact"], "role": "background", "plan": plan_id})
                 fact["statements"].append(
                     {
                         "unit": spec["unit"],
                         "slot": slot["slot"],
                         "role": "background",
                         "speaker": slot["author"],
-                        "wording_hint": fact["about"],
+                        "wording_hint": about,
                     }
                 )
+
+    def unit_domain(self, spec: dict[str, Any], arc_id: str | None) -> str:
+        if arc_id in self.arcs:
+            return str(self.arcs[arc_id]["domain"])
+        if spec.get("domain") in ("work", "private"):
+            return str(spec["domain"])
+        container = self.containers.get(spec["container"], {})
+        if container.get("domain") in ("work", "private"):
+            return str(container["domain"])
+        return "work" if spec["account"] in WORK_ACCOUNTS else "private"
+
+    def background_value(self, about: str, slot: dict[str, Any], domain: str, taken: set[Any]) -> dict[str, Any]:
+        """An ordinary value for a background line, of the types key facts have, so a number or a date in a record
+        says nothing about whether it is evidence; never a value a key of the same matter has."""
+        for _ in range(6):
+            value = self.draw_background_value(about, slot, domain)
+            if value["type"] == "text" or value["v"] not in taken:
+                return value
+        return {"type": "text", "v": about}
+
+    def draw_background_value(self, about: str, slot: dict[str, Any], domain: str) -> dict[str, Any]:
+        draw = self.draw
+        kind = draw.choices(("money", "date", "time", "count", "text"), weights=(25, 20, 20, 15, 20))[0]
+        if kind == "money":
+            high = 4000 if domain == "work" else 250
+            amount = draw.uniform(3, high)
+            v = round(amount, 2) if draw.random() < 0.4 else float(round(amount))
+            return {"type": "money", "v": v, "currency": "GBP"}
+        if kind == "date":
+            day = date.fromisoformat(slot["time"][:10]) + timedelta(days=draw.randint(-10, 25))
+            return {"type": "date", "v": min(day, AS_OF.date()).isoformat()}
+        if kind == "time":
+            minute = draw.randrange(7 * 60, 21 * 60 + 1, 15)
+            return {"type": "time", "v": f"{minute // 60:02d}:{minute % 60:02d}"}
+        if kind == "count":
+            return {"type": "count", "v": draw.randint(2, 60)}
+        return {"type": "text", "v": about}
 
     def forbid(self) -> None:
         keys: dict[str, set[str]] = defaultdict(set)

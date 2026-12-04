@@ -6,6 +6,7 @@ time window (so the age marginals of §6.3 hold by construction). `validate` che
 
 from __future__ import annotations
 
+import hashlib
 import json
 import random
 import re
@@ -86,7 +87,7 @@ SYSTEM = (
 PERSONA = """The owner ("owner") is {name}, {age}, head of customer operations at a ~180-person B2B software company
 in the UK (support, onboarding, customer success; she has team leads reporting to her). She lives in a town near a
 mid-sized English city (invent both), has two children ({kids}), shares custody with her former partner ({ex}), and
-sits on the committee of her local running club. Work: work Gmail (Google Workspace), the company Slack, Google Drive,
+sits on the committee of her local running club. Work: work Gmail, the company Slack, Google Drive,
 Zoom, a work calendar and a task tracker. Private: WhatsApp (family, school parents, running club, friends,
 tradespeople), personal Gmail, Telegram for a hobby community (trail running and gadgets) and news channels, a family
 calendar, a notes vault (Obsidian) and a bank current account plus a credit card. Time span: 2024-12-01 to
@@ -570,6 +571,8 @@ def merge(
     """world.json: people with accounts per source, containers with members (DMs added here), arcs, subjects and the
     value ranges the A4 check reads."""
     draw = rng("accounts", seed)
+    pool = name_pool.load() if name_pool.NAMES.exists() else {"first": [], "last": [], "surnames": []}
+    pool |= {"first_set": set(pool["first"]), "last_set": set(pool["last"])}
     employer = orgs["employer"]
     org_by_id = {o["id"]: o for o in [employer, *orgs["orgs"]]}
     for org in org_by_id.values():
@@ -672,6 +675,7 @@ def merge(
                 )
             for n, fact in enumerate(arc.get("facts") or []):
                 fact = normalise_plan(dict(fact, plan=f"{arc['id']}-p{n + 1}", arc=arc["id"]))
+                fact["choices"] = [pool_surname(c, pool) for c in fact.get("choices") or []] or fact.get("choices")
                 fact_plans.append(fact)
                 if fact.get("type") in ("money", "count") and isinstance(fact.get("range"), list):
                     value_ranges[f"{fact['subject']}.{fact['attribute']}"] = fact["range"]
@@ -744,6 +748,19 @@ def normalise_plan(fact: dict[str, Any]) -> dict[str, Any]:
         if isinstance(low, int | float) and isinstance(high, int | float) and low <= 0 < high:
             fact["range"] = [1, high]
     return fact
+
+
+FULL_NAME = re.compile(r"([A-Z][a-z]+) ([A-Z][A-Za-z'-]+)")
+
+
+def pool_surname(value: Any, pool: dict[str, Any]) -> Any:
+    """An arc writer's candidate name ("Hannah Pryce") must come from the name pool like the roster (PII-1): a
+    surname outside the pool is swapped for a pool surname picked by a hash of the old one, so reruns agree."""
+    match = FULL_NAME.fullmatch(value) if isinstance(value, str) else None
+    if not match or match.group(1) not in pool["first_set"] or match.group(2) in pool["last_set"]:
+        return value
+    index = int(hashlib.sha256(match.group(2).encode()).hexdigest(), 16) % 2500
+    return f"{match.group(1)} {pool['surnames'][index]['name']}"
 
 
 def people_by(people: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
