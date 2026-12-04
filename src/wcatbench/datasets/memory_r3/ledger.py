@@ -102,6 +102,14 @@ FAMILIES = {
     "status": ("status", "recurring"),
 }
 WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+# REVIEW-3 RISK-5: a club's £4,890 entry income became the owner's card payment to the club, and £1,562 rent went on
+# the card. Money the owner receives or that is not hers has no outgoing row; big sums and rent leave by bank.
+INCOME_WORDS = ("income", "payout", "takings", "revenue", "raised", "proceeds", "earnings", "salary", "grant")
+BANK_WORDS = ("rent", "standing order", "mortgage", "deposit")
+CARD_MAX = 1500.0
+AUTO_MAIL_TYPES = ("money", "date", "time", "count")
+# REVIEW-3 RISK-12: "I've reserved Thursday" posted on a Friday points at the next week, not one eleven weeks on.
+HINT_DAYS = 6
 
 
 def bucket_of(spec: dict[str, Any]) -> list[str]:
@@ -275,9 +283,12 @@ class Ledger:
         if plan.get("type") != "person":
             # A call log row has no text: it can only hold who called (the pilot had booking statuses in calls).
             avoid = (*avoid, "call")
-        if not self.arc_sender.get(arc["id"]):
+        if not self.arc_sender.get(arc["id"]) or plan.get("type") not in AUTO_MAIL_TYPES:
             # Automated mail comes from the organisation the matter is with; a matter with none gets no such mail.
+            # A template fills in a figure or a date; "your breakfast club place at Devon coast" states nothing.
             avoid = (*avoid, "auto_mail")
+        if any(w in plan_words(plan) for w in INCOME_WORDS):
+            avoid = (*avoid, "payment")
         kinds = [k for k in plan.get("kinds") or [] if k in allowed and k not in avoid]
         anywhere = [k for k in allowed if k not in avoid and self.domain_ok(k, arc["domain"])]
         # A planned place already far over its §4.4 row gives way to one still short: every extra statement in a
@@ -326,7 +337,7 @@ class Ledger:
         elif shape == "qa":
             fact = self.new_fact(plan, self.value(plan), "current", True)
             bucket = self.pick_bucket(plan, CONVERSATION)
-            req(fact, "asks", bucket, other_speaker=True)
+            req(fact, "asks", bucket, other_speaker=True, avoid_author=speaker)
             req(fact, "answers", bucket, same_unit=True)
         elif shape == "correction":
             old = self.new_fact(plan, self.value(plan), "superseded", False)
@@ -380,13 +391,15 @@ class Ledger:
             kinds = [
                 k
                 for k in plan.get("kinds") or []
-                if k in SUPPLY_NEED and (k != "auto_mail" or self.arc_sender.get(plan["arc"]))
+                if k in SUPPLY_NEED
+                and (k != "auto_mail" or (self.arc_sender.get(plan["arc"]) and plan.get("type") in AUTO_MAIL_TYPES))
             ][:3]
             # A work fee is paid by the company, not on the owner's card at 22:21 on a Saturday (review 2, RISK-5).
-            if self.arcs[plan["arc"]]["domain"] == "work":
+            no_row = self.arcs[plan["arc"]]["domain"] == "work" or any(w in plan_words(plan) for w in INCOME_WORDS)
+            if no_row:
                 kinds = [k for k in kinds if k != "payment"]
             for k in ("document", "payment"):
-                if k == "payment" and self.arcs[plan["arc"]]["domain"] == "work":
+                if k == "payment" and no_row:
                     continue
                 if plan["type"] == "money" and k not in kinds and len(kinds) < 3:
                     kinds.append(k)
@@ -606,6 +619,7 @@ class Ledger:
         last_unit: dict[str, Any] | None = None
         last_date = lo
         last_time: datetime | None = None
+        asker: str | None = None
         early_at = 0
         span = max(1, (hi - lo).days)
         for item in reqs:
@@ -614,6 +628,19 @@ class Ledger:
             if item.get("later") or item["role"] in LATER_ROLES:
                 # An answer or correction comes after what it follows, also on the same day (BUG-3).
                 item["not_before"] = last_time
+            if item["role"] == "answers" and asker:
+                item["avoid_author"] = asker
+            if item.get("series"):
+                found = self.own_series(plan, item, arc, target)
+                if found is None:
+                    self.problems.append(f"plan {plan['plan']}: no week for its own series near {target}")
+                    continue
+                self.attach(*found, item, arc)
+                last_unit, last_date = found[0], date.fromisoformat(found[1]["time"][:10])
+                continue
+            if item["role"] == "implies" and event is not None and item["bucket"] != "calendar":
+                item["window"] = (event - timedelta(days=HINT_DAYS), event - timedelta(days=1))
+                target = event - timedelta(days=self.draw.randint(1, HINT_DAYS))
             if item["bucket"] == "document" and item.get("version") and plan["arc"] in chains:
                 unit = chains[plan["arc"]]
                 versions = unit["slots"]
@@ -636,16 +663,122 @@ class Ledger:
                         found = self.locate(item, arc, target, last_date if item.get("later") else lo, hi, last_unit)
                         if found is not None:
                             break
+            moved = False
+            if found is None and item.pop("window", None):
+                # No record in the week before the date: the hint goes where talk fits and the date follows it.
+                found = self.locate(item, arc, target, lo, hi, last_unit)
+                moved = found is not None
             if found is None:
                 self.problems.append(f"plan {plan['plan']}: no unit or slot for {item['bucket']} near {target}")
                 continue
             unit, slot = found
             # Read before attach: a calendar slot is moved onto the event it states.
             said = datetime.fromisoformat(slot["time"])
+            if moved and not self.date_after_hint(plan, item["fact"], said.date()):
+                self.problems.append(f"plan {plan['plan']}: implied date kept {(event or said.date()) - said.date()}")
             self.attach(unit, slot, item, arc)
+            if item["role"] == "asks":
+                asker = slot["author"]
             last_unit, last_date = unit, said.date()
             if unit["kind"] != "calendar":
                 last_time = said
+
+    def date_after_hint(self, plan: dict[str, Any], fact: dict[str, Any], said: date) -> bool:
+        """An implied date moved one to six days after its hint, on the plan's weekday when it names one."""
+        words = plan_words(plan)
+        if "bank holiday" in words or "bank-holiday" in words:
+            return False
+        want = named_weekday(words)
+        days = [said + timedelta(days=n) for n in range(1, HINT_DAYS + 1)]
+        days = [d for d in days if want is None or d.weekday() == want]
+        if not days:
+            return False
+        fact["value"]["v"] = self.draw.choice(days).isoformat()
+        return True
+
+    def own_series(
+        self, plan: dict[str, Any], item: dict[str, Any], arc: dict[str, Any], day: date
+    ) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        """REVIEW-3 BUG-9: a routine went into an unrelated series' description ("Book club / School-gate handover
+        has moved to Thu 6:30pm"), at a time the event did not have. A routine gets its own weekly series, titled
+        after it, on its weekday and at its time; G2's series carry no facts."""
+        fact = item["fact"]
+        value = fact["value"]
+        weekday = WEEKDAYS.index(value["weekday"]) if value.get("weekday") in WEEKDAYS else day.weekday()
+        minute = to_minutes(value["v"]) if value.get("type") == "time" else 18 * 60
+        first = day + timedelta(days=(weekday - day.weekday()) % 7)
+        while first > AS_OF.date() - timedelta(days=7):
+            first -= timedelta(days=7)
+        rule = f"FREQ=WEEKLY;BYDAY={CODES[weekday]}"
+        every = expand_rrule(rule, rhythm.local(first, minute), AS_OF)
+        if not every:
+            return None
+        instances = every[: self.draw.randint(4, 16)]
+        cal = "work" if arc["domain"] == "work" else "family"
+        people = [
+            p
+            for p in arc.get("people") or []
+            if p != "owner" and self.people.get(p, {}).get("relation") in world_mod.WORK_RELATIONS
+        ]
+        attendees = sorted(self.draw.sample(people, min(len(people), self.draw.randint(1, 4)))) if cal == "work" else []
+        number = 1 + max(
+            (
+                int(u["unit"].rsplit("-", 1)[1])
+                for u in self.units
+                if u["kind"] == "calendar" and u["unit"][-1].isdigit()
+            ),
+            default=0,
+        )
+        start = rhythm.iso(instances[0])
+        slot: dict[str, Any] = {
+            "slot": 0,
+            "id": self.rid(),
+            "time": start,
+            "author": "owner",
+            "reply_to_slot": None,
+            "thread": None,
+            "native": {
+                "uid": f"{self.rid(26)}@gcal.example",
+                "recurrence_id": None,
+                "sequence": 0,
+                "exdate": [],
+                "calendar_name": "Work" if cal == "work" else "Family",
+            },
+            "facts": [],
+            "len": 60,
+            "attendees": attendees,
+            "meeting": "solo" if not attendees else "one_to_one" if len(attendees) == 1 else "group",
+            "duration_min": self.draw.choice((30, 45, 60)),
+            "all_day": False,
+            "recurrence_id": None,
+        }
+        unit: dict[str, Any] = {
+            "unit": f"u-calendar-{number}",
+            "kind": "calendar",
+            "sub": cal,
+            "account": f"calendar-{cal}",
+            "container": f"cal-{cal}",
+            "date": instances[0].date().isoformat(),
+            "start": start,
+            "end": start,
+            "sizes": ["1x", "10x"],
+            "pilot": False,
+            "arc": arc["id"],
+            "people": ["owner"],
+            "topic": arc.get("title"),
+            "allowed_attributes": [],
+            "forbid": [],
+            "length": {"tokens": 15},
+            "slots": [slot],
+            "series": True,
+            "title": series_title(str(plan.get("about") or fact["about"])),
+            "rrule": f"{rule};COUNT={len(instances)}",
+            "domain": arc["domain"],
+            "own_plan": plan["plan"],
+        }
+        self.units.append(unit)
+        self.by_bucket["calendar"].append(unit)
+        return unit, slot
 
     def locate(
         self,
@@ -665,7 +798,9 @@ class Ledger:
                 return last_unit, slot
         tried: set[str] = set()
         windows = (
-            [(lo, hi), (lo - timedelta(days=21), hi)]
+            [item["window"]]
+            if item.get("window")
+            else [(lo, hi), (lo - timedelta(days=21), hi)]
             if item.get("before_event")
             else [(lo, hi), (lo, min(AS_OF.date(), hi + timedelta(days=21)))]
         )
@@ -690,17 +825,12 @@ class Ledger:
             if skip and spec["unit"] in skip:
                 continue
             day = date.fromisoformat(spec["date"])
-            # A recurring series runs from its first day on, so only its start must come before the window ends.
-            if item.get("series") and spec.get("series"):
-                if day > hi:
-                    continue
-                if "COUNT=" in spec.get("rrule", ""):
-                    inst = expand_rrule(spec["rrule"], datetime.fromisoformat(spec["slots"][0]["time"]), AS_OF)
-                    if not inst or inst[-1].date() < lo:
-                        continue
-            elif not (lo - timedelta(days=3) <= day <= hi + timedelta(days=3)):
+            if not (lo - timedelta(days=3) <= day <= hi + timedelta(days=3)):
                 continue
-            if bucket == "calendar" and bool(item.get("series")) != bool(spec.get("series")):
+            if spec.get("series"):
+                # A series holds only its own routine (own_series), never another matter's line (REVIEW-3 BUG-9).
+                continue
+            if spec["kind"] == "payment" and spec["account"] != "bank-current" and by_bank(item["fact"], self.plans):
                 continue
             if spec["kind"] in EXCLUSIVE | {"mail"} and spec["arc"] not in (None, arc["id"]):
                 continue
@@ -709,6 +839,13 @@ class Ledger:
                 # account is handed to that sender when the fact is attached.
                 own = self.arc_sender.get(arc["id"])
                 if own is None or spec["arc"] is not None or any(s["facts"] for s in spec["slots"]):
+                    continue
+                # Personal automated mail also sits in the personal_mail bucket; a template carries a figure, a date
+                # or a cancellation notice, never a place, a person or a list ("your place at Devon coast").
+                fact = item["fact"]
+                if item["role"] == "asks" or (
+                    fact["value"]["type"] not in AUTO_MAIL_TYPES and fact["shape"] != "cancellation"
+                ):
                     continue
                 if spec["account"] != self.senders[own]["account"]:
                     continue
@@ -764,6 +901,12 @@ class Ledger:
             slots = [s for s in slots if datetime.fromisoformat(s["time"]) > item["not_before"]]
         if item.get("event") and unit["kind"] != "calendar":
             slots = [s for s in slots if datetime.fromisoformat(s["time"]).date() < item["event"]]
+        if item.get("window"):
+            first, last = item["window"]
+            slots = [s for s in slots if first <= datetime.fromisoformat(s["time"]).date() <= last]
+        if item.get("avoid_author"):
+            # Nobody asks a question and answers it themself (DEBT-7: 28 Q&A facts had one speaker for both).
+            slots = [s for s in slots if s["author"] != item["avoid_author"]]
         if unit["kind"] == "payment" or unit["kind"] == "call":
             if item.get("not_before") and date.fromisoformat(unit["date"]) < item["not_before"].date():
                 return None
@@ -834,10 +977,15 @@ class Ledger:
         party = self.counterparty(fact, arc)
         if unit["kind"] == "payment":
             amount = fact["value"]["v"] if fact["value"]["type"] == "money" else round(self.draw.uniform(12, 90), 2)
+            bank = unit["account"] == "bank-current"
+            standing = bank and any(
+                w in plan_words(self.plans.get(fact["plan"], {})) for w in ("rent", "standing order")
+            )
+            code = ("SO" if standing else "FPO") if bank else "POS"
             slot |= {
                 "account": unit["account"],
-                "type": "FPO" if unit["account"] == "bank-current" else "POS",
-                "payment_type": "transfer" if unit["account"] == "bank-current" else "card",
+                "type": code,
+                "payment_type": ("standing_order" if standing else "transfer") if bank else "card",
                 "counterparty": party,
                 "direction": "out",
                 "amount": f"{float(amount):.2f}",
@@ -845,7 +993,7 @@ class Ledger:
                 # As specs.py writes a reference: the payee's name, never the subject id (its arc id leaked here).
                 "reference": f"{str(party)[:12].upper()} {self.rid(6).upper()}",
                 "native": {
-                    "type": "FPO" if unit["account"] == "bank-current" else "POS",
+                    "type": code,
                     "external_id": self.rid(18).upper(),
                 },
             }
@@ -944,6 +1092,8 @@ class Ledger:
         if fact["value"]["type"] == "time":
             hour, minute = (int(x) for x in str(value).split(":"))
             new = rhythm.local(moment.date(), hour * 60 + minute)
+            if slot.get("all_day"):
+                slot["all_day"], slot["duration_min"] = False, 30
         else:
             day = date.fromisoformat(str(value))
             new = rhythm.local(day, moment.hour * 60 + moment.minute)
@@ -965,6 +1115,11 @@ class Ledger:
                     and bucket not in self.fact_buckets[f["fact"]]
                     and f["statements"]
                     and f["value"]["type"] != "list"
+                    and (bucket != "auto_mail" or f["value"]["type"] in AUTO_MAIL_TYPES)
+                    and (
+                        bucket != "payment"
+                        or not any(w in plan_words(self.plans.get(f["plan"], {})) for w in INCOME_WORDS)
+                    )
                     and self.domain_ok(bucket, self.arcs[f["arc"]]["domain"])
                 ]
                 if not candidates:
@@ -1054,7 +1209,9 @@ class Ledger:
             for cid in arc.get("containers") or []:
                 by_container[cid].append(arc["id"])
         for spec in self.units:
-            if spec["kind"] in ("payment", "call"):
+            if spec["kind"] in ("payment", "call") or spec.get("series"):
+                # A series description is invite text, not talk: "Book club / Francesca's custody spreadsheet joke"
+                # was a REVIEW-3 BUG-9 tell.
                 continue
             share = BACKGROUND_SHARE.get(
                 f"mail:{spec.get('mail_type')}" if spec["kind"] == "mail" else spec["kind"], 0.3
@@ -1734,6 +1891,106 @@ def to_minutes(text: str) -> int:
 
 
 DAYCODE = {"MO": 0, "TU": 1, "WE": 2, "TH": 3, "FR": 4, "SA": 5, "SU": 6}
+CODES = tuple(DAYCODE)
+DAY_WORDS = "|".join(WEEKDAYS)
+
+
+def series_title(about: str) -> str:
+    """A calendar title from a routine's plan text: "Time of the weekly Tuesday evening physio session, moved once"
+    → "Physio session"."""
+    text = re.sub(r"^(the |a |an )?(start )?time of (the |a |an )?", "", about.strip(), flags=re.IGNORECASE)
+    text = re.split(
+        r"[,;(]| moved\b| shifted\b| every\b| each\b| at this time\b| at the end\b", text, flags=re.IGNORECASE
+    )[0]
+    text = re.sub(
+        rf"\b({DAY_WORDS})s?\b(\s+(to|and|or)\s+({DAY_WORDS})s?\b)?([- ](morning|afternoon|evening|lunchtime|night))?",
+        " ",
+        text,
+        flags=re.IGNORECASE,
+    )
+    text = re.sub(r"\b(weekly|fortnightly|monthly|regular)\b", " ", text, flags=re.IGNORECASE)
+    text = re.sub(r"\s+", " ", text).strip(" .-")
+    text = re.sub(r"^(the|a|an)\s+", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"\s+((start )?time|meets|runs|takes place)$", "", text, flags=re.IGNORECASE)
+    text = " ".join(text.split()[:7])
+    return text[:1].upper() + text[1:] if text else "Weekly slot"
+
+
+def by_bank(fact: dict[str, Any], plans: dict[Any, dict[str, Any]]) -> bool:
+    """A payment the owner would not put on a card: a big sum, rent or a deposit."""
+    value = fact["value"]
+    if value.get("type") == "money" and float(value["v"]) > CARD_MAX:
+        return True
+    return any(w in plan_words(plans.get(fact["plan"], {})) for w in BANK_WORDS)
+
+
+QA_WORDS = re.compile(r"\b(asks?(?! for)|asked|answers?|answered)\b", re.IGNORECASE)
+
+
+def qa_core(about: str, attribute: str) -> str:
+    """What a Q&A fact is about, without who asks and who answers."""
+    kept = []
+    for part in about.split(";"):
+        part = re.sub(r",?\s*\b(asked|answered)\b.*$", "", part.strip(), flags=re.IGNORECASE)
+        if QA_WORDS.search(part):
+            part = re.sub(r"^\s*(\S+|a parent|the \w+) asks,?\s*(if |whether )?", "", part, flags=re.IGNORECASE)
+            part = re.sub(r"[,;]?\s*(and )?(\S+ )?gets? (the|an) answer.*$", "", part, flags=re.IGNORECASE)
+            part = re.sub(r"[,;]?\s*(and )?(\S+|the \w+) answers.*$", "", part, flags=re.IGNORECASE)
+        part = part.strip(" .,")
+        if part and not QA_WORDS.search(part):
+            kept.append(part)
+    text = "; ".join(kept) or attribute.replace("_", " ")
+    return text[:1].upper() + text[1:]
+
+
+def qa_abouts(facts: list[dict[str, Any]], units: list[dict[str, Any]], world: dict[str, Any]) -> None:
+    """DEBT-7: "Jackie asks, Sarah answers" stayed in `about` while Byron asked and Jackie answered. Every statement
+    takes its slot's final author, and a Q&A fact's `about` names those people."""
+    by_unit = {u["unit"]: u for u in units}
+    names = {p["id"]: str(p["name"]).split()[0] for p in world["people"]}
+    names |= {k: str(s.get("name") or "someone") for k, s in senders_mod.all_senders(world).items()}
+    for fact in facts:
+        for st in fact["statements"]:
+            st["speaker"] = by_unit[st["unit"]]["slots"][st["slot"]]["author"]
+        if fact["shape"] != "qa":
+            continue
+        who = {st["role"]: names.get(st["speaker"], "someone") for st in fact["statements"]}
+        core = qa_core(str(fact["about"]), str(fact["attribute"]))
+        said = f"{who['asks']} asks" if "asks" in who else ""
+        if "answers" in who:
+            said = f"{said}, {who['answers']} answers" if said else f"{who['answers']} answers"
+        fact["about"] = f"{core}; {said}" if said else core
+
+
+def shared_lists(facts: list[dict[str, Any]], arcs: dict[str, dict[str, Any]]) -> list[str]:
+    """RISK-10: two matters' "People on the interview panel" shared most of their people, so a question could not
+    say which panel. A key list sharing two or more items with another matter's names its matter in `about`."""
+    lists = [f for f in facts if f["shape"] == "list" and f["key_eligible"] and isinstance(f["value"]["v"], list)]
+    marked: dict[str, dict[str, Any]] = {}
+    for n, a in enumerate(lists):
+        for b in lists[n + 1 :]:
+            if a["arc"] != b["arc"] and len(set(a["value"]["v"]) & set(b["value"]["v"])) >= 2:
+                marked[a["fact"]], marked[b["fact"]] = a, b
+    for fact in marked.values():
+        fact["about"] = f"{str(fact['about']).rstrip('. ')} ({arcs[fact['arc']]['title']})"
+    return sorted(marked)
+
+
+def implied_gaps(facts: list[dict[str, Any]], units: dict[str, dict[str, Any]]) -> list[str]:
+    """RISK-12 as a check: a hint at a date ("I've reserved Thursday") is posted one to six days before it."""
+    out = []
+    for fact in facts:
+        if fact["value"].get("type") != "date" or fact["shape"] == "background":
+            continue
+        day = date.fromisoformat(str(fact["value"]["v"])[:10])
+        for st in fact["statements"]:
+            unit = units[st["unit"]]
+            if st["role"] != "implies" or unit["kind"] == "calendar":
+                continue
+            gap = (day - date.fromisoformat(unit["slots"][st["slot"]]["time"][:10])).days
+            if not 1 <= gap <= HINT_DAYS:
+                out.append(f"{fact['fact']} implied {gap} days before {day}")
+    return out
 
 
 def expand_rrule(rule: str, start: datetime, until: datetime) -> list[datetime]:
@@ -1776,7 +2033,9 @@ def build(world_dir: Path, data: Path, seed: int = SEED) -> dict[str, Any]:
     units = [json.loads(line) for line in (sealed / "specs-g2.jsonl").read_text().splitlines()]
     led = Ledger(world, units, seed)
     led.place_all()
+    led.problems += implied_gaps(led.facts, led.units_by_id())
     orphans = led.drop_orphans()
+    shared = shared_lists(led.facts, led.arcs)
     led.top_up()
     plan_supply = led.planned_supply()
     # Rebalance before background lines: those would make every unit look fact-bearing and block demotion.
@@ -1795,6 +2054,7 @@ def build(world_dir: Path, data: Path, seed: int = SEED) -> dict[str, Any]:
     from wcatbench.datasets.memory_r3.specs import author_ids
 
     author_ids(units, world, seed)
+    qa_abouts(led.facts, units, world)
     write_sealed(sealed / "specs.jsonl", "".join(json.dumps(u, ensure_ascii=False) + "\n" for u in units))
     write_sealed(sealed / "ledger.jsonl", "".join(json.dumps(f, ensure_ascii=False) + "\n" for f in led.facts))
     write_sealed(sealed / "closed-world.json", json.dumps(closed, indent=2))
@@ -1811,6 +2071,8 @@ def build(world_dir: Path, data: Path, seed: int = SEED) -> dict[str, Any]:
         "pilot": pilot,
         "versions": led.versions,
         "orphans": orphans,
+        "shared_lists": shared,
+        "own_series": sum(1 for u in units if u.get("own_plan")),
         "density_fill": density,
         "closed_world": {"keys": len(closed), "eligible": sum(1 for v in closed.values() if v["eligible"])},
         "facts": len(led.facts),

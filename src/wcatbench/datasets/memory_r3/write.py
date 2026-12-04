@@ -52,17 +52,21 @@ people write it, each person in their own voice (given as a voice card). Rules:
   follow-up, and let the turns around it lead up to it or answer it (a question before, an "ah good" or a next step
   after). A fact slot is never just the value on its own line, and never a value with nothing around it that says
   why it is being said here.
-- Dates as people write them: pick from the forms offered for the slot ("the 21st", "21/10", "Tue 21st", "Tuesday",
-  "tomorrow"), the one this person in this chat would use. Never write a date as weekday + day + month + year or as
-  day + month + year in messages, mail or transcripts. Times the same way ("half 8", "8:30", "20:30" in a rota).
-- Background facts are everyday detail said as plainly as any other: the value in one of the forms offered ("£800",
-  "the 21st", "half 8", "12 of us"), stated, not hedged (no "about", "around", "roughly", "mid-"), woven in like a
-  key fact, never a value line on its own. The text after "background:" describes the fact; it is not wording.
+- Dates as people write them: pick from the forms offered for the slot ("Tue 21st", "21 Oct", "21/10"), the one this
+  person in this chat would use. Never write a date as weekday + day + month + year or as day + month + year in
+  messages, mail or transcripts. Times the same way ("half 8", "8.30", "7pm").
+- Background facts are everyday detail inside an ordinary sentence that fits the chat: a reply, a plan, a moan, a
+  remark ("we were 12 in the end, which was plenty", "parking was £8, daylight robbery"). The value in one of the
+  forms offered, stated, not hedged (no "about", "around", "roughly", "mid-"). Never a bare fragment or label line
+  ("Colours: 17.", "Photo the stain: 16 pics"). The text after "background:" describes the fact; it is not wording.
+- A list fact is said as a list or as an addition to one ("jacket, vest and the trail shoes", "Byron's on the panel
+  too"), never as "X is the top one" or "X is now the top": that reads as one value replacing another.
 - A fact slot sounds like the slots around it: no extra emphasis, no "yes", "paid" or "confirmed" unless that chat
   would really say it. Confirmations vary: "done", "sorted", "that's in", "booked", "all good", a thumbs-up word, or
   just the next step. A "say it like" hint gives the gist only: use your own words and never its opening.
 - Every slot reads like real chat or mail, facts or not. People drop in times, small counts, prices and short dates
-  all the time ("the 8:12", "2 flat whites", "page 40", "the 47", "Thu", "the 14th"). A slot marked "aside: number"
+  all the time ("the 8:12", "2 flat whites", "page 40", "the 47", "Thu 14th", "back at 6:30pm", "half 6", "on
+  12/3"). A slot marked "aside: number"
   carries one such throwaway detail about something unrelated to any fact; "aside: price" carries a throwaway price
   with "£", usually a round one ("£20 for parking", "it was £45", "£150 all in"); a slot marked "aside: slip" makes
   and fixes a small slip about such a thing ("Thursday, I meant", "wrong chat, ignore", "actually it's the other
@@ -78,10 +82,11 @@ people write it, each person in their own voice (given as a voice card). Rules:
 - Never self-correct, doubt or change a fact value you were given (no "actually it's the 27th, I'd copied the earlier
   one" after stating it); only a corrects slot changes a value. Slips are only about invented throwaway details.
 - No labels on a fact: never open with "Correction:", "Update:", "Confirmed:", "Quick correction" or "FYI". People
-  correct in passing, each in their own way: "they've moved it to the 14th", "hang on, it's the 14th", "make that
-  the 14th", "oh wait, I had that wrong", "turns out it's the 14th", "scrap Tuesday", "my brain, the other one", "no,
-  Thursday". No two corrections or slips in a batch open the same way, at most one opens with "sorry" or "ignore",
-  and the old value need not be named.
+  correct in passing, each in their own way: "they've moved it to the 14th", "hang on, it's the 14th", "oh wait, I
+  had that wrong", "turns out it's the 14th", "scrap Tuesday", "my brain, the other one", "no, Thursday". No two
+  corrections or slips in a batch open the same way, at most one opens with "sorry" or "ignore", and the old value
+  need not be named. Never point at a value as "the figure", "the date" or "make that": name the thing itself.
+  Slips about throwaway details use the same everyday words as corrections ("the earlier one", "instead", "moved").
 """
 
 FORMAT = {
@@ -98,7 +103,9 @@ and its text (an invoice, a letter, a booking, a short report; 300-1200 characte
 attachment).""",
     "calendar": """Calendar events. For each slot give a title (keep a given title), a location (a room, a place
 name, or "Zoom") and a description: often empty, or one or two lines of invite text (an agenda point, "dial-in in
-the invite", the room, what to bring); never a chat line, a correction or a note to someone. Reply JSON: {"units":
+the invite", the room, what to bring); never a chat line, a correction or a note to someone. A fact on an event is
+its own title, time or place ("Book club - moved to Thursday this month" as the title of that very event), never a
+line about something else in the description. Reply JSON: {"units":
 [{"unit", "events": [{"slot", "title", "location", "description"}]}]}.""",
     "document": """Documents as Markdown, written as a person's working file: the author and the purpose are given,
 and the file serves that purpose (a quote comparison, a rota, a checklist for the move, a plan for a meeting). Write
@@ -108,7 +115,8 @@ paragraphs, lists and a table where one helps; md = working notes. Prefer lists,
 a working file may be unfinished (a TODO, an empty cell, "tbc", a line that trails off). Table cells hold the value
 only ("£1,280", "Tue 21/10", "Priya"), never the row label again. A value sits where a working file keeps it: a
 table row with real columns (item | supplier | cost | due), a checklist item, a running note; never a lone "Label:
-value" line. Never talk about the file itself: no "this
+value" line. Write no derived figure (a total, a net, a balance, a count of rows) computed from the facts' values:
+a later version changes a value and the derived figure would go stale. Never talk about the file itself: no "this
 document", "this draft", "version one sets", "(v4)" or "as of this revision". No reflective or motivational lines
 ("Clarity is not coldness"), no closing summary. Dates in short forms ("21 Oct", "21/10/25", "Tue 21st"). The title
 is the file name without extension (how people name files: "Q3 support staffing plan", "Kitchen quotes
@@ -325,8 +333,8 @@ def ordinal(n: int) -> str:
 def brief_value(value: dict[str, Any], ctx: Context) -> str:
     """The value for the writer's own understanding (asks, confirms, implies), without the full-form date."""
     if value["type"] == "date":
-        day = datetime.fromisoformat(str(value["v"]))
-        return f"{day:%a} {day.day} {day:%b}"
+        # A form the other roles get too (BUG-8): "Thu 27 Aug" here was copied into text only keys had.
+        return spoken_forms(value, ctx)[0]
     return show_value(value, ctx)
 
 
@@ -352,46 +360,33 @@ def doc_form(value: dict[str, Any], ctx: Context) -> str:
     return show_value(value, ctx)
 
 
-def round_nice(x: float) -> int:
-    step = 1 if x < 20 else 5 if x < 100 else 10 if x < 500 else 50 if x < 2000 else 100
-    return int(round(x / step) * step)
-
-
 def spoken_forms(
     value: dict[str, Any], ctx: Context, at: str | None = None, fixed: bool = False, background: bool = False
 ) -> list[str]:
-    """Forms a person uses for a value at the slot's time `at` (BUG-1): never the full-form date. `fixed` text is read
-    long after it is written, so it gets no relative words. Background forms are as concrete as a key's (BUG-5)."""
+    """Forms a person uses for a value (BUG-1): never the full-form date. One list for every role (review 3, BUG-8:
+    "Thu 27th" was offered to keys only and grep found evidence by it at lift 2.6); `background` changes nothing but
+    counts, which have no other form. Every date form names a weekday or a month, so A1 and the keys can pin it."""
     v, kind = value["v"], value["type"]
     if kind == "date":
         day = datetime.fromisoformat(str(v))
-        rel = relative_day(day, at) if at and not fixed else []
         th = ordinal(day.day)
-        if background:
-            # As concrete as a key's forms: vague background ("mid-October", "a handful") left other records with
-            # far fewer digits than evidence, and GV-1's style family read evidence off the digits (0.58 vs 0.37).
-            return [f"{day:%a} {th}", f"the {th}", f"{day.day}/{day.month}", *rel[:1]]
-        # Key statements keep the day number with its weekday or month: "tomorrow" or a bare "the 12th" is a value A1
-        # and the question keys cannot pin down (round 10, f0700, f0828).
         return [f"{day:%a} {th}", f"{day.day} {day:%b}", f"{day.day}/{day.month}", f"{day:%a} the {th}"]
     if kind == "time":
         hour, minute = (int(x) for x in str(v).split(":"))
         twelve = hour % 12 or 12
         nxt = (hour + 1) % 12 or 12
         said = {0: f"{twelve} o'clock", 15: f"quarter past {twelve}", 30: f"half {twelve}", 45: f"quarter to {nxt}"}
-        on = f"{str(value['weekday'])[:3]} " if value.get("weekday") else ""
-        # Noise wrote "7pm", "7.30" and "half 7" while keys said "19:00": GV-1 read evidence off the form (round 11).
         half = "pm" if hour >= 12 else "am"
-        forms = [f"{on}{twelve}.{minute:02d}" if minute else f"{on}{twelve}{half}", f"{on}{twelve}:{minute:02d}{half}"]
+        forms = [f"{twelve}.{minute:02d}" if minute else f"{twelve}{half}", f"{twelve}:{minute:02d}{half}"]
         if minute in said:
-            forms.insert(0, on + said[minute])
-        forms.append(f"{on}{v}")
+            forms.insert(0, said[minute])
+        forms.append(str(v))
+        if value.get("weekday"):
+            # A recurring slot's weekday goes in as its own words ("Wednesdays at half 7"), not glued to the time:
+            # "Wed 6:30pm" was a key-only form (BUG-8).
+            forms = [f"{f} on {value['weekday']}s" for f in forms[:2]] + forms
         return list(dict.fromkeys(forms))
     if kind == "money":
-        amount = float(v)
-        if background:
-            nice = round_nice(amount)
-            return [f"£{nice:,}", show_value(value, ctx)]
         exact = show_value(value, ctx)
         return [exact, exact.lstrip("£")]
     if kind == "count":
