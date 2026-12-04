@@ -140,6 +140,18 @@ def describe_answers() -> None:
         append_record(small["size_dir"], record("a8a8a8a8a8", "the club dinner menu is out. Priya Shah says hi"))
         assert any("a8a8a8a8a8" in p for p in problems("A1", small))
 
+    def it_a1_reads_the_12th_as_the_key_date_only_when_it_is_the_next_12th(small: dict[str, Path]) -> None:
+        rows = read_corpus(small["size_dir"])
+        held = [r for r in rows if "14 March" in r["text"]]
+        for row in held:
+            row.update(text=row["text"].replace("on 14 March", "on the 14th"), timestamp="2026-03-02T09:00:00+00:00")
+        write_corpus(small["size_dir"], rows)
+        assert not [p for p in problems("A1", small) if p.startswith("f_04: no evidence")]
+        for row in held:
+            row["timestamp"] = "2026-01-20T09:00:00+00:00"
+        write_corpus(small["size_dir"], rows)
+        assert [p for p in problems("A1", small) if p.startswith("f_04: no evidence")]
+
     def it_a1_counts_a_value_only_beside_a_subject_named_by_scattered_words(small: dict[str, Path]) -> None:
         loose = "piano lessons are off this week. Separately, the open swim at the pool is at 5:15pm"
         weak = "weak_value_hits_outside_evidence (reported)"
@@ -283,6 +295,18 @@ def describe_nesting() -> None:
         beside = record("fafafafa02", "the boiler visit is on 14 March after all", size="10x")
         append_record(nested["size_dir"], beside | {"unit": "u-message-997"})
         assert any("fafafafa02" in p for p in problems("N1", nested))
+
+    def it_n1_counts_a_first_name_or_half_past_only_beside_the_subject(nested: dict[str, Path]) -> None:
+        loose = {
+            "fafafafa03": "the club dinner menu is out. Priya says hi",
+            "fafafafa04": "swimming kit is in the car. Meet downstairs at quarter past 5",
+        }
+        for n, (rid, body) in enumerate(loose.items()):
+            append_record(nested["size_dir"], record(rid, body, size="10x") | {"unit": f"u-message-99{n}"})
+        assert not [p for p in problems("N1", nested) if any(rid in p for rid in loose)]
+        beside = record("fafafafa05", "swimming lessons now at quarter past 5", size="10x")
+        append_record(nested["size_dir"], beside | {"unit": "u-message-989"})
+        assert any("fafafafa05" in p for p in problems("N1", nested))
 
     def it_n4_counts_only_added_records_on_a_statement_day_in_an_unthreaded_chat(nested: dict[str, Path]) -> None:
         first = next(r for r in read_corpus(nested["size_dir"]) if r["id"] == evidence(nested, "f_04"))

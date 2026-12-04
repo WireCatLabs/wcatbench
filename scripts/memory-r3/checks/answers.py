@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +18,7 @@ from wcatbench.datasets.memory_r3.questions.data import (
     answer_text,
     group_of,
     visible_text,
+    when,
 )
 
 from .common import config, load, result, set_keys, write
@@ -39,6 +40,8 @@ FRAME = re.compile(
     re.M,
 )
 WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+AMBIGUOUS_TIME = ("half ", "quarter ")
+ORDINAL = re.compile(r"\b(?:the )?(\d{1,2})(?:st|nd|rd|th)\b")
 
 
 def body_of(record: dict[str, Any]) -> str:
@@ -63,6 +66,24 @@ def spoken_forms(kind: str, item: Any) -> list[str]:
     suffix = "th" if 10 <= day.day <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(day.day % 10, "th")
     ordinal = f"{day.day}{suffix}"
     return [f"{weekday[:3]} {ordinal}", f"{weekday} {ordinal}", f"{weekday} the {ordinal}"]
+
+
+def bare_ordinal_holds(data: Round, rids: list[str], item: Any) -> bool:
+    """Amendment 2026-12-04 (round 10): "the 12th" in an evidence record holds the key date when the next 12th after
+    the record's own date, within 31 days, is that date."""
+    try:
+        want = date.fromisoformat(str(item)[:10])
+    except (TypeError, ValueError):
+        return False
+    for rid in rids:
+        record = data.records[rid]
+        sent = when(record).date()
+        for match in ORDINAL.finditer(text.norm(answer_text(record))):
+            day = int(match.group(1))
+            ahead = next((sent + timedelta(days=n) for n in range(32) if (sent + timedelta(days=n)).day == day), None)
+            if ahead == want:
+                return True
+    return False
 
 
 MARKUP = re.compile(
@@ -119,6 +140,19 @@ class Index:
             return True
         title, body = self.own(rid)
         return any(text.has_form(title, n) or text.has_form(body, n) for n in self.data.subject_names(subject))
+
+    def sentence_only(self, rid: str, kind: Any, forms: list[str]) -> bool:
+        """The value names nothing on its own here, so it counts only beside its subject: a status word or a date
+        (lead ruling), a person by first name or nickname only ("Carter has just joked"), or a time said only as
+        "half 7", which may be morning or evening (amendments 2026-12-04)."""
+        if kind in SENTENCE_LEVEL:
+            return True
+        if kind == "person":
+            return not self.own_holds(rid, forms[:1])
+        if kind == "time":
+            precise = [f for f in forms if not text.weak(f) and not f.startswith(AMBIGUOUS_TIME)]
+            return not self.own_holds(rid, precise)
+        return False
 
     def same_sentence(self, rid: str, subject: str, forms: list[str]) -> bool:
         """The subject's name and the value in one sentence, or both in the record's title."""
@@ -183,8 +217,11 @@ def a1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
             items = raw if isinstance(raw, list) else [raw]
             for i, forms in enumerate(elements):
                 spoken = spoken_forms(str(value.get("type")), items[i]) if i < len(items) else []
-                if not any(text.holds(text.norm(t), [*forms, *spoken]) for t in said):
-                    problems.append(f"{fact['fact']}: no evidence record holds {forms[0]!r}")
+                if any(text.holds(text.norm(t), [*forms, *spoken]) for t in said):
+                    continue
+                if value.get("type") == "date" and i < len(items) and bare_ordinal_holds(data, own, items[i]):
+                    continue
+                problems.append(f"{fact['fact']}: no evidence record holds {forms[0]!r}")
         allowed = chain_records(data, fact)
         for fid in data.related_facts(fact):
             other = data.facts[fid]
@@ -195,10 +232,7 @@ def a1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
                 for rid in index.mentioning(subject) - allowed:
                     if strong and index.own_holds(rid, strong):
                         firm = index.named(rid, subject)
-                        # Amendment 2026-12-04 (round 10): a first name or nickname alone ("Carter has just
-                        # joked") is someone in the conversation, not the value; it counts only beside the subject.
-                        nickname = kind == "person" and not index.own_holds(rid, forms[:1])
-                        loose = kind in SENTENCE_LEVEL or nickname
+                        loose = index.sentence_only(rid, kind, forms)
                         if (loose or not firm) and not index.same_sentence(rid, subject, strong):
                             weak_hits[fact["fact"]] += 1
                             continue

@@ -19,7 +19,7 @@ from typing import Any
 from wcatbench.datasets.memory_r3.questions import text
 from wcatbench.datasets.memory_r3.questions.data import AS_OF, LONDON, Round, visible_text, when
 
-from .answers import SENTENCE_LEVEL, Index, chain_records
+from .answers import Index, chain_records
 from .common import REPO, config, heldout_ids, load, result, write
 
 CHANGE_WORDS = re.compile(
@@ -98,13 +98,14 @@ def n1(size_dir: Path, sealed_dir: Path, embed: bool = True) -> dict[str, Any]:
         allowed = chain_records(data, fact)
         attribute = set(text.stems(str(fact.get("attribute") or "").replace("_", " ")))
         for fid in data.related_facts(fact):
-            loose = (data.facts[fid].get("value") or {}).get("type") in SENTENCE_LEVEL
+            kind = (data.facts[fid].get("value") or {}).get("type")
             for forms in data.value_forms(data.facts[fid]):
                 strong = [f for f in forms if not text.weak(f)]
                 for rid in near - allowed:
                     if strong and index.holds(rid, strong):
-                        # Amendment 2026-12-04: a short text value or date names nothing on its own (A1's rule).
-                        if loose and not index.same_sentence(rid, subject, strong):
+                        # Amendments 2026-12-04: a status word, a date, a first name alone or "half 7" names
+                        # nothing on its own (A1's rule).
+                        if index.sentence_only(rid, kind, forms) and not index.same_sentence(rid, subject, strong):
                             weak[fact["fact"]] += 1
                             continue
                         problems.append(
