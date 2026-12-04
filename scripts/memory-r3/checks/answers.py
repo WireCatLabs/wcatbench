@@ -215,6 +215,10 @@ def a1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
     stale_hits: Counter[str] = Counter()
     checked = 0
     for fact in data.key_facts():
+        # Lead ruling 2026-12-04 (G8): a closed-world fact (free/busy) is answered from the calendar as a whole and
+        # has no evidence record by design; "free" in a note or document is not its value.
+        if fact.get("closed_world"):
+            continue
         checked += 1
         own = data.value_records(fact["fact"])
         elements = data.value_forms(fact)
@@ -236,6 +240,8 @@ def a1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
         allowed = chain_records(data, fact)
         for fid in data.related_facts(fact):
             other = data.facts[fid]
+            if other.get("closed_world"):
+                continue
             subject = str(other.get("subject"))
             kind = (other.get("value") or {}).get("type")
             items = data.value_forms(other)

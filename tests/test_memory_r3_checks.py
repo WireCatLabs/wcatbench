@@ -176,6 +176,15 @@ def describe_answers() -> None:
         append_record(small["size_dir"], record("a9a9a9a9a8", "Priya Shah is coming to the club dinner"))
         assert any("a9a9a9a9a8" in p for p in problems("A1", small))
 
+    def it_a1_leaves_a_closed_world_fact_out(small: dict[str, Path]) -> None:
+        append_record(small["size_dir"], record("a9a9a9a9a7", "Priya Shah is coming to the club dinner"))
+        ledger = small["sealed"] / "ledger.jsonl"
+        facts = [json.loads(line) for line in ledger.read_text().splitlines()]
+        for fact in facts:
+            fact["closed_world"] = fact.get("closed_world") or fact["fact"] == "f_07"
+        ledger.write_text("".join(json.dumps(f) + "\n" for f in facts))
+        assert not [p for p in problems("A1", small) if "a9a9a9a9a7" in p]
+
     def it_a1_reports_an_old_value_said_before_its_correction_and_fails_it_after(small: dict[str, Path]) -> None:
         old = "the kitchen quote is £4,800 so far"
         append_record(small["size_dir"], record("b1b1b1b1b1", old, timestamp="2026-01-10T10:00:00+00:00"))
@@ -249,6 +258,11 @@ def describe_pii() -> None:
     def it_pii1_finds_a_famous_full_name(small: dict[str, Path]) -> None:
         append_record(small["size_dir"], record("bbbbbbbbbb", "lunch with John Hughes on Friday"))
         assert any("bbbbbbbbbb" in p and "famous" in p for p in problems("PII-1", small))
+
+    def it_pii1_matches_no_name_across_punctuation_or_a_line_break(small: dict[str, Path]) -> None:
+        text = "Hi Jackie and John,\n\nHughes has offered to drive. John\nHughes too."
+        append_record(small["size_dir"], record("bbbbbbbbb2", text))
+        assert not [p for p in problems("PII-1", small) if "bbbbbbbbb2" in p]
 
     def it_pii2_finds_real_phones_cards_and_mail_domains(small: dict[str, Path]) -> None:
         body = "call 07700 123456 or mail kate@gmail.com, card 4111 1111 1111 1111"

@@ -22,6 +22,7 @@ from .common import REPO, config, load, result, write
 
 # Unicode letters, so "Pathé" stays one token and never matches the word "Path".
 TOKEN = re.compile(r"[^\W_](?:[\w&'+.\-]*[\w+&])?")
+SPACE_ONLY = re.compile(r"[ \t]+")
 FULL_NAME = re.compile(r"\b([A-Z][a-z]+(?:-[A-Z][a-z]+)?) ((?:Mc|Mac|O')?[A-Z][a-z]+(?:-[A-Z][a-z]+)?)\b")
 # Ofcom's numbers for drama (2024 list) and the US fictional 555-0100..0199 block.
 OFCOM = [
@@ -97,6 +98,10 @@ def find(text: str, index: dict[str, list[tuple[str, ...]]], common: set[str] | 
     for i, token in enumerate(tokens):
         for candidate in index.get(token, []):
             if tuple(tokens[i : i + len(candidate)]) != candidate:
+                continue
+            # Amendment 2026-12-04 (G8): a name does not run across punctuation or a line break ("John,\n\nKerry").
+            gaps = [text[matches[j].end() : matches[j + 1].start()] for j in range(i, i + len(candidate) - 1)]
+            if any(not SPACE_ONLY.fullmatch(gap) for gap in gaps):
                 continue
             name = " ".join(candidate)
             if common and name in common:
