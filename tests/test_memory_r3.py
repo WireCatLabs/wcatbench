@@ -602,6 +602,45 @@ def describe_sg_store():
         assert found["no_text"] == ["c1"]
         assert found["evidence_found"] == 1
 
+    def it_checks_a_key_written_as_a_spoken_date_an_amount_or_in_a_native_field():
+        corpus = {
+            "m1": {"id": "m1", "kind": "message", "text": "Pager pilot moves to Sat 3rd, see you there"},
+            "m2": {"id": "m2", "kind": "mail", "text": "The cover budget is £12,550 for now."},
+            "p1": {"id": "p1", "kind": "payment", "text": "CARD PAYMENT", "metadata": {"amount": "58.84"}},
+            "c1": {"id": "c1", "kind": "message", "text": "Paid."},
+        }
+        plan = stores_.widened(
+            {
+                "q1": {"type": "single", "evidence": ["m1"], "value_forms": ["2026-01-03"]},
+                "q2": {"type": "single", "evidence": ["m2"], "value_forms": ["12550"]},
+                "q3": {"type": "single", "evidence": ["p1"], "value_forms": ["58.84"]},
+                "q4": {"type": "single", "evidence": ["c1"], "value_forms": ["46.21"]},
+            }
+        )
+        texts = {rid: setup_.normalise(stores_.readable(r)) for rid, r in corpus.items()}
+        found = setup_.needles(plan, texts)
+        assert [n.checkable for n in found] == [True, True, True, False]
+        assert list(stores_.unchecked(found, plan, corpus).values()) == [1]
+        store = setup_.Exported(["sat 3rd", "12,550", "58.84"], "rows")
+        assert all(k["hit"] for k in setup_.coverage(found, store) if k["checkable"])
+
+    def it_reports_what_the_curated_bank_holds_without_its_sources(world: dict[str, Path], tmp_path: Path):
+        dataset = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
+        (tmp_path / "bank" / "memory-bank").mkdir(parents=True)
+        (tmp_path / "bank" / "memory-bank" / "README.md").write_text("# Memory Bank\n")
+        round_ = SimpleNamespace(
+            dataset=dataset,
+            size="1x",
+            ceiling_root=lambda: tmp_path / "ceiling",
+            bank_root=lambda: tmp_path / "bank",
+        )
+        r3.link_view(world["native"], tmp_path / "ceiling")
+        config = setup_.GateConfig.load(REPO / "configs" / "rounds" / "memory-r3-setup-gates.json")
+        stores_.sg_store(round_, ["memory-bank-src"], config, tmp_path / "sg", False)
+        written = json.loads((tmp_path / "sg" / "memory-bank-src.json").read_text())
+        assert written["bank_alone"]["stored"] == 0
+        assert written["bank_alone"]["checkable"] > 0
+
     def it_keeps_totals_only_for_a_held_out_set(world: dict[str, Path], tmp_path: Path):
         dataset = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
         round_ = SimpleNamespace(dataset=dataset, size="1x", ceiling_root=lambda: tmp_path / "ceiling")

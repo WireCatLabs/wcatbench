@@ -37,6 +37,8 @@ from loguru import logger
 from wcatbench.core.errors import PermanentError
 from wcatbench.core.jail import INSIDE_HOME, Jail
 from wcatbench.datasets.memory_r3 import runner
+from wcatbench.datasets.memory_r3.questions import data as data_
+from wcatbench.datasets.memory_r3.questions import text as text_
 from wcatbench.pipeline import memory_r2 as r2
 from wcatbench.pipeline import memory_r2_stored as stored_
 from wcatbench.pipeline import memory_r3 as r3
@@ -664,8 +666,9 @@ def sg_store(
     corpus_rows = load(dataset)
     corpus = {str(r["id"]): r for r in corpus_rows}
     texts = setup_.corpus_texts(corpus_rows)
-    plan = load_plan(dataset)
-    found_needles = setup_.needles(plan, texts)
+    plan = widened(load_plan(dataset))
+    found_needles = setup_.needles(plan, {rid: setup_.normalise(readable(r)) for rid, r in corpus.items()})
+    left_out = unchecked(found_needles, plan, corpus)
     characters = sum(len(t) for t in texts.values())
     unit_of = unit_ids(corpus_rows)
     readers = exporters(round_, user_of or (lambda row: (row, "")))
@@ -707,6 +710,18 @@ def sg_store(
             if not gates[name]["ok"] and reason:
                 gates[name] |= {"ok": True, "waived": reason}
         result["passed"] = all(g["ok"] for g in gates.values())
+        result["unchecked"] = left_out
+        if row == "memory-bank-src" and held is not None:
+            # The row passes on the raw files beside the bank; this says how much the curated bank holds itself.
+            alone = setup_.coverage(found_needles, setup_.Exported(tree_items(round_.bank_root()), "the bank alone"))
+            checkable = [k for k in alone if k["checkable"]]
+            stored = sum(k["hit"] for k in checkable)
+            result["bank_alone"] = {
+                "stored": stored,
+                "checkable": len(checkable),
+                "share": round(stored / len(checkable), 3) if checkable else 0.0,
+            }
+            logger.info("memory-bank-src: the bank alone holds {} of {} checkable keys", stored, len(checkable))
         result["records"] = {k: v for k, v in records.items() if not (heldout and k == "missing")}
         result["oracle"] = {k: v for k, v in checked.items() if not (heldout and k == "queries")}
         setup_.write_coverage(result, into / f"{row}.json", heldout)
@@ -715,6 +730,96 @@ def sg_store(
     summary = {"gate": "SG-store", "rows": out, "passed": all(r["passed"] for r in out.values()), "heldout": heldout}
     (into / "sg-store.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1))
     return summary
+
+
+ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+CLOCK_TIME = re.compile(r"\d{1,2}:\d{2}")
+AMOUNT = re.compile(r"[£$€]?\s?(\d[\d,]*(?:\.\d+)?)")
+WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+
+
+def spoken(kind: str, value: str) -> list[str]:
+    """How people say a date or time beside a message's own date ("Sat 3rd", "quarter to 1"), as r3-checks'
+    answers.py says it. Only a key's evidence records are searched for it, so it names nothing on its own."""
+    if kind == "date":
+        day = datetime.fromisoformat(value)
+        suffix = "th" if 10 <= day.day <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(day.day % 10, "th")
+        ordinal = f"{day.day}{suffix}"
+        weekday = WEEKDAYS[day.weekday()]
+        return [f"{weekday[:3]} {ordinal}", f"{weekday} {ordinal}", f"{weekday} the {ordinal}"]
+    hour, minute = (int(p) for p in value.split(":"))
+    twelve, after = hour % 12 or 12, (hour + 1) % 12 or 12
+    said = {30: [f"half {twelve}", f"half past {twelve}"], 15: [f"quarter past {twelve}"], 45: [f"quarter to {after}"]}
+    return said.get(minute, [])
+
+
+def written_forms(form: str) -> list[str]:
+    """Every way a record may write one key form: a date, time, amount or count in each of its written and spoken
+    forms (r3-checks' text.py), anything else as it is."""
+    form = form.strip()
+    try:
+        if ISO_DATE.fullmatch(form):
+            return [*text_.date_forms(form), *spoken("date", form)]
+        if CLOCK_TIME.fullmatch(form):
+            return [*text_.time_forms(form), *spoken("time", form)]
+        amount = AMOUNT.fullmatch(form)
+        if amount:
+            number = float(amount.group(1).replace(",", ""))
+            out = [form, *text_.money_forms(number)]
+            # money_forms leaves out "12,550", and setup_gates.normalise joins only space-grouped thousands.
+            return [*out, f"{int(number):,}", *text_.count_forms(int(number))] if number == int(number) else out
+    except ValueError:
+        pass
+    return [form]
+
+
+def widened(plan: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """The key slots with each value form in all its written forms, so coverage can check a key whose record says
+    "Sat 3rd" or "£4.2k" for 2026-01-03 or 4200. The v2 matching (setup_gates) is unchanged."""
+    out = {}
+    for qid, slot in plan.items():
+        forms = [w for f in slot.get("value_forms") or [] for w in written_forms(str(f))]
+        out[qid] = {**slot, "value_forms": list(dict.fromkeys(forms))} if forms else dict(slot)
+    return out
+
+
+def readable(record: dict[str, Any]) -> str:
+    """What a contestant can read of a record: subject, text and the fields its native file carries (a payment's
+    amount, a task's comments, a call's length, an event's start). Same as r3-checks' data.answer_text: switch to
+    that import once feat/memory-r3-checks is merged."""
+    meta = record.get("metadata") or {}
+    kind = record.get("kind")
+    extra = ""
+    if kind == "payment":
+        extra = " ".join(str(x) for x in (meta.get("counterparty"), meta.get("amount")) if x)
+    elif kind == "call" and meta.get("duration_s") is not None:
+        extra = str(meta["duration_s"])
+    elif kind == "task" and meta.get("comments"):
+        extra = "\n".join(str(c.get("text") or "") for c in meta["comments"] if isinstance(c, dict))
+    elif kind == "calendar" and record.get("timestamp"):
+        start = datetime.fromisoformat(record["timestamp"]).astimezone(data_.LONDON)
+        extra = f"{start:%Y-%m-%d} {start:%H:%M}"
+    return " ".join(str(x) for x in (meta.get("subject") or "", record.get("text") or "", extra) if x)
+
+
+def unchecked(
+    found: list[setup_.Needle], plan: dict[str, dict[str, Any]], corpus: dict[str, dict[str, Any]]
+) -> dict[str, int]:
+    """Why each answerable key coverage cannot check is left out, by count."""
+    reasons: dict[str, int] = {}
+    for needle in found:
+        if needle.checkable:
+            continue
+        slot = plan[needle.id]
+        texts = [readable(corpus.get(str(r), {})) for r in slot.get("evidence") or []]
+        if not slot.get("value_forms"):
+            reason = "the key has no value form"
+        elif not any(t.strip() for t in texts):
+            reason = "no evidence record has text"
+        else:
+            reason = "no evidence record writes the value in any known form (a reply that only confirms it: 'Paid.')"
+        reasons[reason] = reasons.get(reason, 0) + 1
+    return reasons
 
 
 def unit_ids(corpus: list[dict[str, Any]]) -> dict[str, str]:
