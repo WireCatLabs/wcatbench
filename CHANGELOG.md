@@ -4,6 +4,11 @@
 
 ### Added
 
+- **A final held-out check of wcat against Mem0, with its test fixed in advance.** A third held-out set at 10x (13
+  questions) is drawn past every earlier set, and a question whose answer record is the top keyword hit for its own
+  words is dropped. `final_v2.py` judges both rows on one sheet per question and applies the exact McNemar test that
+  was written down before the runs. Key k20 now accepts the 700 ₽ answer the archive holds.
+
 - **Zep reads memory the way Zep tells agents to.** The zep-b row gives the agent `zep`, a small read-only CLI with
   the read tools of Zep's Context MCP Server (`search_graph`, `get_user_summary`, `get_node_neighbors`,
   `get_subgraph`, `list_episodes`) and Zep's own zep-context skill. The server itself needs a sign-in through an

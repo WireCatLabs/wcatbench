@@ -670,3 +670,24 @@ amendments:
       prints Zep's Context Block as returned. Dates print as Zep stores them, in UTC (an episode at 13:18Z holds a message stamped 16:18 Moscow time), as graphiti-a's do; a record between 00:00 and 03:00 Moscow time prints the day before. The first pilot (family rivals-zep-b) ran with the API's page size; the second (rivals-zep-b2, prompt.sha256 68351946…) had a tool sentence that did not name the tools, and both sessions spent a call on the refused list_graphs, the skill's shared-graph step. A third (rivals-zep-b3, prompt.sha256 aa128d4d…) showed agents passing the MCP tool's `query` parameter as `--query`, which the CLI then refused (3 calls in 2 sessions); search_graph now takes the query as text or as `--query`. All three are superseded by rivals-zep-b4. `zep` counts as a memory CLI, which changes counting_sha256 (5d9196d8… to
       6be61494…); the new tool sentence changes prompt.sha256 from eaad3cc0… to aa128d4d…; every other row's prompt
       text is byte for byte the same.
+  - id: AM-24
+    date: 2026-12-04
+    ruling: the owner, through the coordinator 2026-12-04 (a final v2 comparison in about 3 hours)
+    what: >-
+      Final v2 comparison of wcat-b and mem0-b, pre-registered in reviews/final-v2/PREREG.md before set 3 existed
+      (sha256 recorded per revision in PREREG.sha256). One wcat version, 3.10.20 (npm latest at the start). Set 3:
+      data/heldout-3/10x, w01-w13, single facts from the 10x archive drawn with pick_unseen.py (new --quota and --flags,
+      seed 20261204) past every event and record of the 31 keys, the dev set, set 2 and the superseded unseen2 draw, then
+      a keyword gate (scripts/memory-r2/keyword_gate.py: a question whose evidence record is the BM25 top hit for its
+      own words is dropped), the writer's check and an independent key review, kept in seeded draw order. Of 96 single
+      facts drawn, 51 passed the gate and 16 the writer's check; the independent review turned down 3, and none of the
+      5 gate passers left passed the check, so set 3 has 13 keys (the plan aimed at 16). No unanswerable key passed
+      the check, so set 3 has none (the plan allowed at most 2). Drawn and written by agents that never saw the
+      fixers' work or earlier results; frozen 2026-12-04 12:08 (FROZEN.sha256), before any session. wcat-b runs in the family
+      retest-3.10.20 (set3-run-1..3) and mem0-b in heldout-3, 3 runs each, both waived from G12 as held-out families.
+      Set 2's existing 3.10.20 and mem0-b sessions and set 3's are judged on one joint sheet per question per run
+      (scripts/memory-r2/final_v2.py, joint.py). Test: exact McNemar on answerable questions, Pass@5 with source,
+      per-question majority over 3 runs, set 3 alone as the primary test, p < 0.10 two-sided with both judges;
+      per run, set 2 + 3 pooled and Acc@10 are secondary. Key k20 (1x, audit HAR-10) becomes answerable in
+      memory-r2-key-fixes.json (700 ₽ per person, record 71dae6a21c; key fixes may now set the type) and is rejudged on
+      the three 1x mask2h joint runs (runs/1x/final-v2/k20.json).

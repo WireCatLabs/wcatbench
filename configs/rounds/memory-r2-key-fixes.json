@@ -1,5 +1,15 @@
 {
   "1x": {
+    "k20": {
+      "why": "AM-24, audit HAR-10: the 2025-12-27 call with Рустам Гаджиев (71dae6a21c) sets a separate serve session for group «Север» at 700 ₽ per person, the court split as usual, so the key's «нет данных» was wrong and two rows were scored wrong for finding it",
+      "type": "single",
+      "answer": "700 ₽ с человека: Рустам Гаджиев в звонке 27.12.2025 согласился провести для группы «Север» отдельное занятие (разбор подачи) по 700 ₽ с человека, корт делят отдельно, как обычно.",
+      "add_sources": ["71dae6a21c"],
+      "value_forms": ["700", "семьсот"],
+      "required": ["700 ₽ с человека"],
+      "traps": [],
+      "trap_kinds": []
+    },
     "k28": {
       "why": "the errand «купи рыбу и зелень» is in Анна's burst (now evidence, generator fix 2026-12-01) but not in the generator's answer; «сегодня» dropped because the question names no day (review stage-3-rivals-1x DATA-2)",
       "answer": "забирает Нонна: Аня написала, что Алису из подготовительной группы забирает Нонна, а Игорю нужно только встретить их дома и купить рыбу и зелень."
