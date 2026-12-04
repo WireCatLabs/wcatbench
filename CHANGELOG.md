@@ -56,6 +56,9 @@
 
 ### Fixed
 
+- **memory-r2: a session killed by a stop runs again.** A session whose agent ended by a signal from outside (a stage
+  stopped mid-session, as the retest watcher pauses Hindsight, or the OOM killer) was kept as a finished error. It is
+  now moved aside as `<question>.aborted-<time>` and run again, like an unfinished one.
 - **memo runs on its documented default model.** The rules-trial memo store and the experiment 2 memo template
   use EmbeddingGemma, the default of @wirecat/cli-memo 0.154.0, not e5-small. `WCATBENCH_MEMO_MODEL=e5-small`
   reruns the first rows, and `WCATBENCH_MEMO_TEMPLATE` moves the template.
