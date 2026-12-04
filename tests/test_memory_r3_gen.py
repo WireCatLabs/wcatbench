@@ -500,16 +500,20 @@ def test_assemble_writes_records_tags_and_versions(data: Path) -> None:
         reply = fake_reply(batch, ctx)
         assert batch.check(reply) == "" or batch.check(reply).startswith("soft:")
         batch.out.write_text(json.dumps({"batch": batch.id, "writer": "codex", "reply": reply}))
+    body = "Hi {first_name}, {item} {amount} on {date} at {time}, {place}, ref {ref}. {count} for {person}: {text}."
     templates = {
-        s: [
-            {
-                "id": f"{s}-t1",
-                "kind": "receipt",
-                "subject": "Your {item}",
-                "body": "Hi {first_name}, {item} {amount} on {date} at {time}, {place}, ref {ref}.",
-                "slots": ["amount", "date", "first_name", "item", "place", "ref", "time"],
-            }
-        ]
+        s: {
+            "vocabulary": {"item": ["fruit box"], "text": ["ready"], "place": ["Mill Lane"]},
+            "templates": [
+                {
+                    "id": f"{s}-t1",
+                    "kind": "receipt",
+                    "subject": "Your {item}",
+                    "body": body,
+                    "slots": sorted(write_mod.PLACEHOLDERS),
+                }
+            ],
+        }
         for s in ctx.senders
     }
     (data / "templates").mkdir(exist_ok=True)

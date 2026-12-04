@@ -1,12 +1,14 @@
 """The English name pool (design §8, PII-1): first names from US SSA baby-name files and UK ONS baby names, surnames
-from the US Census 2010 surname list. The raw files are untrusted downloads: they are read as data only (zip, CSV,
-xlsx XML), never executed. `names.json` is what the world plan draws from and what the PII check reads.
+from the US Census 2010 surname list and the ONS top 500 surnames of England and Wales. The raw files are untrusted
+downloads: they are read as data only (zip, CSV, xlsx XML, HTML table cells), never executed. `names.json` is what the
+world plan draws from and what the PII check reads.
 """
 
 from __future__ import annotations
 
 import csv
 import hashlib
+import html
 import io
 import json
 import re
@@ -40,6 +42,12 @@ SOURCES = {
         "url": "https://www2.census.gov/topics/genealogy/2010surnames/names.zip",
         "licence": "US government work, public domain (17 U.S.C. 105)",
         "file": "census2010/names.zip",
+    },
+    "uk_surnames": {
+        "url": "https://one-name.org/modern-british-surnames/statistics/top-surnames/england-wales/top-500-names/",
+        "origin": "ONS, NHS Central Register 1991 to May 2000 (England, Wales, Isle of Man), as the page states",
+        "licence": "no licence stated on the page; used only as a list of common surnames, not redistributed",
+        "file": "uk-surnames/top-500-names.html",
     },
 }
 
@@ -168,6 +176,18 @@ def census_surnames(path: Path) -> Counter[str]:
     return counts
 
 
+def uk_surnames(path: Path) -> list[str]:
+    """Surnames in rank order from the page's table rows (rank cell, then an upper-case surname cell)."""
+    text = path.read_text(encoding="utf-8", errors="replace")
+    rows = re.findall(r"<td>\s*(\d+)\s*</td>\s*<td>\s*([^<]*?)\s*</td>", text)
+    out = []
+    for _, cell in sorted(rows, key=lambda r: int(r[0])):
+        proper = title(re.sub("['\N{RIGHT SINGLE QUOTATION MARK}]", "", html.unescape(cell)))
+        if proper and proper not in out:
+            out.append(proper)
+    return out
+
+
 def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -194,6 +214,7 @@ def build(raw: Path = RAW, out: Path = NAMES) -> dict[str, Any]:
         proper = title(name)
         if proper and count >= SURNAME_FLOOR:
             surnames.append({"name": proper, "count": count})
+    british = uk_surnames(raw / SOURCES["uk_surnames"]["file"])
     built = datetime.now(UTC).isoformat(timespec="seconds")
     sources = [
         {
@@ -214,12 +235,14 @@ def build(raw: Path = RAW, out: Path = NAMES) -> dict[str, Any]:
             "ons_years": [1996, 2025],
             "ons_floor": ONS_FLOOR,
             "surname_floor": SURNAME_FLOOR,
-            "dropped": "Mac* surnames (no single case rule), names with characters other than A-Z and one hyphen",
+            "dropped": "Mac* surnames (no single case rule, also in the UK list), names with characters other than A-Z "
+            "and one hyphen",
         },
         "first": sorted({e["name"] for entries in first.values() for e in entries}),
-        "last": [s["name"] for s in surnames],
+        "last": list(dict.fromkeys([*(s["name"] for s in surnames), *british])),
         "first_by_sex": first,
         "surnames": surnames,
+        "surnames_uk": british,
     }
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(pool, indent=2) + "\n")
