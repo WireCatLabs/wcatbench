@@ -1,0 +1,1244 @@
+"""G3, the ledger (design §4.2-4.4): fact plans from the world become typed facts with shapes, statements are placed
+into slots of 1x units, Q1 checks the §4.4 supply table and fails loudly, closed-world keys are computed from the 10x
+specs, and the pilot selection is marked. Partition is left to the question picker (sealed/partition.json).
+
+Every value comes from the plan's per-subject range or choices (A4). Superseded facts are traps, not keys. A unit
+holds statements of one arc at most (messages, human mail, documents, transcripts, tasks), so a chat-day stays about
+one thing; added 10x units may mention an arc only on its background lines and carry its key attributes as `forbid`.
+"""
+
+from __future__ import annotations
+
+import json
+import random
+import subprocess  # nosec B404  # runs r3-checks' Q1 in its own worktree until the branches merge
+from collections import Counter, defaultdict
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from wcatbench.datasets.memory_r3 import AS_OF, SEED, rhythm, sealed_dir, write_sealed
+from wcatbench.datasets.memory_r3 import world as world_mod
+from wcatbench.datasets.memory_r3.world import SUPPLY_NEED
+
+EXCLUSIVE = {"message", "document", "transcript", "task"}
+CHAIN_ARCS = 10
+PROMOTE_PENALTY = 400
+SATURATED = 1.5
+SAME_ARC_BONUS = {"document": 90, "note": 60, "transcript": 90, "task": 30, "message": 20, "mail": 20}
+VERSIONS_PER_CHAIN = 6
+# The roles that carry or point at the value; r3-checks' Q1 counts these (questions/data.py VALUE_ROLES).
+VALUE_ROLES = frozenset({"states", "implies", "answers", "corrects", "confirms", "contradicts"})
+MULTI_CAP = {"note": 4, "document": 6, "transcript": 5, "task": 2, "calendar": 1, "mail": 2, "message": 1}
+CONVERSATION = ("slack", "wa_group", "wa_dm", "tg_dm", "work_human_mail", "personal_mail", "transcript")
+DENSITY = {
+    "message": 0.30,
+    "mail:human": 0.55,
+    "mail:auto": 0.12,
+    "document": 0.35,
+    "calendar": 0.30,
+    "payment": 0.08,
+    "call": 0.03,
+    "transcript": 0.70,
+    "note": 0.40,
+    "task": 0.40,
+}
+FAMILIES = {
+    "single": ("direct", "implied"),
+    "qa": ("qa",),
+    "context": ("context",),
+    "correction": ("correction",),
+    "cancellation": ("cancellation",),
+    "contradiction": ("contradiction",),
+    "version": ("version",),
+    "chain": ("chain",),
+    "list": ("list",),
+    "status": ("status", "recurring"),
+}
+AUTO_CATEGORY = {
+    "money": ("receipt", "bank", "subscription", "utility", "delivery", "shipping"),
+    "date": ("booking", "invite", "school", "health", "travel"),
+    "time": ("booking", "invite", "health", "travel", "school"),
+    "place": ("booking", "travel", "delivery", "invite"),
+    "count": ("saas_alert", "newsletter", "receipt", "shipping"),
+    "person": ("invite", "hr", "school", "booking"),
+    "text": ("saas_alert", "school", "booking", "hr", "invite", "security"),
+}
+WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+
+
+def bucket_of(spec: dict[str, Any]) -> list[str]:
+    """The §4.4 buckets a unit's statements count for."""
+    kind, sub = spec["kind"], spec["sub"]
+    if kind == "mail":
+        out = ["auto_mail"] if spec.get("mail_type") == "auto" else []
+        if sub == "work" and spec.get("mail_type") == "human":
+            out.append("work_human_mail")
+        if sub == "personal":
+            out.append("personal_mail")
+        return out
+    if kind == "message":
+        if sub.startswith("slack"):
+            return ["slack"]
+        if sub == "whatsapp":
+            return ["wa_dm"] if spec.get("chat_type") == "dm" else ["wa_group"]
+        return ["tg_dm"] if spec.get("chat_type") == "dm" else ["tg_large"]
+    return [kind]
+
+
+def round_money(value: float, low: float, high: float, pence: bool) -> float:
+    if pence or high <= 60:
+        return round(value, 2)
+    step = 1 if high <= 400 else 5 if high <= 3000 else 50 if high <= 30000 else 250
+    return float(max(low, round(value / step) * step))
+
+
+class Ledger:
+    def __init__(self, world: dict[str, Any], units: list[dict[str, Any]], seed: int) -> None:
+        self.world = world
+        self.units = units
+        self.draw = random.Random(f"{seed}:ledger")  # noqa: S311  # nosec B311  # data generation
+        self.seed = seed
+        self.arcs = {a["id"]: a for a in world["arcs"]}
+        self.people = {p["id"]: p for p in world["people"]}
+        self.containers = {c["id"]: c for c in world["containers"]}
+        self.senders = {s["id"]: s for s in world["mail_senders"]}
+        self.facts: list[dict[str, Any]] = []
+        self.problems: list[str] = []
+        self.by_bucket: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for spec in units:
+            for bucket in bucket_of(spec):
+                self.by_bucket[bucket].append(spec)
+        for items in self.by_bucket.values():
+            items.sort(key=lambda s: s["date"])
+        self.supply: Counter[str] = Counter()
+        self.fact_buckets: dict[str, set[str]] = defaultdict(set)
+        self.load: Counter[str] = Counter()
+
+    # ---- values --------------------------------------------------------------------------------------------
+    def value(self, plan: dict[str, Any], avoid: Any = None, pence: bool = False) -> dict[str, Any]:
+        draw, kind = self.draw, plan["type"]
+        arc = self.arcs[plan["arc"]]
+        for _ in range(20):
+            if kind == "money":
+                low, high = plan["range"]
+                out: dict[str, Any] = {
+                    "type": "money",
+                    "v": round_money(draw.uniform(low, high), low, high, pence),
+                    "currency": "GBP",
+                    "range": [low, high],
+                }
+            elif kind == "count":
+                low, high = plan["range"]
+                out = {"type": "count", "v": draw.randint(int(low), int(high)), "range": [low, high]}
+            elif kind == "date":
+                first, last = self.date_range(plan, arc)
+                span = max(0, (last - first).days)
+                out = {"type": "date", "v": (first + timedelta(days=draw.randint(0, span))).isoformat()}
+            elif kind == "time":
+                low, high = (plan.get("range") or ["08:00", "19:00"])[:2]
+                lo, hi = to_minutes(low), to_minutes(high)
+                minute = draw.randint(lo // 15, max(lo // 15, hi // 15)) * 15
+                out = {"type": "time", "v": f"{minute // 60:02d}:{minute % 60:02d}"}
+            else:
+                choices = [c for c in plan.get("choices") or [] if c != (avoid or {}).get("v")] or ["(unset)"]
+                if plan["shape"] == "list":
+                    out = {"type": kind, "v": list(plan.get("choices") or [])}
+                else:
+                    out = {"type": kind, "v": draw.choice(choices)}
+            if avoid is None or out["v"] != avoid.get("v"):
+                return out
+        return out
+
+    def date_range(self, plan: dict[str, Any], arc: dict[str, Any]) -> tuple[date, date]:
+        raw = plan.get("range") if isinstance(plan.get("range"), list) else None
+        try:
+            first, last = (
+                (date.fromisoformat(str(raw[0])[:10]), date.fromisoformat(str(raw[1])[:10]))
+                if raw
+                else (date.fromisoformat(arc["start"]), date.fromisoformat(arc["end"]))
+            )
+        except ValueError:
+            first, last = date.fromisoformat(arc["start"]), date.fromisoformat(arc["end"])
+        return min(first, last), max(first, last)
+
+    def new_fact(
+        self, plan: dict[str, Any], value: dict[str, Any], status: str, key: bool, **extra: Any
+    ) -> dict[str, Any]:
+        fact = {
+            "fact": f"f{len(self.facts) + 1:04d}",
+            "arc": plan["arc"],
+            "subject": plan["subject"],
+            "attribute": plan["attribute"],
+            "value": value,
+            "valid_from": None,
+            "valid_to": None,
+            "status": status,
+            "supersedes": None,
+            "superseded_by": None,
+            "shape": plan["shape"],
+            "statements": [],
+            "key_eligible": key,
+            "partition": None,
+            "closed_world": False,
+            "plan": plan["plan"],
+            "about": plan.get("about", ""),
+            **extra,
+        }
+        self.facts.append(fact)
+        return fact
+
+    @staticmethod
+    def link(old: dict[str, Any], new: dict[str, Any]) -> None:
+        old["superseded_by"], new["supersedes"] = new["fact"], old["fact"]
+
+    # ---- shapes -> facts and statement requests --------------------------------------------------------------
+    def pick_bucket(
+        self, plan: dict[str, Any], allowed: tuple[str, ...] = tuple(SUPPLY_NEED), avoid: tuple[str, ...] = ()
+    ) -> str:
+        arc = self.arcs[plan["arc"]]
+        kinds = [k for k in plan.get("kinds") or [] if k in allowed and k not in avoid]
+        anywhere = [k for k in allowed if k not in avoid and self.domain_ok(k, arc["domain"])]
+        # A planned place already far over its §4.4 row gives way to one still short: every extra statement in a
+        # saturated kind raises that kind's evidence density (GV-1) without adding supply anyone needs.
+        if not kinds or all(self.supply[k] >= SUPPLY_NEED[k] * SATURATED for k in kinds):
+            short = [k for k in anywhere if self.supply[k] < SUPPLY_NEED[k] * 1.15]
+            kinds = short or kinds or anywhere
+        need = {k: (SUPPLY_NEED.get(k, 1) * 1.15 - self.supply[k]) / SUPPLY_NEED.get(k, 1) for k in kinds}
+        return max(kinds, key=lambda k: (need[k], self.draw.random()))
+
+    @staticmethod
+    def domain_ok(bucket: str, domain: str) -> bool:
+        work = {"slack", "work_human_mail", "task", "transcript", "document", "calendar", "auto_mail"}
+        private = {
+            "wa_group",
+            "wa_dm",
+            "tg_large",
+            "tg_dm",
+            "personal_mail",
+            "payment",
+            "call",
+            "note",
+            "calendar",
+            "document",
+            "auto_mail",
+            "transcript",
+        }
+        return bucket in (work if domain == "work" else private)
+
+    def expand(self, plan: dict[str, Any]) -> list[dict[str, Any]]:
+        """Facts for one plan and the ordered statement requests that place them."""
+        shape, speaker = plan["shape"], plan.get("speaker") or "owner"
+        reqs: list[dict[str, Any]] = []
+
+        def req(fact: dict[str, Any], role: str, bucket: str, **extra: Any) -> None:
+            reqs.append(
+                {"fact": fact, "role": role, "bucket": bucket, "speaker": extra.pop("speaker", speaker), **extra}
+            )
+
+        if shape in ("direct", "context"):
+            fact = self.new_fact(plan, self.value(plan), "current", True)
+            first = self.pick_bucket(plan)
+            req(fact, "states", first)
+            if shape == "context":
+                req(fact, "confirms", self.pick_bucket(plan, CONVERSATION), later=True, other_speaker=True)
+        elif shape == "qa":
+            fact = self.new_fact(plan, self.value(plan), "current", True)
+            bucket = self.pick_bucket(plan, CONVERSATION)
+            req(fact, "asks", bucket, other_speaker=True)
+            req(fact, "answers", bucket, same_unit=True)
+        elif shape == "correction":
+            old = self.new_fact(plan, self.value(plan), "superseded", False)
+            new = self.new_fact(plan, self.value(plan, old["value"]), "current", True)
+            self.link(old, new)
+            bucket = self.pick_bucket(plan)
+            req(old, "states", bucket)
+            req(
+                new,
+                "corrects",
+                self.pick_bucket(plan) if self.draw.random() < 0.4 else bucket,
+                later=True,
+                same_unit=bucket in CONVERSATION and self.draw.random() < 0.5,
+            )
+        elif shape == "cancellation":
+            old = self.new_fact(plan, self.value(plan), "cancelled", True)
+            new = self.new_fact(plan, {"type": "text", "v": "cancelled"}, "current", True)
+            self.link(old, new)
+            first = self.pick_bucket(plan)
+            req(old, "states", first)
+            second = "auto_mail" if first == "calendar" else self.pick_bucket(plan, avoid=("calendar",))
+            req(new, "corrects", second, later=True)
+        elif shape == "contradiction":
+            a = self.new_fact(plan, self.value(plan), "disputed", True)
+            b = self.new_fact(plan, self.value(plan, a["value"]), "disputed", True)
+            first = self.pick_bucket(plan)
+            req(a, "states", first)
+            req(b, "contradicts", self.pick_bucket(plan, avoid=(first,)), later=True, other_speaker=True)
+        elif shape == "version":
+            old = self.new_fact(plan, self.value(plan), "superseded", False)
+            new = self.new_fact(plan, self.value(plan, old["value"]), "current", True)
+            self.link(old, new)
+            req(old, "states", "document", version="early")
+            req(new, "corrects", "document", version="late", same_unit=True)
+        elif shape == "chain":
+            fact = self.new_fact(plan, self.value(plan, pence=plan["type"] == "money"), "current", True)
+            kinds = [k for k in plan.get("kinds") or [] if k in SUPPLY_NEED][:3]
+            for k in ("document", "payment"):
+                if plan["type"] == "money" and k not in kinds and len(kinds) < 3:
+                    kinds.append(k)
+            if len(kinds) < 2:
+                kinds.append(self.pick_bucket(plan, CONVERSATION, tuple(kinds)))
+            order = sorted(kinds, key=lambda k: {"document": 0, "auto_mail": 1, "payment": 2}.get(k, 3))
+            for n, bucket in enumerate(order):
+                req(fact, "states" if n == 0 else "confirms", bucket, later=n > 0)
+        elif shape == "list":
+            fact = self.new_fact(plan, self.value(plan), "current", True)
+            bucket = self.pick_bucket(plan, CONVERSATION)
+            for n, item in enumerate(fact["value"]["v"]):
+                spk = item if item in self.people else speaker
+                req(
+                    fact,
+                    "states",
+                    bucket,
+                    item=n,
+                    same_unit=n > 0 and self.draw.random() < 0.6,
+                    later=n > 0,
+                    speaker=spk,
+                )
+        elif shape == "status":
+            steps = list(plan.get("choices") or ["planned", "in progress", "done"])[:4]
+            prev = None
+            for n, step in enumerate(steps):
+                fact = self.new_fact(
+                    plan,
+                    {"type": "text", "v": step},
+                    "current" if n == len(steps) - 1 else "superseded",
+                    n == len(steps) - 1,
+                )
+                if prev:
+                    self.link(prev, fact)
+                req(fact, "states", self.pick_bucket(plan), later=n > 0)
+                prev = fact
+        elif shape == "recurring":
+            day = self.draw.choice(WEEKDAYS[:6])
+            old = self.new_fact(plan, self.value(plan) | {"weekday": day}, "current", True)
+            req(old, "states", "calendar", series=True)
+            req(old, "confirms", self.pick_bucket(plan, CONVERSATION), later=True)
+            if self.draw.random() < 0.6:
+                old["status"], old["key_eligible"] = "superseded", False
+                new_day = self.draw.choice([d for d in WEEKDAYS[:6] if d != day])
+                new = self.new_fact(plan, self.value(plan) | {"weekday": new_day}, "current", True)
+                self.link(old, new)
+                req(new, "corrects", self.pick_bucket(plan, CONVERSATION), later=True)
+        elif shape == "implied":
+            fact = self.new_fact(plan, self.value(plan), "current", True)
+            req(fact, "implies", self.pick_bucket(plan, CONVERSATION))
+            req(fact, "implies", "calendar", later=True)
+        return reqs
+
+    # ---- placement ---------------------------------------------------------------------------------------------
+    def plan_versions(self) -> dict[str, Any]:
+        """§4.4 wants ~52 version keys over 10 chains (<= 6 per chain), but the arc writers planned about one version
+        fact per arc. So 10 chain arcs are picked, spread over the age bands, and each gets up to 6 version facts on
+        its one chain document (its own version plans first, then numeric or date plans re-shaped); version plans of
+        every other arc become corrections that keep a document kind."""
+        plans = self.world["fact_plans"]
+        # In order of preference: chain and cancellation plans are taken last, they have their own §4.3 shares.
+        convertible = ("version", "direct", "correction", "context", "qa", "chain", "cancellation")
+        by_arc: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for plan in plans:
+            if plan.get("arc") in self.arcs:
+                by_arc[plan["arc"]].append(plan)
+
+        def fit(plan: dict[str, Any]) -> bool:
+            return plan.get("shape") == "version" or (
+                plan.get("shape") in convertible and plan.get("type") in ("money", "count", "date", "time")
+            )
+
+        ranked = sorted(by_arc, key=lambda a: (-sum(fit(p) for p in by_arc[a]), a))
+        full = [a for a in ranked if sum(fit(p) for p in by_arc[a]) >= VERSIONS_PER_CHAIN]
+        ranked = full if len(full) >= CHAIN_ARCS else ranked[: CHAIN_ARCS * 2]
+        ranked.sort(key=lambda a: self.arcs[a]["end"])
+        chosen = (
+            [ranked[round(i * (len(ranked) - 1) / (CHAIN_ARCS - 1))] for i in range(CHAIN_ARCS)]
+            if len(ranked) >= CHAIN_ARCS
+            else ranked
+        )
+        chosen = list(dict.fromkeys(chosen))
+        moved: Counter[str] = Counter()
+        for arc_id, arc_plans in by_arc.items():
+            if arc_id in chosen:
+                order = sorted(
+                    arc_plans,
+                    key=lambda p: convertible.index(p["shape"]) if p.get("shape") in convertible else len(convertible),
+                )
+                n = 0
+                for plan in order:
+                    if n < VERSIONS_PER_CHAIN and fit(plan):
+                        if plan["shape"] != "version":
+                            plan["planned_shape"], plan["shape"] = plan["shape"], "version"
+                            moved["to_version"] += 1
+                        n += 1
+                    elif plan["shape"] == "version":
+                        plan["planned_shape"], plan["shape"] = "version", "correction"
+                        moved["to_correction"] += 1
+                    if plan["shape"] == "version" and "document" not in (plan.get("kinds") or []):
+                        plan["kinds"] = ["document", *(plan.get("kinds") or [])]
+            else:
+                for plan in arc_plans:
+                    if plan.get("shape") == "version":
+                        plan["planned_shape"], plan["shape"] = "version", "correction"
+                        moved["to_correction"] += 1
+        self.chain_arcs = chosen
+        return {"chain_arcs": chosen, **moved}
+
+    def place_all(self) -> None:
+        self.versions = self.plan_versions()
+        plans = list(self.world["fact_plans"])
+        self.draw.shuffle(plans)
+        chains = self.version_chains()
+        for plan in plans:
+            if plan.get("shape") not in world_mod.SHAPES or plan.get("arc") not in self.arcs:
+                continue
+            reqs = self.expand(plan)
+            self.place(plan, reqs, chains)
+
+    def version_chains(self) -> dict[str, dict[str, Any]]:
+        """One 1x chain unit per arc with version facts (the 10 chains of §1.3)."""
+        arcs = sorted({p["arc"] for p in self.world["fact_plans"] if p.get("shape") == "version"})
+        chains = [u for u in self.units if u["kind"] == "document" and u.get("chain") and "1x" in u["sizes"]]
+        spare = [u for u in self.units if u["kind"] == "document" and u.get("chain") and "1x" not in u["sizes"]]
+        out = {}
+        for arc_id in arcs:
+            arc = self.arcs[arc_id]
+            pool = [u for u in chains if u["arc"] is None] or [u for u in spare if u["arc"] is None]
+            if not pool:
+                self.problems.append(f"no chain unit left for arc {arc_id}")
+                continue
+            unit = min(pool, key=lambda u: abs((date.fromisoformat(u["date"]) - mid(arc)).days))
+            self.move_unit(unit, mid(arc))
+            unit["sizes"] = ["1x", "10x"]
+            unit["arc"] = arc_id
+            unit["domain"] = arc["domain"]
+            out[arc_id] = unit
+        return out
+
+    def move_unit(self, unit: dict[str, Any], day: date) -> None:
+        """Re-date a single-author unit (documents) so its versions fall inside the arc."""
+        old = date.fromisoformat(unit["date"])
+        shift = day - old
+        for slot in unit["slots"]:
+            moment = datetime.fromisoformat(slot["time"]) + shift
+            slot["time"] = rhythm.iso(rhythm.clamp(rhythm.local(moment.date(), moment.hour * 60 + moment.minute)))
+        unit["date"] = day.isoformat()
+        unit["start"], unit["end"] = unit["slots"][0]["time"], unit["slots"][-1]["time"]
+
+    def place(self, plan: dict[str, Any], reqs: list[dict[str, Any]], chains: dict[str, dict[str, Any]]) -> None:
+        arc = self.arcs[plan["arc"]]
+        lo, hi = date.fromisoformat(arc["start"]), min(date.fromisoformat(arc["end"]), AS_OF.date())
+        try:
+            target = date.fromisoformat(str(plan.get("when", ""))[:10])
+        except ValueError:
+            target = mid(arc)
+        target = min(max(target, lo), hi)
+        last_unit: dict[str, Any] | None = None
+        last_date = lo
+        span = max(1, (hi - lo).days)
+        for item in reqs:
+            if item.get("later"):
+                target = min(hi, last_date + timedelta(days=self.draw.randint(1, max(2, span // 5))))
+            if item["bucket"] == "document" and item.get("version") and plan["arc"] in chains:
+                unit = chains[plan["arc"]]
+                versions = unit["slots"]
+                index = (
+                    self.draw.randint(0, max(0, len(versions) - 3)) if item["version"] == "early" else len(versions) - 1
+                )
+                self.attach(unit, versions[index], item, arc)
+                last_unit, last_date = unit, date.fromisoformat(versions[index]["time"][:10])
+                continue
+            found = self.locate(item, arc, target, last_date if item.get("later") else lo, hi, last_unit)
+            if found is None:
+                self.problems.append(f"plan {plan['plan']}: no unit or slot for {item['bucket']} near {target}")
+                continue
+            unit, slot = found
+            self.attach(unit, slot, item, arc)
+            last_unit, last_date = unit, date.fromisoformat(slot["time"][:10])
+
+    def locate(
+        self,
+        item: dict[str, Any],
+        arc: dict[str, Any],
+        target: date,
+        lo: date,
+        hi: date,
+        last_unit: dict[str, Any] | None,
+    ) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        """A unit and slot for one statement: the previous unit when the shape wants the same one, else the best unit
+        in the window; a full unit is skipped, and a window with nothing left is widened by three weeks (a later
+        statement near the arc's end otherwise has a window of days)."""
+        if item.get("same_unit") and last_unit is not None and item["bucket"] in bucket_of(last_unit):
+            slot = self.find_slot(last_unit, item, arc, after=True)
+            if slot is not None:
+                return last_unit, slot
+        tried: set[str] = set()
+        for top in (hi, min(AS_OF.date(), hi + timedelta(days=21))):
+            for _ in range(4):
+                unit = self.find_unit(item, arc, target, lo, top, tried)
+                if unit is None:
+                    break
+                slot = self.find_slot(unit, item, arc, after=unit is last_unit)
+                if slot is not None:
+                    return unit, slot
+                tried.add(unit["unit"])
+        return None
+
+    def find_unit(
+        self, item: dict[str, Any], arc: dict[str, Any], target: date, lo: date, hi: date, skip: set[str] | None = None
+    ) -> dict[str, Any] | None:
+        bucket = item["bucket"]
+        best: tuple[float, dict[str, Any]] | None = None
+        people = set(arc.get("people") or [])
+        for spec in self.by_bucket.get(bucket, []):
+            if skip and spec["unit"] in skip:
+                continue
+            day = date.fromisoformat(spec["date"])
+            # A recurring series runs from its first day on, so only its start must come before the window ends.
+            if item.get("series") and spec.get("series"):
+                if day > hi:
+                    continue
+            elif not (lo - timedelta(days=3) <= day <= hi + timedelta(days=3)):
+                continue
+            if bucket == "calendar" and bool(item.get("series")) != bool(spec.get("series")):
+                continue
+            if spec["kind"] in EXCLUSIVE | {"mail"} and spec["arc"] not in (None, arc["id"]):
+                continue
+            if spec["kind"] == "mail" and spec.get("mail_type") == "auto":
+                category = self.senders.get(spec.get("sender", ""), {}).get("category")
+                if category not in AUTO_CATEGORY[item["fact"]["value"]["type"]] or spec["arc"] is not None:
+                    continue
+            if self.load[spec["unit"]] >= MULTI_CAP.get(spec["kind"], 1) * max(1, len(spec["slots"])):
+                continue
+            score: float = abs((day - target).days)
+            if "1x" not in spec["sizes"]:
+                # Promoting a 10x unit grows 1x past its §1.3 count; take it only when no 1x unit fits the window.
+                score += PROMOTE_PENALTY
+            container = self.containers.get(spec["container"], {})
+            if spec["container"] in (arc.get("containers") or []):
+                score -= 30
+            elif spec["kind"] == "message":
+                members = set(container.get("members") or [])
+                if container.get("type") == "dm" and members & people:
+                    score -= 25
+                elif container.get("domain") not in (None, arc["domain"]):
+                    score += 60
+                elif not members & people and container.get("type") not in ("large_group", "channel"):
+                    score += 15
+            if spec.get("domain") and spec["domain"] != arc["domain"] and spec["kind"] != "document":
+                score += 40
+            if spec["arc"] == arc["id"]:
+                # Several facts of one matter share a document, note or transcript, as in life; spreading them one
+                # per file would make nearly every file evidence (§4.4 densities).
+                score -= SAME_ARC_BONUS.get(spec["kind"], 5)
+            score += self.draw.random()
+            if best is None or score < best[0]:
+                best = (score, spec)
+        return None if best is None else best[1]
+
+    def find_slot(
+        self, unit: dict[str, Any], item: dict[str, Any], arc: dict[str, Any], after: bool
+    ) -> dict[str, Any] | None:
+        cap = MULTI_CAP.get(unit["kind"], 1)
+        slots: list[dict[str, Any]] = [
+            s for s in unit["slots"] if len([f for f in s["facts"] if f["role"] != "background"]) < cap
+        ]
+        slots = [
+            s for s in slots if (not s.get("bot") and s["author"] != "channel") or unit.get("chat_type") == "channel"
+        ]
+        slots = [s for s in slots if not s.get("media") or s.get("caption")]
+        if unit["kind"] == "payment" or unit["kind"] == "call":
+            return self.add_row(unit, item, arc)
+        if after and item.get("same_unit"):
+            used = [
+                s["slot"]
+                for s in unit["slots"]
+                if any(f["fact"] == item["fact"]["fact"] or f.get("plan") == item["fact"]["plan"] for f in s["facts"])
+            ]
+            if used:
+                slots = [s for s in slots if s["slot"] > max(used)] or slots
+        if not slots:
+            return None
+        speaker = item["speaker"]
+        container = self.containers.get(unit["container"], {})
+        members = set(container.get("members") or [])
+        mail_people = {p for s in unit["slots"] for p in [s["author"], *s.get("to", []), *s.get("cc", [])]}
+        if (
+            unit["kind"] == "message"
+            and container.get("type") not in ("large_group", "channel")
+            and speaker not in members
+        ):
+            speaker = "owner"
+        if item.get("other_speaker"):
+            options = [s for s in slots if s["author"] != "owner"]
+            slots = options or slots
+            exact = [s for s in slots if s["author"] == speaker]
+            return exact[0] if exact else self.draw.choice(slots[: max(1, len(slots) // 2)])
+        exact = [s for s in slots if s["author"] == speaker]
+        if exact:
+            return exact[0]
+        slot = slots[0] if unit["kind"] != "message" else self.draw.choice(slots)
+        reassign = (
+            unit["kind"] == "message" and container.get("type") not in ("large_group", "channel") and speaker in members
+        ) or (unit["kind"] == "mail" and unit.get("mail_type") == "human" and speaker in mail_people)
+        if reassign:
+            slot["author"] = speaker
+        return slot
+
+    def add_row(self, unit: dict[str, Any], item: dict[str, Any], arc: dict[str, Any]) -> dict[str, Any]:
+        """Payments and calls are script rows: the fact adds its own row to that day's unit."""
+        fact = item["fact"]
+        base = unit["slots"][0]
+        moment = datetime.fromisoformat(base["time"]) + timedelta(minutes=self.draw.randint(10, 300))
+        if moment.date() != date.fromisoformat(unit["date"]):
+            moment = datetime.fromisoformat(base["time"])
+        slot: dict[str, Any] = {
+            "slot": len(unit["slots"]),
+            "id": self.rid(),
+            "time": rhythm.iso(rhythm.clamp(moment)),
+            "author": "owner",
+            "reply_to_slot": None,
+            "thread": None,
+            "facts": [],
+            "len": 0,
+        }
+        party = self.counterparty(fact, arc)
+        if unit["kind"] == "payment":
+            amount = fact["value"]["v"] if fact["value"]["type"] == "money" else round(self.draw.uniform(12, 90), 2)
+            slot |= {
+                "account": unit["account"],
+                "type": "FPO" if unit["account"] == "bank-current" else "POS",
+                "payment_type": "transfer" if unit["account"] == "bank-current" else "card",
+                "counterparty": party,
+                "direction": "out",
+                "amount": f"{float(amount):.2f}",
+                "currency": "GBP",
+                "reference": f"{str(fact['subject']).split('-')[0].upper()[:6]} {self.rid(6).upper()}",
+                "native": {
+                    "type": "FPO" if unit["account"] == "bank-current" else "POS",
+                    "external_id": self.rid(18).upper(),
+                },
+            }
+        else:
+            person = self.people.get(item["speaker"]) if item["speaker"] != "owner" else None
+            person = person or next(
+                (
+                    self.people[p]
+                    for p in arc.get("people") or []
+                    if p in self.people and self.people[p]["accounts"].get("phone")
+                ),
+                None,
+            )
+            number = (person or {}).get("accounts", {}).get("phone") or "+44 20 7946 0555"
+            slot |= {
+                "author": person["id"] if person else "unknown",
+                "direction": self.draw.choice(("in", "out", "missed")),
+                "duration_s": self.draw.randint(20, 420),
+                "counterparty": person["name"] if person else number,
+                "native": {"phone": number},
+            }
+        unit["slots"].append(slot)
+        return slot
+
+    def counterparty(self, fact: dict[str, Any], arc: dict[str, Any]) -> str:
+        subject = next((s for s in self.world["subjects"] if s["id"] == fact["subject"]), None)
+        orgs = {o["id"]: o for o in self.world["orgs"]}
+        project: dict[str, Any] = next((p for p in self.world["projects"] if p["id"] == arc.get("matter")), {})
+        if project.get("org") in orgs:
+            return str(orgs[project["org"]]["name"])
+        people = [self.people[p] for p in arc.get("people") or [] if p in self.people]
+        if people:
+            return str(people[0]["name"])
+        return str((subject or {}).get("name", "Payment"))
+
+    def rid(self, length: int = 10) -> str:
+        return "".join(self.draw.choice("0123456789abcdef") for _ in range(length))
+
+    def attach(self, unit: dict[str, Any], slot: dict[str, Any], item: dict[str, Any], arc: dict[str, Any]) -> None:
+        fact = item["fact"]
+        if "1x" not in unit["sizes"]:
+            unit["sizes"] = ["1x", "10x"]
+            unit["promoted"] = True
+        entry = {"fact": fact["fact"], "role": item["role"], "plan": fact["plan"]}
+        if "item" in item:
+            entry["item"] = item["item"]
+        slot["facts"].append(entry)
+        fact["statements"].append(
+            {
+                "unit": unit["unit"],
+                "slot": slot["slot"],
+                "role": item["role"],
+                "speaker": slot["author"],
+                "wording_hint": None,
+                **({"item": item["item"]} if "item" in item else {}),
+            }
+        )
+        if unit["kind"] in EXCLUSIVE | {"mail"} or unit["arc"] is None:
+            unit["arc"] = unit["arc"] or arc["id"]
+        unit["topic"] = unit["topic"] or arc.get("title")
+        self.load[unit["unit"]] += 1
+        if unit["kind"] == "calendar" and fact["value"]["type"] in ("time", "date") and not unit.get("series"):
+            self.retime(unit, slot, fact)
+        if fact["key_eligible"] and item["role"] in VALUE_ROLES:
+            for bucket in bucket_of(unit):
+                if bucket not in self.fact_buckets[fact["fact"]]:
+                    self.fact_buckets[fact["fact"]].add(bucket)
+                    self.supply[bucket] += 1
+
+    @staticmethod
+    def retime(unit: dict[str, Any], slot: dict[str, Any], fact: dict[str, Any]) -> None:
+        """A one-off event that states a time or date starts then."""
+        moment = datetime.fromisoformat(slot["time"])
+        value = fact["value"]["v"]
+        if fact["value"]["type"] == "time":
+            hour, minute = (int(x) for x in str(value).split(":"))
+            new = rhythm.local(moment.date(), hour * 60 + minute)
+        else:
+            day = date.fromisoformat(str(value))
+            new = rhythm.local(day, moment.hour * 60 + moment.minute)
+            unit["date"] = day.isoformat() if len(unit["slots"]) == 1 else unit["date"]
+        slot["time"] = rhythm.iso(rhythm.clamp(new))
+
+    # ---- Q1 top-up and checks ----------------------------------------------------------------------------------
+    def top_up(self) -> None:
+        """Planned before the write (§4.4): a short bucket gets a confirming statement of a key fact that already
+        exists in its arc, in a unit of that bucket inside the arc's window."""
+        for bucket, need in SUPPLY_NEED.items():
+            tries = 0
+            while self.supply[bucket] < need and tries < need * 4:
+                tries += 1
+                candidates = [
+                    f
+                    for f in self.facts
+                    if f["key_eligible"]
+                    and bucket not in self.fact_buckets[f["fact"]]
+                    and f["statements"]
+                    and f["value"]["type"] != "list"
+                    and self.domain_ok(bucket, self.arcs[f["arc"]]["domain"])
+                ]
+                if not candidates:
+                    break
+                fact = self.draw.choice(candidates)
+                arc = self.arcs[fact["arc"]]
+                last = max(date.fromisoformat(s_unit_date(self.units_by_id(), st)) for st in fact["statements"])
+                item = {"fact": fact, "role": "confirms", "bucket": bucket, "speaker": "owner"}
+                hi = min(date.fromisoformat(arc["end"]), AS_OF.date())
+                unit = self.find_unit(item, arc, min(hi, last + timedelta(days=2)), last, hi)
+                if unit is None:
+                    continue
+                slot = self.find_slot(unit, item, arc, after=False)
+                if slot is not None:
+                    self.attach(unit, slot, item, arc)
+
+    def units_by_id(self) -> dict[str, dict[str, Any]]:
+        return {u["unit"]: u for u in self.units}
+
+    def planned_supply(self) -> dict[str, Any]:
+        """The placement's own running count, used to steer buckets; the Q1 verdict is r3-checks' (external_q1)."""
+        rows = {
+            k: {"need": need, "have": self.supply[k], "pass": self.supply[k] >= need} for k, need in SUPPLY_NEED.items()
+        }
+        shapes = Counter(f["shape"] for f in self.facts if f["key_eligible"])
+        versions = Counter(f["arc"] for f in self.facts if f["shape"] == "version" and f["key_eligible"])
+        # As r3-checks' supply_table counts: key-eligible contradiction facts (§4.4 "60 >= 4 x 12").
+        contradiction = sum(1 for f in self.facts if f["shape"] == "contradiction" and f["key_eligible"])
+        extra = {
+            "contradiction_facts": {"need": 48, "have": contradiction, "pass": contradiction >= 48},
+            "version_chains": {"need": 10, "have": len(versions), "pass": len(versions) >= 10},
+            "version_keys_per_chain_max": {
+                "need": 6,
+                "have": max(versions.values(), default=0),
+                "pass": max(versions.values(), default=0) <= 6,
+            },
+        }
+        rows |= extra
+        return {
+            "pass": all(r["pass"] for r in rows.values()),
+            "rows": rows,
+            "key_facts": sum(shapes.values()),
+            "shapes": dict(shapes),
+        }
+
+    # ---- background, forbid lists, closed world, pilot ---------------------------------------------------------
+    def background(self) -> None:
+        """Background facts give units ordinary content up to the §4.4 densities, so evidence is not the only
+        content-bearing record (GV-1). They never share a key's subject + attribute."""
+        lines: dict[str, list[dict[str, Any]]] = {}
+        for arc in self.arcs.values():
+            subject = (arc.get("subjects") or [f"{arc['id']}-s0"])[0]
+            facts = []
+            for n, text in enumerate(arc.get("background") or []):
+                facts.append(
+                    self.new_fact(
+                        {
+                            "arc": arc["id"],
+                            "subject": subject,
+                            "attribute": f"background_{n + 1}",
+                            "shape": "background",
+                            "plan": f"{arc['id']}-bg{n + 1}",
+                            "about": text,
+                        },
+                        {"type": "text", "v": text},
+                        "current",
+                        False,
+                    )
+                )
+                facts[-1]["partition"] = "background"
+            lines[arc["id"]] = facts
+        by_container: dict[str, list[str]] = defaultdict(list)
+        for arc in self.arcs.values():
+            for cid in arc.get("containers") or []:
+                by_container[cid].append(arc["id"])
+        for spec in self.units:
+            if spec["kind"] in ("payment", "call"):
+                continue
+            share = DENSITY.get(f"mail:{spec.get('mail_type')}" if spec["kind"] == "mail" else spec["kind"], 0.3)
+            arc_id = spec["arc"]
+            if arc_id is None and spec["kind"] in ("message", "note", "transcript", "document", "mail"):
+                options = by_container.get(spec["container"], [])
+                if options and self.draw.random() < 0.35 and spec.get("mail_type") != "auto":
+                    arc_id = self.draw.choice(options)
+                    spec["arc"] = arc_id
+                    spec["background_only"] = True
+                    spec["topic"] = spec["topic"] or self.arcs[arc_id].get("title")
+            if arc_id is None or not lines.get(arc_id):
+                continue
+            free = [
+                s
+                for s in spec["slots"]
+                if not s["facts"] and not s.get("bot") and (not s.get("media") or s.get("caption"))
+            ]
+            want = round(share * len(spec["slots"])) - sum(1 for s in spec["slots"] if s["facts"])
+            for slot in self.draw.sample(free, max(0, min(len(free), want))):
+                fact = self.draw.choice(lines[arc_id])
+                slot["facts"].append({"fact": fact["fact"], "role": "background", "plan": fact["plan"]})
+                fact["statements"].append(
+                    {
+                        "unit": spec["unit"],
+                        "slot": slot["slot"],
+                        "role": "background",
+                        "speaker": slot["author"],
+                        "wording_hint": fact["about"],
+                    }
+                )
+
+    def forbid(self) -> None:
+        keys: dict[str, set[str]] = defaultdict(set)
+        for fact in self.facts:
+            if fact["shape"] != "background":
+                keys[fact["arc"]].add(f"{fact['subject']}.{fact['attribute']}")
+        for spec in self.units:
+            if spec["arc"] is None:
+                continue
+            stated = {
+                f"{f['subject']}.{f['attribute']}"
+                for f in self.facts
+                for st in f["statements"]
+                if st["unit"] == spec["unit"]
+            }
+            spec["forbid"] = sorted(keys[spec["arc"]] - stated)
+            spec["allowed_attributes"] = sorted(
+                {
+                    f"{f['subject']}.{f['attribute']}"
+                    for f in self.facts
+                    if f["arc"] == spec["arc"] and f["shape"] == "background"
+                }
+            )
+
+    def select_script_days(self) -> None:
+        """Calls and payments at 1x: every day holding a statement, then random days up to the §1.3 counts."""
+        from wcatbench.datasets.memory_r3.specs import CALLS, PAYMENTS_1X
+
+        for kind, target in (("call", CALLS[1]), ("payment", PAYMENTS_1X)):
+            units = [u for u in self.units if u["kind"] == kind]
+            for unit in units:
+                unit["sizes"] = ["1x", "10x"] if any(s["facts"] for s in unit["slots"]) else ["10x"]
+            got = sum(len(u["slots"]) for u in units if "1x" in u["sizes"])
+            rest = [u for u in units if "1x" not in u["sizes"]]
+            self.draw.shuffle(rest)
+            for unit in rest:
+                if got >= target:
+                    break
+                unit["sizes"] = ["1x", "10x"]
+                got += len(unit["slots"])
+
+    def rebalance(self) -> None:
+        """Promoted units pushed some kinds over plan; demote fact-free 1x units of the same kind and account."""
+        from wcatbench.datasets.memory_r3.specs import summary
+
+        before = summary(self.units)["1x"]["records"]
+        promoted = Counter(key_of(u) for u in self.units if u.get("promoted"))
+        for key, _ in promoted.items():
+            over = [
+                u
+                for u in self.units
+                if key_of(u) == key
+                and "1x" in u["sizes"]
+                and not any(s["facts"] for s in u["slots"])
+                and not u.get("series")
+                and not u.get("promoted")
+            ]
+            self.draw.shuffle(over)
+            extra = sum(len(u["slots"]) for u in self.units if key_of(u) == key and u.get("promoted"))
+            for unit in over:
+                if extra <= 0:
+                    break
+                unit["sizes"] = ["10x"]
+                extra -= len(unit["slots"])
+        self.rebalanced = {"before": before}
+
+    def drop_orphans(self) -> int:
+        """A key fact whose value statement found no unit cannot be asked about: it stops being key-eligible."""
+        dropped = 0
+        for fact in self.facts:
+            roles = {st["role"] for st in fact["statements"]}
+            if fact["key_eligible"] and not roles & {"states", "answers", "corrects", "contradicts", "implies"}:
+                fact["key_eligible"] = False
+                fact["orphan"] = True
+                dropped += 1
+                for bucket in self.fact_buckets.pop(fact["fact"], set()):
+                    self.supply[bucket] -= 1
+        return dropped
+
+    def fill_density(self) -> dict[str, Any]:
+        """Where key statements are denser than §4.4 allows, fact-free 10x units of the same kind and account join
+        1x until the share holds, so evidence records are not the only records of their kind (GV-1). This grows 1x
+        past the §1.3 counts; the growth is reported."""
+        draw = random.Random(f"{self.seed}:density")  # noqa: S311  # nosec B311
+        groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for spec in self.units:
+            if spec["kind"] in ("payment", "call") or spec.get("mail_type") == "auto" or spec.get("series"):
+                continue
+            groups[key_of(spec)].append(spec)
+        added: dict[str, int] = {}
+        for key, units in sorted(groups.items()):
+            share = DENSITY["mail:human" if units[0]["kind"] == "mail" else units[0]["kind"]]
+            ones = [u for u in units if "1x" in u["sizes"]]
+            keyed = sum(1 for u in ones for s in u["slots"] if any(f["role"] != "background" for f in s["facts"]))
+            records = sum(len(u["slots"]) for u in ones)
+            want = int(keyed / share) + 1
+            spare = [
+                u
+                for u in units
+                if "1x" not in u["sizes"] and u["arc"] is None and not any(s["facts"] for s in u["slots"])
+            ]
+            draw.shuffle(spare)
+            got = 0
+            for unit in spare:
+                if records >= want:
+                    break
+                unit["sizes"] = ["1x", "10x"]
+                unit["density_fill"] = True
+                records += len(unit["slots"])
+                got += len(unit["slots"])
+            if got:
+                added[key] = got
+            if records < want:
+                self.problems.append(f"density {key}: {keyed} key records in {records}, want <= {share:.0%}")
+        return added
+
+    def closed_world(self) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        calls: dict[str, list[tuple[str, bool]]] = defaultdict(list)
+        payments: dict[tuple[str, str], list[bool]] = defaultdict(list)
+        for spec in self.units:
+            in1 = "1x" in spec["sizes"]
+            for slot in spec["slots"]:
+                if spec["kind"] == "call" and slot["author"] in self.people:
+                    calls[slot["author"]].append((slot["time"], in1))
+                if spec["kind"] == "payment":
+                    payments[(str(slot.get("counterparty")), slot["time"][:7])].append(in1)
+        for person, items in sorted(calls.items()):
+            last10 = max(t for t, _ in items)
+            ones = [t for t, i in items if i]
+            last1 = max(ones) if ones else None
+            fact = self.new_fact(
+                {
+                    "arc": None,
+                    "subject": person,
+                    "attribute": "last_call",
+                    "shape": "closed_world",
+                    "plan": f"cw-call-{person}",
+                    "about": "when the owner last spoke on the phone",
+                },
+                {"type": "date", "v": last10[:10]},
+                "current",
+                last1 == last10,
+                closed_world=True,
+            )
+            out[fact["fact"]] = {"answers": {"1x": last1, "10x": last10}, "eligible": last1 == last10}
+        for (party, month), flags in sorted(payments.items()):
+            if len(flags) < 2:
+                continue
+            fact = self.new_fact(
+                {
+                    "arc": None,
+                    "subject": party,
+                    "attribute": f"payments_in_{month}",
+                    "shape": "closed_world",
+                    "plan": f"cw-pay-{party}-{month}",
+                    "about": "how many payments to this counterparty that month",
+                },
+                {"type": "count", "v": len(flags), "range": [0, 200]},
+                "current",
+                sum(flags) == len(flags),
+                closed_world=True,
+            )
+            out[fact["fact"]] = {"answers": {"1x": sum(flags), "10x": len(flags)}, "eligible": sum(flags) == len(flags)}
+        for moment in self.busy_probes():
+            busy1 = self.busy(moment, "1x")
+            busy10 = self.busy(moment, "10x")
+            fact = self.new_fact(
+                {
+                    "arc": None,
+                    "subject": "owner",
+                    "attribute": f"busy_at_{rhythm.iso(moment)}",
+                    "shape": "closed_world",
+                    "plan": f"cw-busy-{rhythm.iso(moment)}",
+                    "about": "whether the owner's calendars hold an event at that moment",
+                },
+                {"type": "text", "v": "busy" if busy10 else "free"},
+                "current",
+                busy1 == busy10,
+                closed_world=True,
+            )
+            out[fact["fact"]] = {"answers": {"1x": busy1, "10x": busy10}, "eligible": busy1 == busy10}
+        return out
+
+    def busy_probes(self) -> list[datetime]:
+        draw = random.Random(f"{self.seed}:busy")  # noqa: S311  # nosec B311
+        out: list[datetime] = []
+        while len(out) < 40:
+            day = rhythm.pick_day(draw, "work")
+            out.append(rhythm.local(day, draw.choice(range(9 * 60, 18 * 60, 30))))
+        return out
+
+    def busy(self, moment: datetime, size: str) -> bool:
+        for spec in self.units:
+            if spec["kind"] != "calendar" or size not in spec["sizes"]:
+                continue
+            for slot in spec["slots"]:
+                minutes = slot.get("duration_min") or 0
+                if not minutes:
+                    continue
+                starts = (
+                    expand_rrule(spec["rrule"], datetime.fromisoformat(slot["time"]), moment)
+                    if spec.get("series") and slot["slot"] == 0
+                    else [datetime.fromisoformat(slot["time"])]
+                )
+                if any(s <= moment < s + timedelta(minutes=minutes) for s in starts):
+                    return True
+        return False
+
+    def pilot(self) -> dict[str, Any]:
+        """5 % of 1x units per kind and account, every unit of 10 keys (one per shape family), and a few 10x-only
+        units in the same containers, so N6 can compare ids across sizes."""
+        draw = random.Random(f"{self.seed}:pilot")  # noqa: S311  # nosec B311
+        chosen: set[str] = set()
+        keys = {}
+        for family, shapes in FAMILIES.items():
+            options = sorted(
+                {
+                    f["plan"]
+                    for f in self.facts
+                    if f["shape"] in shapes and f["key_eligible"] and len({st["unit"] for st in f["statements"]}) >= 1
+                }
+            )
+            if not options:
+                continue
+            plan = draw.choice(options)
+            keys[family] = plan
+            for fact in self.facts:
+                if fact["plan"] == plan:
+                    chosen |= {st["unit"] for st in fact["statements"]}
+        groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+        for spec in self.units:
+            if "1x" in spec["sizes"]:
+                groups[(spec["kind"], spec["account"])].append(spec)
+        for _key, units in sorted(groups.items()):
+            take = max(1, round(len(units) * 0.05))
+            chosen |= {u["unit"] for u in draw.sample(units, min(take, len(units)))}
+        by_id = self.units_by_id()
+        containers = sorted({by_id[u]["container"] for u in chosen if by_id[u]["kind"] in ("message", "mail")})
+        extra = 0
+        for cid in containers:
+            options = [
+                u
+                for u in self.units
+                if u["container"] == cid and "1x" not in u["sizes"] and u.get("mail_type") != "auto"
+            ]
+            if options and extra < 16:
+                chosen.add(draw.choice(options)["unit"])
+                extra += 1
+        for spec in self.units:
+            spec["pilot"] = spec["unit"] in chosen
+        return {"keys": keys, "units": len(chosen), "ten_x_only": extra}
+
+
+def key_of(unit: dict[str, Any]) -> str:
+    return f"{unit['kind']}/{unit['sub']}/{unit.get('mail_type', '')}/{bool(unit.get('series'))}"
+
+
+def s_unit_date(units: dict[str, dict[str, Any]], statement: dict[str, Any]) -> str:
+    unit = units[statement["unit"]]
+    return str(unit["slots"][statement["slot"]]["time"][:10])
+
+
+def mid(arc: dict[str, Any]) -> date:
+    a, b = date.fromisoformat(arc["start"]), date.fromisoformat(arc["end"])
+    return a + (b - a) / 2
+
+
+def to_minutes(text: str) -> int:
+    try:
+        hour, minute = (int(x) for x in str(text)[:5].split(":"))
+    except ValueError:
+        return 9 * 60
+    return hour * 60 + minute
+
+
+DAYCODE = {"MO": 0, "TU": 1, "WE": 2, "TH": 3, "FR": 4, "SA": 5, "SU": 6}
+
+
+def expand_rrule(rule: str, start: datetime, until: datetime) -> list[datetime]:
+    """Instances of the few rule forms G2 writes (DAILY/WEEKLY with BYDAY and INTERVAL, MONTHLY with BYDAY=nXX),
+    from `start` up to `until`, at the same local wall time."""
+    parts = dict(p.split("=", 1) for p in rule.split(";"))
+    interval = int(parts.get("INTERVAL", "1"))
+    minute = start.hour * 60 + start.minute
+    out: list[datetime] = []
+    day = start.date()
+    if parts["FREQ"] in ("DAILY", "WEEKLY"):
+        days = {DAYCODE[d] for d in parts.get("BYDAY", "").split(",") if d} or {day.weekday()}
+        week0 = day - timedelta(days=day.weekday())
+        while day <= until.date():
+            week = (day - timedelta(days=day.weekday()) - week0).days // 7
+            if day.weekday() in days and (parts["FREQ"] == "DAILY" or week % interval == 0):
+                out.append(rhythm.local(day, minute))
+            day += timedelta(days=1)
+    elif parts["FREQ"] == "MONTHLY":
+        code = parts.get("BYDAY", "1MO")
+        nth, weekday = int(code[:-2]), DAYCODE[code[-2:]]
+        month = 0
+        cursor = date(day.year, day.month, 1)
+        while cursor <= until.date():
+            if month % interval == 0:
+                first = cursor + timedelta(days=(weekday - cursor.weekday()) % 7)
+                hit = first + timedelta(weeks=nth - 1)
+                if hit.month == cursor.month and hit >= day:
+                    out.append(rhythm.local(hit, minute))
+            month += 1
+            cursor = date(cursor.year + cursor.month // 12, cursor.month % 12 + 1, 1)
+    return [o for o in out if o <= until]
+
+
+def build(world_dir: Path, data: Path, seed: int = SEED) -> dict[str, Any]:
+    world = world_mod.load(world_dir)
+    sealed = sealed_dir(data)
+    units = [json.loads(line) for line in (sealed / "specs-g2.jsonl").read_text().splitlines()]
+    led = Ledger(world, units, seed)
+    led.place_all()
+    orphans = led.drop_orphans()
+    led.top_up()
+    plan_supply = led.planned_supply()
+    # Rebalance before background lines: those would make every unit look fact-bearing and block demotion.
+    led.rebalance()
+    density = led.fill_density()
+    led.background()
+    led.select_script_days()
+    led.forbid()
+    closed = led.closed_world()
+    pilot = led.pilot()
+    for spec in units:
+        spec["slots"].sort(key=lambda s: s["slot"])
+    from wcatbench.datasets.memory_r3.specs import author_ids
+
+    author_ids(units, world, seed)
+    write_sealed(sealed / "specs.jsonl", "".join(json.dumps(u, ensure_ascii=False) + "\n" for u in units))
+    write_sealed(sealed / "ledger.jsonl", "".join(json.dumps(f, ensure_ascii=False) + "\n" for f in led.facts))
+    write_sealed(sealed / "closed-world.json", json.dumps(closed, indent=2))
+    q1 = external_q1(sealed)
+    supply = {"q1": q1, "planning_supply": plan_supply, "arcs": arc_marginals(led), "problems": led.problems}
+    write_sealed(sealed / "supply.json", json.dumps(supply, indent=2))
+    from wcatbench.datasets.memory_r3.specs import summary
+
+    return {
+        "q1": q1,
+        "planning_supply": plan_supply["rows"],
+        "problems": len(led.problems),
+        "problem_sample": led.problems[:15],
+        "pilot": pilot,
+        "versions": led.versions,
+        "orphans": orphans,
+        "density_fill": density,
+        "closed_world": {"keys": len(closed), "eligible": sum(1 for v in closed.values() if v["eligible"])},
+        "facts": len(led.facts),
+        "counts": summary(units),
+    }
+
+
+def arc_marginals(led: Ledger) -> dict[str, Any]:
+    """What the question picker needs per arc: key facts, buckets, accounts and the newest evidence date."""
+    units = led.units_by_id()
+    out: dict[str, Any] = {}
+    for fact in led.facts:
+        if not fact["key_eligible"] or fact["closed_world"]:
+            continue
+        arc = out.setdefault(
+            fact["arc"],
+            {"key_facts": 0, "buckets": Counter(), "accounts": Counter(), "shapes": Counter(), "newest": ""},
+        )
+        arc["key_facts"] += 1
+        arc["shapes"][fact["shape"]] += 1
+        for st in fact["statements"]:
+            unit = units[st["unit"]]
+            for bucket in bucket_of(unit):
+                arc["buckets"][bucket] += 1
+            arc["accounts"][unit["account"]] += 1
+            arc["newest"] = max(arc["newest"], unit["slots"][st["slot"]]["time"])
+    return {k: {kk: dict(vv) if isinstance(vv, Counter) else vv for kk, vv in v.items()} for k, v in out.items()}
+
+
+CHECKS_WORKTREE = Path("/home/leemour/Projects/AI/wcatbench-wt-r3-checks")
+
+
+def external_q1(sealed: Path) -> dict[str, Any]:
+    """Q1 is r3-checks' `questions.supply.supply_table` (lead ruling: one Q1). Imported once the branches are merged;
+    until then run in the r3-checks worktree on the sealed files just written."""
+    try:
+        from wcatbench.datasets.memory_r3.questions import (  # type: ignore[import-not-found,import-untyped,unused-ignore]
+            supply as checks_supply,
+        )
+    except ImportError:
+        code = (
+            "import json,sys;from pathlib import Path;from wcatbench.datasets.memory_r3.questions.supply import "
+            "supply_table as t;s=Path(sys.argv[1]);r=lambda n:[json.loads(x) for x in (s/n).read_text()"
+            ".splitlines()];print(json.dumps(t(r('ledger.jsonl'),r('specs.jsonl'))))"
+        )
+        done = subprocess.run(  # noqa: S603  # nosec B603
+            ["uv", "run", "python", "-c", code, str(sealed)],  # noqa: S607
+            cwd=CHECKS_WORKTREE,
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=False,
+        )  # nosec B603 B607
+        if done.returncode != 0:
+            return {
+                "id": "Q1",
+                "pass": False,
+                "problems": [f"r3-checks Q1 did not run: {done.stderr[-400:]}"],
+                "source": str(CHECKS_WORKTREE),
+            }
+        return dict(json.loads(done.stdout.strip().splitlines()[-1]), source=str(CHECKS_WORKTREE))
+    units = [json.loads(line) for line in (sealed / "specs.jsonl").read_text().splitlines()]
+    facts = [json.loads(line) for line in (sealed / "ledger.jsonl").read_text().splitlines()]
+    return dict(checks_supply.supply_table(facts, units), source="module")
