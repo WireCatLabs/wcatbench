@@ -857,6 +857,28 @@ def describe_wcat_build():
             build.build(world["native"])
         assert ",failed," in (tmp_path / "store" / "status.csv").read_text()
 
+    def it_keeps_a_notes_tag_review_exit_as_a_finding_and_nothing_else(
+        world: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        def tagged(reasons: list[str]) -> Any:
+            def run(argv: list[str], **_: Any) -> Any:
+                if "folders" in argv:
+                    item = {"imported": 3, "failed": [{"reason_id": r} for r in reasons]}
+                    return SimpleNamespace(stdout=json.dumps({"item": item}), stderr="", returncode=1)
+                return FakeCli()(argv)
+
+            return run
+
+        monkeypatch.setattr(stores_.subprocess, "run", tagged(["tag-review.required"]))
+        build = stores_.R3WcatBuild(tmp_path / "store", tmp_path / "wcat", tmp_path / "bin", tmp_path / "node")
+        built = build.build(world["native"])
+        assert list(built["findings"]) == ["notes-tag-review"]
+        assert len(built["findings"]["notes-tag-review"]["steps"]) == 1
+        monkeypatch.setattr(stores_.subprocess, "run", tagged(["tag-review.required", "parse.failed"]))
+        other = stores_.R3WcatBuild(tmp_path / "other", tmp_path / "wcat", tmp_path / "bin", tmp_path / "node")
+        with pytest.raises(stores_.PermanentError):
+            other.build(world["native"])
+
 
 def describe_store_reading():
     def it_reads_office_files_mail_zips_and_transcripts_as_text(tmp_path: Path):

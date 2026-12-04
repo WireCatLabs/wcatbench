@@ -145,7 +145,9 @@ class R3WcatBuild:
                     continue
                 row = self.entry(native, entry)
                 steps.append({"id": ident, **row})
-                ok = row["exit"] == 0 and not row.get("error")
+                ok = (row["exit"] == 0 or bool(row.get("known"))) and not row.get("error")
+                if row.get("known"):
+                    logger.warning("wcat-b import {}: {} ({})", ident, row["known"], KNOWN[row["known"]])
                 writer.writerow(
                     [ident, "done" if ok else "failed", json.dumps(row)[:500], datetime.now(UTC).isoformat()]
                 )
@@ -160,6 +162,13 @@ class R3WcatBuild:
             "records_expected": sum(len(e.get("records") or []) for e in entries),
             "steps": steps,
             "seconds": round(time.perf_counter() - started, 1),
+            "findings": {
+                name: {
+                    "why": KNOWN[name],
+                    "steps": [s.get("id") or s.get("step") for s in steps if s.get("known") == name],
+                }
+                for name in sorted({str(s["known"]) for s in steps if s.get("known")})
+            },
             "bytes": sum(p.stat().st_size for p in self.root.rglob("*") if p.is_file() and not p.is_symlink()),
             "at": datetime.now(UTC).isoformat(),
             # The frozen install's own record of every CLI version (r3-export's pins.json), kept with the store.
@@ -182,6 +191,7 @@ class R3WcatBuild:
         total = sum(spent)
         if not finished:
             return {"exit": code, "runs": runs, "seconds": round(total, 1), "error": "repeat_until not met"}
+        known = known_condition(code, reply)
         return {
             "exit": code,
             "runs": runs,
@@ -189,7 +199,8 @@ class R3WcatBuild:
             "kind": entry.get("kind"),
             "records": len(entry.get("records") or []),
             "reported": reported_count(reply),
-            "error": str(reply.get("error") or "")[:300] if code else "",
+            "error": str(reply.get("error") or "")[:300] if code and not known else "",
+            **({"known": known} if known else {}),
         }
 
     def embed(self, native: Path, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -224,10 +235,12 @@ class R3WcatBuild:
                 item = item_of(reply)
                 parts: list[dict[str, Any]] = [item, *(v for v in item.values() if isinstance(v, dict))]
                 left = sum(int(p["left"]) for p in parts if isinstance(p.get("left"), int | float))
-                if code:
+                known = known_condition(code, reply)
+                if code and not known:
                     raise PermanentError(f"wcat {' '.join(command[:3])} exited {code}: {json.dumps(reply)[:300]}")
                 if not left:
-                    out.append({"step": " ".join(command[:-2]), "runs": runs, "last_seconds": seconds})
+                    step = {"step": " ".join(command[:-2]), "runs": runs, "last_seconds": seconds}
+                    out.append(step | ({"exit": code, "known": known} if known else {}))
                     break
             else:
                 raise PermanentError(f"wcat {' '.join(command[:3])} still had work left after {EMBED_RUNS} runs")
@@ -282,6 +295,23 @@ def done_entries(status: Path) -> set[str]:
 
 
 COUNT_KEYS = ("imported", "added", "records", "messages", "created", "count", "total", "inserted")
+
+# Non-zero exits of the contestant as shipped that leave the store complete. Each is a WireCat finding, kept in
+# built.json and never fixed by hand; every other non-zero exit stays fatal.
+TAG_REVIEW = "tag-review.required"
+KNOWN = {
+    "notes-tag-review": "WireCat finding (files-cli 0.6.8): `files sync` exits 1 with tag-review.required when vault "
+    "tags differ only by case or form (Easter/easter, repair/repairs); the notes are stored, the tags wait for "
+    "review (r3-export 2f93ccb)",
+}
+
+
+def known_condition(code: int, reply: dict[str, Any]) -> str:
+    """The KNOWN name of a non-zero exit whose only failure reasons are a known condition, else ""."""
+    found = reply.get("item")
+    item: dict[str, Any] = found if isinstance(found, dict) else {}
+    failed = {str(f.get("reason_id") or f.get("code")) for f in item.get("failed") or [] if isinstance(f, dict)}
+    return "notes-tag-review" if code and failed and failed <= {TAG_REVIEW} else ""
 
 
 def reported_count(reply: dict[str, Any]) -> int | None:
