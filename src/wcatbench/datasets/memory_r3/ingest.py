@@ -46,6 +46,8 @@ EXPECTED = {
     "slack-search-all": "DEV-S2, pins 3.10.21/3.10.23 only: `wcat search all` leaves Slack out; "
     "in since cli-core 3.12.10",
     "call-no-text": "DEV-C: a call has no text; I1 counts it, the text check skips it",
+    "notes-tag-review": "WireCat finding (files-cli 0.6.8): `files sync` exits 1 with tag-review.required when vault "
+    "tags differ only by case or form (Easter/easter, repair/repairs); the notes are stored, the tags wait for review",
     "calendar-all-day": "an all-day event (DATE, no zone) is stored at midnight in the machine's zone, not London's",
 }
 PEER_PREFIX = {
@@ -221,6 +223,7 @@ def run_imports(inputs: Inputs, root: Path, engines: Path | None) -> tuple[Profi
                 "error": (last.reply.get("error") or {}).get("message"),
                 "skipped": item.get("skipped") or [],
                 "warnings": item.get("warnings") or [],
+                "failed": sorted({str(f.get("reason_id") or f.get("code")) for f in item.get("failed") or []}),
             }
         )
     return profile, log
@@ -234,6 +237,7 @@ def reported_count(item: dict[str, Any]) -> Any:
     return messages.get("new", messages.get("messages")) if isinstance(messages, dict) else None
 
 
+TAG_REVIEW = "tag-review.required"
 MEDIA_ROW = re.compile(r"\s*‎?(?:<Media omitted>|<attached: )")
 
 
@@ -279,7 +283,11 @@ def match(inputs: Inputs, stored: dict[tuple[str, ...], Row]) -> list[dict[str, 
             row = stored.get(key)
             if row is None and record["kind"] == "calendar" and len(key) == 2:
                 # cli-core >= 3.12.8 expands a series: its master is stored as its first instance, `uid/<start UTC>`.
-                first = at(record["timestamp"]).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+                # An all-day series keeps its DATE: the first instance sits at UTC midnight of the local day.
+                if pick(record, "all_day"):
+                    first = f"{local(record['timestamp']):%Y-%m-%d}T00:00:00.000Z"
+                else:
+                    first = at(record["timestamp"]).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z")
                 key = ("event", f"{key[1]}/{first}")
                 row = stored.get(key)
             if record["kind"] == "transcript" and record.get("sub") == "zoom":
@@ -438,7 +446,10 @@ def count_rows(
 
 
 def i1(lines: list[dict[str, Any]], log: list[dict[str, Any]], counts: list[dict[str, Any]]) -> dict[str, Any]:
-    problems: list[Any] = [e for e in log if e["exit"] != 0 or e["warnings"] or e["skipped"]]
+    refused = [e for e in log if e["exit"] != 0 and e["failed"] and set(e["failed"]) <= {TAG_REVIEW}]
+    for entry in refused:
+        entry["expected"] = "notes-tag-review"
+    problems: list[Any] = [e for e in log if (e["exit"] != 0 and e not in refused) or e["warnings"] or e["skipped"]]
     problems += [{"why": "stored rows differ from records", **c} for c in counts if not c["ok"]]
     problems += [
         {"id": x["id"], "kind": x["kind"], "why": "not in store"}
