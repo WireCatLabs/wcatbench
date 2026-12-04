@@ -23,12 +23,12 @@ DOMAIN_NAMES = ("work", "private")
 # §6.1 name-typo minimums were written for the design's sets (154 held-out, 70 dev questions); they scale to a set.
 DESIGN_QUESTIONS = {"heldout": 154, "dev": 70}
 FORMS = {"keywords": 0.20, "dictation": 0.20, "vague": 0.10, "sentence": 0.50}
-# Minimum shares per set (§6.1); the picker assigns a little above each so the error pass can drop one.
+# Minimum shares per set (§6.1); the picker assigns a little above each so the error pass can drop one. §6.1's
+# two_asks flag is gone (lead 2026-12-04): a key covered one ask of two in the pilot dry run, so one ask per question.
 FLAG_SHARES = {
     "no_source": 0.72,
     "typo": 0.27,
     "misremembered": 0.06,
-    "two_asks": 0.05,
     "two_meaning": 0.05,
     "relative_date": 0.16,
     "judgement": 0.10,

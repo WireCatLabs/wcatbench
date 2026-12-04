@@ -34,6 +34,7 @@ FORM_RULES = """Forms:
 - dictation: one long run-on sentence with no punctuation, as speech-to-text writes it
 - vague: a loose fragment or two, unsure, half a thought ("that thing with the boiler guy... when was it")
 - sentence: one or two ordinary sentences
+Every question asks one thing: no second question, no "and was that settled" or "and is it still on" tacked on.
 Flags:
 - no_source: do not name the app, chat, mailbox, file or the kind of record
 - relative_date: place the time relative to today so it points to one period only ("last month", "a couple of
@@ -41,7 +42,6 @@ Flags:
   autumn, so "last autumn" could be either one. A month name alone only within the last 11 months; older, add the
   year ("September 2025")
 - judgement: ask for a judgement on top of the fact ("am I free", "is it on track", "should I chase")
-- two_asks: two questions in one, both about this fact or its arc
 - two_meaning: use the given word in the sense of this arc ("launch", say), not its other sense
 - typo, misremembered: ignore here; a later pass adds them"""
 

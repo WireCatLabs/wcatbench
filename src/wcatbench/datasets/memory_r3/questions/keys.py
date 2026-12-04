@@ -243,8 +243,6 @@ def key_for(data: Round, item: dict[str, Any]) -> dict[str, Any]:
         rules.append("Every listed item is required; an extra item not in the key is wrong.")
     if v3 == "judgement on top of facts":
         rules.append("Score the fact the judgement rests on; any judgement consistent with it counts.")
-    if item.get("flags", {}).get("two_asks"):
-        rules.append("The question asks two things; both parts are needed.")
     profile_ = item.get("profile") or profile(data, fact)
     return {
         "id": item["id"],

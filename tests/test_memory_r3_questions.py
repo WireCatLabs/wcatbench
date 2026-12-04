@@ -361,6 +361,22 @@ def describe_answer_leak_gate() -> None:
         assert pipeline.replace(root, "dev", 7)["rejected"] == len(keys)
         assert pipeline.finalize(root, "dev")["dropped_by_leak_gate"] == len(keys)
 
+    def it_rejects_a_question_that_asks_two_things_unless_its_type_is_composite(done: dict[str, Any]) -> None:
+        root = done["root"]
+        folder = pipeline.set_dir(root, "dev")
+        items = [i for i in pipeline.items_of(root, "dev") if not i.get("variant_of")]
+        single = next(i for i in items if i["v3_type"] not in pipeline.COMPOSITE | {"unanswerable"})
+        final = json.loads((folder / "errors.json").read_text())
+        final[single["id"]] = "Who led the onboarding, and had that been settled?"
+        composite = next((i for i in items if i["v3_type"] in pipeline.COMPOSITE), None)
+        if composite:
+            final[composite["id"]] = "Who came to the dinner and who paid for it?"
+        (folder / "errors.json").write_text(json.dumps(final))
+        assert pipeline.errors(root, "dev", done["stub"])["two_asks_rejected"] == 1
+        data = Round.load(root / "corpus" / "1x", root / "sealed")
+        assert single["id"] not in {k["id"] for k in pipeline.build_keys(data, root, "dev")}
+        assert pipeline.replace(root, "dev", 7)["rejected"] >= 1
+
     def it_replaces_a_question_once_when_its_variants_are_flagged_too(done: dict[str, Any]) -> None:
         root = done["root"]
         folder = pipeline.set_dir(root, "dev")

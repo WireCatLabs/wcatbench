@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import json
 import random
+import re
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -148,7 +149,20 @@ def errors(root: Path, part: str, caller: writer.Caller = writer.call) -> dict[s
         )
         final |= {i["id"]: got.get(i["id"], drafts[i["id"]]) for i in batch}
     save(folder / "errors.json", final, private(part))
-    return {"set": part, "with_errors": len(needs), "final": len(final)}
+    double = sorted(
+        i["id"] for i in items if i["id"] in final and i["v3_type"] not in COMPOSITE and TWO_ASKS.search(final[i["id"]])
+    )
+    save(folder / "two-asks.json", double, private(part))
+    return {"set": part, "with_errors": len(needs), "final": len(final), "two_asks_rejected": len(double)}
+
+
+# One ask per question (lead 2026-12-04). A composite type's one key covers its whole ask, so it may join parts.
+COMPOSITE = {"list or aggregation", "multi-hop across sources"}
+TWO_ASKS = re.compile(
+    r"\?.*\w.*\?|\band (?:had|has|have|did|does|do|was|were|is|are|can|could|should|will|would|"
+    r"who|when|where|what|which|how|why)\b",
+    re.I,
+)
 
 
 def _has_errors(item: dict[str, Any]) -> bool:
@@ -161,6 +175,8 @@ def build_keys(data: Round, root: Path, part: str) -> list[dict[str, Any]]:
     drafts: dict[str, str] = load_json(folder / "draft.json", {})
     final: dict[str, str] = load_json(folder / "errors.json", {})
     rejected = set(load_json(folder / "rejected.json", []))
+    double = {base_id(q) for q in load_json(folder / "two-asks.json", [])}
+    rejected |= {q for q in final if base_id(q) in double}
     out = []
     for item in items_of(root, part):
         if item["id"] not in final or item["id"] in rejected:
@@ -350,7 +366,8 @@ def base_id(qid: str) -> str:
 
 
 def replace(root: Path, part: str, seed: int) -> dict[str, Any]:
-    """Questions whose 1x audit found a real second answer, or that the answer-leak gate dropped, are rejected; a spare
+    """Questions whose 1x audit found a real second answer, that the answer-leak gate dropped, or that ask two things
+    (the error pass's two-asks.json) are rejected; a spare
     fact of the same type, from a spare arc, takes each one's place in the plan (a held-out arc never lends a fact to
     dev, and the reverse)."""
     data = round_data(root)
@@ -364,6 +381,7 @@ def replace(root: Path, part: str, seed: int) -> dict[str, Any]:
     # variant as an item, and replacing variants one by one gave one bad question up to four replacements.
     flagged = {base_id(q) for q, r in verdicts.items() if r.get("problem") and not r.get("alternative_is_wrong")}
     flagged |= {base_id(q) for q, r in leaked.items() if r.get("dropped")}
+    flagged |= {base_id(q) for q in load_json(folder / "two-asks.json", [])}
     bad = [q for q in by_id if q == base_id(q) and q in flagged and q not in rejected]
     parts = load_json(root / "sealed" / "partition.json", {})
     used = {i.get("fact") for i in items}
