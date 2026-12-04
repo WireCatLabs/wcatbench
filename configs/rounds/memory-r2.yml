@@ -221,7 +221,7 @@ g0:
   agent.model: gpt-5.6-terra
   agent.provider: openai-codex
   prompt.version: r2-1
-  prompt.sha256: 68351946429e17415b2ef01155bbed768e63bb3e077706cfc34fe7b164e3b2c7
+  prompt.sha256: aa128d4d87099cbca539ed330ba103715f004a3f0c48739a6f44dd7286d84fc7
   tz: Europe/Moscow
   judges.claude_model: opus
   judges.gpt_model: gpt-5.6-terra
@@ -664,8 +664,9 @@ amendments:
       store's user.json, never an argument; the key is read from the keyring in-process and reaches the CLI on the host
       only. The skill is getzep/zep-context-plugin plugins/zep-context/skills/zep-context at e33b6d7e, byte for byte;
       its write tools (add_memory) and shared-graph tools (list_graphs, search_graph_in) are refused by the relay, and
-      the tool sentence says its tools run as `zep <tool>`. Output is plain text: each fact with its uuid, valid_at
+      the tool sentence says its tools run as `zep <tool>` and names the five read tools, as an MCP client lists a
+      connection's tools (list_graphs is not offered). Output is plain text: each fact with its uuid, valid_at
       (invalid_at when set) and source episode uuids; each episode with its uuid and reference time; the auto scope
-      prints Zep's Context Block as returned. Dates print as Zep stores them, in UTC (an episode at 13:18Z holds a message stamped 16:18 Moscow time), as graphiti-a's do; a record between 00:00 and 03:00 Moscow time prints the day before. The first pilot (family rivals-zep-b) ran with the API's page size and is superseded by rivals-zep-b2. `zep` counts as a memory CLI, which changes counting_sha256 (5d9196d8… to
-      6be61494…); the new tool sentence changes prompt.sha256 from eaad3cc0… to 68351946…; every other row's prompt
+      prints Zep's Context Block as returned. Dates print as Zep stores them, in UTC (an episode at 13:18Z holds a message stamped 16:18 Moscow time), as graphiti-a's do; a record between 00:00 and 03:00 Moscow time prints the day before. The first pilot (family rivals-zep-b) ran with the API's page size; the second (rivals-zep-b2, prompt.sha256 68351946…) had a tool sentence that did not name the tools, and both sessions spent a call on the refused list_graphs, the skill's shared-graph step. Both are superseded by rivals-zep-b3. `zep` counts as a memory CLI, which changes counting_sha256 (5d9196d8… to
+      6be61494…); the new tool sentence changes prompt.sha256 from eaad3cc0… to aa128d4d…; every other row's prompt
       text is byte for byte the same.

@@ -126,10 +126,12 @@ TOOL_SENTENCE = {
     # zepctl reads a user graph by the uuid Zep assigned at build time; the hash covers the template with `{user}`.
     "supermemory": f"Мои {KINDS_LIST} — в Supermemory (команда `supermemory`).",
     "zep": f"Мои {KINDS_LIST} — в памяти Zep (команда `zepctl`, мой пользователь `{{user}}`).",
-    # Zep's skill names its Context MCP tools (`search_graph`), which its read CLI runs as `zep search_graph` (AM-23).
+    # Zep's skill names its Context MCP tools, which its read CLI runs as `zep search_graph`; the sentence lists the
+    # five an MCP client would show for a read-only connection with no shared graphs (AM-23).
     "zep-context": (
-        f"Мои {KINDS_LIST} — в памяти Zep (команда `zep`; инструменты Zep Context вызываются как `zep <инструмент>`, "
-        "например `zep search_graph`)."
+        f"Мои {KINDS_LIST} — в памяти Zep (команда `zep`). Инструменты Zep Context вызываются как `zep <инструмент>`, "
+        "доступны только эти: `search_graph`, `get_user_summary`, `get_node_neighbors`, `get_subgraph`, "
+        "`list_episodes`."
     ),
     "memory-bank": (
         f"Мои {KINDS_LIST} — в Memory Bank: папка `memory-bank/`, как с ней работать, сказано в `AGENTS.md`."

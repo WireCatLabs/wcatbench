@@ -132,4 +132,7 @@ def describe_zep_b():
     def it_names_the_tool_and_how_its_skill_tools_run(tmp_path):
         row = ROWS["zep-b"]
         assert row.skill
-        assert "`zep search_graph`" in prompt_for(row, "вопрос")
+        prompt = prompt_for(row, "вопрос")
+        assert "`zep <инструмент>`" in prompt
+        assert all(f"`{tool}`" in prompt for tool in zep.CONTEXT_READS)
+        assert "list_graphs" not in prompt
