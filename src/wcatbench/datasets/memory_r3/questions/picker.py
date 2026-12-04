@@ -4,6 +4,7 @@ arc), given a type, a form and flags, and the unanswerable items are built from 
 
 from __future__ import annotations
 
+import functools
 import math
 import random
 from collections import Counter, defaultdict
@@ -13,7 +14,7 @@ from typing import Any
 from wcatbench.datasets.memory_r3.questions import keys as qkeys
 from wcatbench.datasets.memory_r3.questions import sets as qsets
 from wcatbench.datasets.memory_r3.questions import text
-from wcatbench.datasets.memory_r3.questions.data import Round
+from wcatbench.datasets.memory_r3.questions.data import Round, visible_text
 
 ARC_CAP = 3
 MIN_ARCS = {"heldout": 52, "dev": 25}
@@ -246,6 +247,48 @@ def partition(
     return parts, needs
 
 
+STATUS_WORDS = (
+    "confirmed", "pencilled", "provisional", "booked", "agreed", "signed off", "approved", "pending", "on hold",
+    "postponed", "in progress", "drafted", "finalised", "live",
+)  # fmt: skip
+
+
+class Answered:
+    """A look-alike question must have no answer in any record (pilot dry run 2026-12-04: the ledger gave the
+    August intake no stage, but a record called it "pencilled in"). A record that names the subject and holds the
+    attribute's name, any value the ledger gives that attribute for any subject, the lure's forms, or for a stage or
+    status a common status word, answers it."""
+
+    def __init__(self, data: Round) -> None:
+        self.data = data
+        self.known: dict[str, set[str]] = defaultdict(set)
+        for fact in data.ledger:
+            forms = (g[0] for g in text.forms_of(fact.get("value") or {}, data.names))
+            self.known[str(fact.get("attribute"))] |= {f for f in forms if not text.weak(f)}
+        self.bodies = [visible_text(r) for r in data.corpus]
+        self.lower = [b.lower() for b in self.bodies]
+        self.mentions: dict[str, list[tuple[str, set[str]]]] = {}
+
+    def about(self, subject: str) -> list[tuple[str, set[str]]]:
+        if subject not in self.mentions:
+            names = [n.lower().removeprefix("the ") for n in self.data.subject_names(subject)]
+            self.mentions[subject] = [
+                (body, set(text.stems(body)))
+                for body, low in zip(self.bodies, self.lower, strict=True)
+                if any(n in low for n in names)
+            ]
+        return self.mentions[subject]
+
+    @functools.cache  # noqa: B019  # one instance per pick call
+    def __call__(self, subject: str, attribute: str) -> bool:
+        """The lure's forms are among the attribute's ledger forms, so the answer depends on these two only."""
+        forms = {attribute.replace("_", " "), *self.known.get(attribute, ())}
+        if "stage" in attribute or "status" in attribute:
+            forms |= set(STATUS_WORDS)
+        ordered = sorted(forms)
+        return any(text.holds(body, ordered, stems) for body, stems in self.about(subject))
+
+
 def unanswerable(
     data: Round,
     arcs: list[str],
@@ -262,6 +305,7 @@ def unanswerable(
         attributes[str(fact.get("subject"))].add(str(fact.get("attribute")))
     common = [a for a, _ in Counter(str(f.get("attribute")) for f in data.ledger).most_common(30)]
     options: dict[str, list[dict[str, Any]]] = {f: [] for f in qkeys.FLAVOURS}
+    answered = Answered(data)
     for arc in arcs:
         facts = [f for f in data.ledger if str(f.get("arc")) == arc and f.get("partition") != "background"]
         for subject in sorted({str(f.get("subject")) for f in facts}):
@@ -271,6 +315,8 @@ def unanswerable(
                 look = str(other.get("subject"))
                 if look in looks and str(other.get("arc")) not in closed and str(other.get("attribute")) not in have:
                     forms = [g[0] for g in text.forms_of(other.get("value") or {}, data.names)]
+                    if answered(subject, str(other.get("attribute"))):
+                        continue
                     options["lookalike"].append(
                         {
                             "arc": arc,

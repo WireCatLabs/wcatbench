@@ -224,6 +224,12 @@ def describe_audit_input() -> None:
         assert used <= audit.CAP_TOKENS
         assert all(len(p["text"]) <= 2 * audit.WINDOW for p in pieces)
 
+    def it_tells_the_auditor_the_rounds_today(tmp_path: Path) -> None:
+        root = make_round(tmp_path / "r")["root"]
+        data = Round.load(root / "corpus" / "1x", root / "sealed")
+        key = {"id": "q1", "text": "last month's quote", "subject": "s_kitchen", "value_forms": [], "answerable": True}
+        assert audit.prompt(data, gate.index(data), key)[0].startswith("Today is Monday 30 November 2026")
+
 
 def describe_supply_for_the_generator() -> None:
     def it_takes_the_ledger_and_units_only(tmp_path: Path) -> None:
@@ -238,6 +244,17 @@ def describe_picker() -> None:
     def it_keeps_dev_and_spare_arcs_when_heldout_is_greedy() -> None:
         assert picker.arc_caps(100) == {"heldout": 65, "dev": 25, "spare": 10}
         assert picker.arc_caps(7) == {"heldout": 4, "dev": 2, "spare": 1}
+
+    def it_drops_a_lookalike_question_that_a_record_answers(tmp_path: Path) -> None:
+        paths = make_round(tmp_path / "r", size="10x")
+        data = Round.load(paths["size_dir"], paths["sealed"])
+        assert not picker.Answered(data)("s_dinner", "venue")
+        said = ADDED | {"id": "d1d1d1d1d1", "text": "The club dinner venue is the Old Mill this year."}
+        append_record(paths["size_dir"], said)
+        data = Round.load(paths["size_dir"], paths["sealed"])
+        assert picker.Answered(data)("s_dinner", "venue")
+        specs = picker.unanswerable(data, ["a_04"], 20, Counter(), 7)
+        assert ("s_dinner", "venue") not in {(s["subject"], s["attribute"]) for s in specs}
 
     def it_finds_lookalike_subjects_through_their_projects(tmp_path: Path) -> None:
         paths = make_round(tmp_path / "r")

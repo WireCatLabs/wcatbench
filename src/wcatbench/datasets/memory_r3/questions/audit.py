@@ -12,13 +12,14 @@ import tiktoken
 
 from wcatbench.datasets.archive_round.world import parse
 from wcatbench.datasets.memory_r3.questions import text
-from wcatbench.datasets.memory_r3.questions.data import Round, visible_text
+from wcatbench.datasets.memory_r3.questions.data import AS_OF_LINE, Round, visible_text
 
 WINDOW = 400
 TOP = 30
 CAP_TOKENS = 30_000
 
-PROMPT = """You check an answer key for a memory benchmark built on a fictional person's archive. Below are a question
+PROMPT = """{as_of} Read every relative date in the question from today.
+You check an answer key for a memory benchmark built on a fictional person's archive. Below are a question
 the person asked, the key a judge will score against, the judge's rules, and snippets from the archive: the records a
 keyword search ranks highest for the question and every record about the same subject.
 
@@ -92,6 +93,7 @@ def snippets(data: Round, bm25: text.Bm25, key: dict[str, Any]) -> tuple[list[di
 def prompt(data: Round, bm25: text.Bm25, key: dict[str, Any]) -> tuple[str, int]:
     pieces, tokens = snippets(data, bm25, key)
     body = PROMPT.format(
+        as_of=AS_OF_LINE,
         unanswerable=UNANSWERABLE_NOTE if not key.get("answerable", True) else "",
         question=key.get("text"),
         answer=key.get("answer"),
