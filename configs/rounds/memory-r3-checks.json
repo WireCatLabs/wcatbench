@@ -30,6 +30,10 @@
   "GV2": {"alpha": 0.05, "bonferroni": true, "min_n": 15},
   "A3": {"min_distractors": 10},
   "A4": {"hard": {"money": [0.01, 5000000], "count": [0, 100000], "duration_s": [1, 86400]}},
+  "amendments": [
+    {"date": "2026-12-04", "check": "N1", "change": "a text or date value in an added record fails only with the key's subject (name or alias) in the same sentence or the value in the record's title; other matches are a reported count per key (held-out keys as one total)", "reason": "pilot round 9: all 8 hits were short generic phrases ('in progress', 'first interviews') in two arc-less 10x documents that never state the value for the subject; same rule as A1 (db09d2d)", "before_full_1x_write": true},
+    {"date": "2026-12-04", "check": "N4", "change": "added records count between a key's statements only in the key's own conversation: the same thread id when the statements share a thread (Slack thread_ts, mail thread), else the same chat on a day a statement was made", "reason": "pilot round 9: f0172's statements sit on different days of a busy Slack channel, and 9 added channel messages on other days are ordinary 10x growth, not records inside the key's conversation", "before_full_1x_write": true}
+  ],
   "N1": {"embedding_threshold": 0.88, "embedding_top_k": 5, "model": "/home/leemour/.cache/wirecat-bench/tracker-meaning/models-e5-small/models/text/e5-small", "why": "multilingual-e5-small scores unrelated English sentences at about 0.73-0.80 (probe 2026-12-04), so the screen sends only the closest added records per key fact to the auditor"},
   "B1": {"max_rank1": 0.25, "max_top5": 0.50, "max_rare_overlap": 0.40, "rare_share": 0.01, "rewrite_cap": 0.20},
   "Q1": {

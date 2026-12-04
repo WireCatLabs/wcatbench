@@ -222,6 +222,34 @@ def describe_nesting() -> None:
         append_record(nested["size_dir"], added)
         assert any("ffffffffff" in p for p in problems("N1", nested))
 
+    def it_n1_reports_a_bare_date_away_from_its_subject_and_fails_it_beside_it(nested: dict[str, Path]) -> None:
+        apart = record("fafafafa01", "the boiler is fine now. Separately, lunch on 14 March?", size="10x")
+        append_record(nested["size_dir"], apart | {"unit": "u-message-998"})
+        out = run("N1", nested)
+        assert not [p for p in out["problems"] if "fafafafa01" in p]
+        assert out["value"]["weak_text_hits (reported)"] >= 1
+        beside = record("fafafafa02", "the boiler visit is on 14 March after all", size="10x")
+        append_record(nested["size_dir"], beside | {"unit": "u-message-997"})
+        assert any("fafafafa02" in p for p in problems("N1", nested))
+
+    def it_n4_counts_only_added_records_on_a_statement_day_in_an_unthreaded_chat(nested: dict[str, Path]) -> None:
+        first = next(r for r in read_corpus(nested["size_dir"]) if r["id"] == evidence(nested, "f_04"))
+        second = first | {
+            "id": "fbfbfbfb01",
+            "slot": 9,
+            "timestamp": "2025-03-29T18:00:00+00:00",
+            "text": "still 14 March",
+        }
+        for folder in (nested["root"] / "corpus" / "1x", nested["size_dir"]):
+            append_record(folder, second)
+        with (nested["sealed"] / "tags.jsonl").open("a") as tags:
+            tags.write(json.dumps({"record": "fbfbfbfb01", "fact": "f_04", "role": "confirms"}) + "\n")
+        chatter = first | {"unit": "u-message-996", "size": "10x", "text": "anyone for coffee"}
+        append_record(nested["size_dir"], chatter | {"id": "fbfbfbfb02", "timestamp": "2025-03-28T12:00:00+00:00"})
+        assert not problems("N4", nested)
+        append_record(nested["size_dir"], chatter | {"id": "fbfbfbfb03", "timestamp": "2025-03-29T17:00:00+00:00"})
+        assert any("f_04: 1 added" in p for p in problems("N4", nested))
+
     def it_n3_finds_a_record_after_the_as_of_date(nested: dict[str, Path]) -> None:
         append_record(
             nested["size_dir"], record("abababab01", "see you", timestamp="2026-12-02T10:00:00+00:00", size="10x")
