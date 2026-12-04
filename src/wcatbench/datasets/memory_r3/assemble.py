@@ -206,7 +206,8 @@ class Assembler:
             "sub": spec["sub"],
             "account": spec["account"],
             "timestamp": slot["time"],
-            "text": text,
+            # The writer's long dash sat in evidence more than in other text (a GV-1 style n-gram); people type "-".
+            "text": text.replace(" — ", " - ").replace("—", "-") if writer != "script" else text,
             "author": author,
             "author_id": slot["author"],
             "source": source,
