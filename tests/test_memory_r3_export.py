@@ -166,5 +166,5 @@ def test_every_native_file_imports_offline_with_its_records_text_and_times(data:
     by_kind = results["I1"]["value"]["by_kind"]
     assert results["I1"]["pass"], results["I1"]["problems"]
     assert results["T1"]["pass"], results["T1"]["problems"]
-    assert by_kind["calendar/work"]["expected_missing"] == 1
+    assert by_kind["calendar/work"]["expected_missing"] == (1 if TOOLS.name == "wcat-3.10.21" else 0)
     assert by_kind["document/drive"]["found"] == 7
