@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 
 from wcatbench.core.types import Outcome, Usage
+from wcatbench.datasets.memory_r3 import runner as runner_
 from wcatbench.pipeline import memory_r2, memory_r2_calls, memory_r2_canary
 from wcatbench.pipeline import memory_r3 as r3
 from wcatbench.pipeline import memory_r3_calls as calls3
@@ -299,6 +300,51 @@ def describe_human_agreement():
         run = {"claude": {("r", "q"): {"verdict": "correct"}}, "gpt": {("r", "q"): {"verdict": "correct"}}}
         wrong = {"claude": {("r", "q"): {"verdict": "wrong"}}, "gpt": {("r", "q"): {"verdict": "wrong"}}}
         assert report3.mean_correct([run, wrong, run]) == {("r", "q"): pytest.approx(2 / 3)}
+
+
+def describe_import_entries():
+    entry = {"command": ["wcat", "import", "{profile}", "{path}"], "profile": "work", "path": "mail/work.mbox"}
+
+    def it_fills_the_placeholders_and_keeps_the_cli_name():
+        assert runner_.filled(entry) == ["wcat", "import", "work", "/native/mail/work.mbox"]
+        assert stores_.dispatched(runner_.filled(entry)) == ["import", "work", "/native/mail/work.mbox"]
+        assert stores_.dispatched(["tg", "x"]) == ["tg", "x"]
+
+    def it_repeats_until_the_reply_says_done_or_the_limit():
+        replies = iter([{"item": {"left": 2}}, {"item": {"left": 0}}])
+        until = {**entry, "repeat_until": {"left": 0}}
+        assert runner_.repeated(until, lambda _c: (0, next(replies)))[2:] == (2, True)
+        assert runner_.repeated({**until, "max_runs": 3}, lambda _c: (0, {"item": {"left": 1}}))[2:] == (3, False)
+        assert runner_.repeated(until, lambda _c: (1, {}))[2:] == (1, True)
+        assert runner_.repeated(entry, lambda _c: (0, {"item": "text"}))[2:] == (1, True)
+
+    def it_runs_an_export_profile_entry_in_its_jail(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        seen: list[list[str]] = []
+
+        def fake(argv: list[str], **_: Any) -> Any:
+            seen.append(argv)
+            left = 0 if len(seen) > 1 else 1
+            return SimpleNamespace(stdout=f'progress\n{{"item": {{"left": {left}}}}}', stderr="", returncode=0)
+
+        monkeypatch.setattr(runner_.subprocess, "run", fake)
+        profile = runner_.Profile(tmp_path / "p", tmp_path, engines=tmp_path)
+        calls = profile.entry({**entry, "repeat_until": {"left": 0}})
+        assert [c.reply for c in calls] == [{"item": {"left": 1}}, {"item": {"left": 0}}]
+        assert seen[0][-5:] == ["--wcat-dispatch", "import", "work", "/native/mail/work.mbox", "--json"]
+        assert profile.query("select 1") == []
+        with pytest.raises(ValueError, match="not a WireCat CLI"):
+            profile.argv(["rm", "-r"])
+        monkeypatch.setattr(
+            runner_.subprocess, "run", lambda *_a, **_k: SimpleNamespace(stdout="{}", stderr="", returncode=0)
+        )
+        with pytest.raises(RuntimeError, match="still not done after 2 runs"):
+            profile.entry({**entry, "repeat_until": {"left": 0}, "max_runs": 2})
+
+    def it_reports_a_build_entry_that_never_finishes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        build = stores_.R3WcatBuild(tmp_path, tmp_path, tmp_path, tmp_path)
+        monkeypatch.setattr(build, "run", lambda _n, _a: (0, {"item": {"left": 1}}, 0.5))
+        row = build.entry(tmp_path, {**entry, "repeat_until": {"left": 0}, "max_runs": 2})
+        assert row == {"exit": 0, "runs": 2, "seconds": 1.0, "error": "repeat_until not met"}
 
 
 def describe_sealed_sets():
