@@ -16,8 +16,21 @@ from wcatbench.datasets.memory_r3 import DATA, SEED, disk_ok, usage
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="memory_r3")
-    parser.add_argument("step", choices=["names", "world", "validate", "specs", "ledger", "wording", "templates",
-                                         "write", "assemble", "measure"])
+    parser.add_argument(
+        "step",
+        choices=[
+            "names",
+            "world",
+            "validate",
+            "specs",
+            "ledger",
+            "wording",
+            "templates",
+            "write",
+            "assemble",
+            "measure",
+        ],
+    )
     parser.add_argument("--data", type=Path, default=DATA)
     parser.add_argument("--size", default="1x", choices=["1x", "10x"])
     parser.add_argument("--pilot", action="store_true", help="only the pilot selection; output under DATA/pilot/")

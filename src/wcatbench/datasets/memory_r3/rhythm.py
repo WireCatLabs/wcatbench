@@ -3,6 +3,8 @@ and local times in Europe/London (DST included). Nothing is dated after the as-o
 
 from __future__ import annotations
 
+import functools
+import itertools
 import math
 import random
 from datetime import date, datetime, timedelta
@@ -10,21 +12,42 @@ from datetime import date, datetime, timedelta
 from wcatbench.datasets.memory_r3 import AS_OF, LONDON, SPAN_END, SPAN_START
 
 BANK_HOLIDAYS = {
-    date(2024, 12, 25), date(2024, 12, 26), date(2025, 1, 1), date(2025, 4, 18), date(2025, 4, 21),
-    date(2025, 5, 5), date(2025, 5, 26), date(2025, 8, 25), date(2025, 12, 25), date(2025, 12, 26),
-    date(2026, 1, 1), date(2026, 4, 3), date(2026, 4, 6), date(2026, 5, 4), date(2026, 5, 25), date(2026, 8, 31),
+    date(2024, 12, 25),
+    date(2024, 12, 26),
+    date(2025, 1, 1),
+    date(2025, 4, 18),
+    date(2025, 4, 21),
+    date(2025, 5, 5),
+    date(2025, 5, 26),
+    date(2025, 8, 25),
+    date(2025, 12, 25),
+    date(2025, 12, 26),
+    date(2026, 1, 1),
+    date(2026, 4, 3),
+    date(2026, 4, 6),
+    date(2026, 5, 4),
+    date(2026, 5, 25),
+    date(2026, 8, 31),
 }
 SCHOOL_HOLIDAYS = [
-    (date(2024, 12, 20), date(2025, 1, 5)), (date(2025, 2, 17), date(2025, 2, 21)),
-    (date(2025, 4, 7), date(2025, 4, 21)), (date(2025, 5, 26), date(2025, 5, 30)),
-    (date(2025, 7, 23), date(2025, 9, 2)), (date(2025, 10, 27), date(2025, 10, 31)),
-    (date(2025, 12, 20), date(2026, 1, 4)), (date(2026, 2, 16), date(2026, 2, 20)),
-    (date(2026, 3, 30), date(2026, 4, 10)), (date(2026, 5, 25), date(2026, 5, 29)),
-    (date(2026, 7, 22), date(2026, 9, 2)), (date(2026, 10, 26), date(2026, 10, 30)),
+    (date(2024, 12, 20), date(2025, 1, 5)),
+    (date(2025, 2, 17), date(2025, 2, 21)),
+    (date(2025, 4, 7), date(2025, 4, 21)),
+    (date(2025, 5, 26), date(2025, 5, 30)),
+    (date(2025, 7, 23), date(2025, 9, 2)),
+    (date(2025, 10, 27), date(2025, 10, 31)),
+    (date(2025, 12, 20), date(2026, 1, 4)),
+    (date(2026, 2, 16), date(2026, 2, 20)),
+    (date(2026, 3, 30), date(2026, 4, 10)),
+    (date(2026, 5, 25), date(2026, 5, 29)),
+    (date(2026, 7, 22), date(2026, 9, 2)),
+    (date(2026, 10, 26), date(2026, 10, 30)),
 ]
 VACATIONS = [
-    (date(2025, 4, 12), date(2025, 4, 19)), (date(2025, 8, 2), date(2025, 8, 16)),
-    (date(2026, 4, 4), date(2026, 4, 11)), (date(2026, 8, 8), date(2026, 8, 22)),
+    (date(2025, 4, 12), date(2025, 4, 19)),
+    (date(2025, 8, 2), date(2025, 8, 16)),
+    (date(2026, 4, 4), date(2026, 4, 11)),
+    (date(2026, 8, 8), date(2026, 8, 22)),
 ]
 
 WORK_HOURS = [0, 0, 0, 0, 0, 0, 0.2, 1.2, 4, 7, 8, 7.5, 5, 6.5, 7.5, 7, 6, 3.5, 1.2, 0.6, 0.5, 0.4, 0.2, 0]
@@ -55,9 +78,16 @@ def day_weight(day: date, domain: str) -> float:
     return 1.3 if day.weekday() >= 5 or off else 1.0
 
 
-def pick_day(draw: random.Random, domain: str, start: date = SPAN_START, end: date = SPAN_END) -> date:
+@functools.cache
+def _span(domain: str, start: date, end: date) -> tuple[list[date], list[float]]:
     span = [start + timedelta(days=i) for i in range((end - start).days + 1)]
-    return draw.choices(span, weights=[day_weight(d, domain) for d in span])[0]
+    weights = list(itertools.accumulate(day_weight(d, domain) for d in span))
+    return span, weights
+
+
+def pick_day(draw: random.Random, domain: str, start: date = SPAN_START, end: date = SPAN_END) -> date:
+    span, cum = _span(domain, start, end)
+    return draw.choices(span, cum_weights=cum)[0]
 
 
 def local(day: date, minutes: int) -> datetime:

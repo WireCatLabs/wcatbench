@@ -1,0 +1,664 @@
+"""`assemble`: written batches + specs -> records (contract "Record"), `corpus/<size>/corpus.jsonl` and
+`sealed/tags.jsonl`.
+
+Script-made parts land here: automated mail from the G5 templates, payments and calls from their spec rows, mail
+headers, quoted replies and signatures, document versions as script edits of the written first version (the late
+value of a version fact replaces the early one), big documents' appended tables. Record ids are the spec slot ids,
+native ids come from the spec; nothing is numbered by position, so a 1x record is the same at 10x (N6).
+
+Metadata layout (agreed with r3-export): `native` = the slot's native ids as G2/G3 set them (plus what the record
+needs: from_address, attachments, end, organizer, media, edited, comments with text); the other slot fields are
+copied under their own names; writer fields (subject, title, location, tags, attachment) sit beside them.
+"""
+
+from __future__ import annotations
+
+import json
+import random
+import re
+import string
+from collections import defaultdict
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from wcatbench.datasets.memory_r3 import sealed_dir, write_sealed
+
+if TYPE_CHECKING:
+    from wcatbench.datasets.memory_r3.write import Context
+
+SLOT_FIELDS = (
+    "to",
+    "cc",
+    "attendees",
+    "duration_min",
+    "all_day",
+    "duration_s",
+    "direction",
+    "amount",
+    "currency",
+    "counterparty",
+    "reference",
+    "type",
+    "payment_type",
+    "assignee",
+    "created",
+    "status",
+    "comments",
+    "media",
+    "caption",
+    "bot",
+    "version",
+    "version_label",
+    "participants",
+    "attachment",
+    "quoted",
+    "forward",
+    "recurrence_id",
+    "edited",
+    "big",
+    "copy_of_slot",
+)
+# Keys the realism checks (R1-R9) read on every record of a kind, so an absent value is explicit.
+DEFAULTS: dict[str, dict[str, Any]] = {
+    "message": {"edited": False, "media": None, "bot": False},
+    "mail": {"attachments": []},
+    "calendar": {"all_day": False, "recurrence_id": None, "exdate": [], "duration_min": 0},
+    "document": {"copy_of": None},
+    "payment": {"payment_type": "card"},
+}
+UNIT_FIELDS = ("rrule", "title", "format", "daily", "chain", "domain", "chat_type", "mail_type", "series", "sender")
+FILLER = {
+    "item": [
+        "your order",
+        "monthly plan",
+        "account update",
+        "booking",
+        "subscription",
+        "delivery",
+        "statement",
+        "service visit",
+        "renewal",
+        "ticket",
+    ],
+    "place": [
+        "Harrowgate Road",
+        "the Market Hall",
+        "Station Approach",
+        "Unit 4, Fenwick Park",
+        "the Riverside Centre",
+        "Mill Lane depot",
+        "Elmfield House",
+        "the Old Library",
+    ],
+    "text": [
+        "no action needed",
+        "please review",
+        "reminder",
+        "your request was received",
+        "status updated",
+        "scheduled maintenance",
+        "new sign-in",
+        "policy update",
+    ],
+}
+AUTO_LOCAL = {
+    "receipt": "receipts",
+    "shipping": "dispatch",
+    "booking": "bookings",
+    "school": "office",
+    "bank": "alerts",
+    "saas_alert": "alerts",
+    "newsletter": "news",
+    "invite": "calendar",
+    "travel": "trips",
+    "utility": "billing",
+    "health": "appointments",
+    "delivery": "delivery",
+    "subscription": "billing",
+    "security": "security",
+    "hr": "people",
+}
+
+
+def unit_writer_files(*dirs: Path) -> dict[str, dict[str, Any]]:
+    """Unit id -> {writer, reply unit} from every finished G6 batch."""
+    out: dict[str, dict[str, Any]] = {}
+    for folder in dirs:
+        for path in sorted(folder.glob("g6-*.json")):
+            batch = json.loads(path.read_text())
+            for unit in batch["reply"].get("units", []):
+                out[str(unit.get("unit"))] = {"writer": batch["writer"], "reply": unit}
+    return out
+
+
+class Assembler:
+    def __init__(
+        self, ctx: Context, written: dict[str, dict[str, Any]], templates: dict[str, list[dict[str, Any]]], seed: int
+    ) -> None:
+        self.ctx = ctx
+        self.written = written
+        self.templates = templates
+        self.seed = seed
+        self.owner = ctx.people["owner"]
+        self.missing: list[str] = []
+
+    # ---- helpers -------------------------------------------------------------------------------------------------
+    def draw(self, *tag: Any) -> random.Random:
+        return random.Random(":".join(str(t) for t in (self.seed, "assemble", *tag)))  # noqa: S311  # nosec B311
+
+    def name(self, pid: str) -> str:
+        if pid in self.ctx.senders:
+            return str(self.ctx.senders[pid]["name"])
+        return self.ctx.name(pid)
+
+    def email(self, pid: str, account: str) -> str:
+        person = self.ctx.people.get(pid, {})
+        mails = person.get("accounts", {}).get("email", {}) or {}
+        found = mails.get(account) or mails.get("work") or mails.get("personal")
+        if found:
+            return str(found)
+        local = re.sub(r"[^a-z]+", ".", self.name(pid).lower()).strip(".") or "someone"
+        return f"{local}@mailbox.example"
+
+    def base(
+        self,
+        spec: dict[str, Any],
+        slot: dict[str, Any],
+        text: str,
+        author: str,
+        writer: str,
+        source: str,
+        thread: str | None,
+    ) -> dict[str, Any]:
+        meta: dict[str, Any] = {k: slot[k] for k in SLOT_FIELDS if k in slot}
+        meta |= {k: spec[k] for k in UNIT_FIELDS if k in spec}
+        meta["native"] = dict(slot.get("native") or {})
+        for key, value in DEFAULTS.get(spec["kind"], {}).items():
+            meta.setdefault(key, value)
+        by_slot = {s["slot"]: s for s in spec["slots"]}
+        reply = slot.get("reply_to_slot")
+        return {
+            "id": slot["id"],
+            "unit": spec["unit"],
+            "slot": slot["slot"],
+            "kind": spec["kind"],
+            "sub": spec["sub"],
+            "account": spec["account"],
+            "timestamp": slot["time"],
+            "text": text,
+            "author": author,
+            "author_id": slot["author"],
+            "source": source,
+            "thread": thread,
+            "reply_to": by_slot[reply]["id"] if reply is not None and reply in by_slot else None,
+            "size": "1x" if "1x" in spec["sizes"] else "10x",
+            "writer": writer,
+            "metadata": meta,
+        }
+
+    # ---- per kind ------------------------------------------------------------------------------------------------
+    def unit(self, spec: dict[str, Any]) -> list[dict[str, Any]]:
+        kind = spec["kind"]
+        if kind == "payment":
+            return self.payments(spec)
+        if kind == "call":
+            return self.calls(spec)
+        if kind == "mail" and spec.get("mail_type") == "auto":
+            return self.auto_mail(spec)
+        got = self.written.get(spec["unit"])
+        if got is None:
+            self.missing.append(spec["unit"])
+            return []
+        made: list[dict[str, Any]] = getattr(self, kind)(spec, got["reply"], got["writer"])
+        return made
+
+    def message(self, spec: dict[str, Any], reply: dict[str, Any], writer: str) -> list[dict[str, Any]]:
+        container = self.ctx.containers.get(spec["container"], {})
+        texts = {int(m["slot"]): str(m["text"]) for m in reply.get("messages", [])}
+        out = []
+        for slot in spec["slots"]:
+            native = slot.get("native") or {}
+            if spec["sub"].startswith("slack"):
+                thread = native.get("thread_ts") or native.get("channel_id")
+            elif spec["sub"] == "telegram":
+                thread = str(native.get("chat_id"))
+            else:
+                thread = str(container.get("title"))
+            author = self.name(slot["author"]) if slot["author"] != "channel" else str(container.get("title"))
+            rec = self.base(
+                spec, slot, texts.get(slot["slot"], ""), author, writer, str(container.get("title")), thread
+            )
+            rec["metadata"]["chat_type"] = spec.get("chat_type")
+            if slot.get("media"):
+                rec["metadata"]["native"]["media"] = slot["media"]
+            if slot.get("edited"):
+                edited = datetime.fromisoformat(slot["time"]) + timedelta(minutes=self.draw(slot["id"]).randint(1, 4))
+                rec["metadata"]["native"]["edited"] = edited.isoformat(timespec="seconds")
+            out.append(rec)
+        return out
+
+    def mail(self, spec: dict[str, Any], reply: dict[str, Any], writer: str) -> list[dict[str, Any]]:
+        account = spec["account"]
+        msgs = {int(m["slot"]): m for m in reply.get("messages", [])}
+        subject = str(reply.get("subject") or "(no subject)").strip()
+        out: list[dict[str, Any]] = []
+        for slot in spec["slots"]:
+            m = msgs.get(slot["slot"], {})
+            body = str(m.get("text", "")).rstrip()
+            sent = slot["author"] == "owner"
+            if sent and account == "work":
+                body += (
+                    f"\n\n--\n{self.owner['name']}\nHead of Customer Operations, {self.ctx.world['employer']['name']}"
+                )
+            if slot.get("quoted") and out:
+                prev = out[-1]
+                when = datetime.fromisoformat(prev["timestamp"])
+                quoted = "\n".join("> " + line if line else ">" for line in prev["text"].splitlines())
+                body += (
+                    f"\n\nOn {when:%a}, {when.day} {when:%b %Y} at {when:%H:%M}, {prev['author']} "
+                    f"<{prev['metadata']['native']['from_address']}> wrote:\n{quoted}"
+                )
+            prefix = "" if slot["slot"] == 0 else "Re: "
+            if slot.get("forward"):
+                prefix = "Fwd: "
+            rec = self.base(
+                spec,
+                slot,
+                body,
+                self.name(slot["author"]),
+                writer,
+                "Sent" if sent else "Inbox",
+                slot["native"].get("thrid"),
+            )
+            meta = rec["metadata"]
+            meta["subject"] = prefix + subject
+            meta["to"] = [self.email(p, account) for p in slot.get("to", [])]
+            meta["cc"] = [self.email(p, account) for p in slot.get("cc", [])]
+            meta["labels"] = (
+                ["Sent"] if sent else ["Inbox"] + (["Important"] if self.draw(slot["id"]).random() < 0.2 else [])
+            )
+            meta["mail_type"] = "human"
+            meta["native"]["from_address"] = self.email(slot["author"], account)
+            if slot.get("attachment"):
+                fmt = slot["attachment"]["format"]
+                title = str(m.get("attachment_title") or "Attachment").strip()
+                meta["attachment_title"] = title
+                meta["attachment_text"] = str(m.get("attachment_text", ""))
+                meta["attachments"] = meta["native"]["attachments"] = [
+                    {"filename": f"{safe_name(title)}.{fmt}", "format": fmt, "text": meta["attachment_text"]}
+                ]
+            out.append(rec)
+        return out
+
+    def auto_mail(self, spec: dict[str, Any]) -> list[dict[str, Any]]:
+        sender = self.ctx.senders[spec["sender"]]
+        slot = spec["slots"][0]
+        fills, wanted = self.auto_values(spec, slot)
+        options = self.templates.get(sender["id"]) or []
+        if not options:
+            self.missing.append(spec["unit"])
+            return []
+        fitting = [t for t in options if wanted <= set(t["slots"])] or options
+        template = fitting[int(slot.get("template_draw", 0.0) * len(fitting)) % len(fitting)]
+        subject = fill(template["subject"], fills)
+        body = fill(template["body"], fills)
+        lost = [k for k in wanted if "{" + k + "}" not in template["subject"] + template["body"]]
+        if lost:
+            body += "\n\n" + "\n".join(f"{k.replace('_', ' ').capitalize()}: {fills[k]}" for k in lost)
+        rec = self.base(spec, slot, body, str(sender["name"]), "script", "Inbox", slot["native"].get("thrid"))
+        meta = rec["metadata"]
+        meta["subject"] = subject
+        meta["to"] = [self.email("owner", spec["account"])]
+        meta["cc"] = []
+        meta["mail_type"] = "auto"
+        meta["template"] = template["id"]
+        category = sender.get("category")
+        meta["labels"] = [
+            "Inbox",
+            "Category Promotions" if category in ("newsletter", "subscription") else "Category Updates",
+        ]
+        meta["native"]["from_address"] = f"{AUTO_LOCAL.get(str(category), 'no-reply')}@{sender['domain']}.example"
+        meta["native"]["html"] = True
+        return [rec]
+
+    def auto_values(self, spec: dict[str, Any], slot: dict[str, Any]) -> tuple[dict[str, str], set[str]]:
+        rnd = self.draw(slot["id"])
+        when = datetime.fromisoformat(slot["time"]) + timedelta(days=rnd.randint(1, 20))
+        people = [p for p in self.ctx.people.values() if p.get("relation") not in ("crowd", "self")]
+        fills = {
+            "first_name": self.owner["name"].split()[0],
+            "date": f"{when:%A} {when.day} {when:%B %Y}",
+            "time": f"{rnd.choice(range(8, 19))}:{rnd.choice(('00', '15', '30', '45'))}",
+            "amount": f"£{rnd.lognormvariate(3.2, 0.9):,.2f}",
+            "item": rnd.choice(FILLER["item"]),
+            "place": rnd.choice(FILLER["place"]),
+            "ref": "".join(rnd.choice(string.ascii_uppercase + string.digits) for _ in range(8)),
+            "count": str(rnd.randint(2, 40)),
+            "person": str(rnd.choice(people)["name"]),
+            "text": rnd.choice(FILLER["text"]),
+        }
+        wanted: set[str] = set()
+        from wcatbench.datasets.memory_r3.write import show_value
+
+        for entry in slot["facts"]:
+            if entry["role"] == "background":
+                continue
+            fact = self.ctx.facts[entry["fact"]]
+            value = fact["value"]
+            key = {
+                "money": "amount",
+                "date": "date",
+                "time": "time",
+                "place": "place",
+                "count": "count",
+                "person": "person",
+            }.get(value["type"], "text")
+            fills[key] = show_value(value, self.ctx)
+            fills["item"] = self.ctx.subject_name(fact["subject"])
+            wanted |= {key, "item"}
+        return fills, wanted
+
+    def calendar(self, spec: dict[str, Any], reply: dict[str, Any], writer: str) -> list[dict[str, Any]]:
+        events = {int(e["slot"]): e for e in reply.get("events", [])}
+        cal = "Work" if spec["sub"] == "work" else "Family"
+        out = []
+        for slot in spec["slots"]:
+            e = events.get(slot["slot"], {})
+            title = str(spec.get("title") or e.get("title") or "Event")
+            description = str(e.get("description", "")).strip()
+            rec = self.base(
+                spec,
+                slot,
+                title + (f"\n{description}" if description else ""),
+                self.owner["name"],
+                writer,
+                cal,
+                slot["native"].get("uid"),
+            )
+            meta = rec["metadata"]
+            start = datetime.fromisoformat(slot["time"])
+            minutes = slot.get("duration_min") or 0
+            all_day = bool(slot.get("all_day"))
+            end = start + (timedelta(days=1) if all_day else timedelta(minutes=minutes))
+            meta |= {
+                "subject": title,
+                "title": title,
+                "location": str(e.get("location", "")),
+                "attendees": [
+                    self.email(p, "work" if cal == "Work" else "personal") for p in slot.get("attendees", [])
+                ],
+                "status": slot["native"].get("status", "CONFIRMED"),
+                "duration_s": minutes * 60,
+                "exdate": slot["native"].get("exdate", []),
+                "recurrence_id": slot.get("recurrence_id"),
+            }
+            if spec.get("series") and slot["slot"] == 0:
+                meta["rrule"] = spec.get("rrule")
+            else:
+                meta.pop("rrule", None)
+            meta["native"] |= {
+                "end": end.isoformat(timespec="seconds"),
+                "all_day": all_day,
+                "organizer": self.email("owner", "work" if cal == "Work" else "personal"),
+            }
+            out.append(rec)
+        return out
+
+    def document(self, spec: dict[str, Any], reply: dict[str, Any], writer: str) -> list[dict[str, Any]]:
+        title = safe_name(str(reply.get("title") or spec.get("topic") or "Untitled"))
+        first = str(reply.get("text", ""))
+        fmt = spec.get("format", "md")
+        out = []
+        chain_slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-") if spec.get("chain") else None
+        late = late_corrections(self.ctx, spec)
+        for slot in spec["slots"]:
+            text = first
+            if slot.get("version", 1) > 1 and slot.get("version_label") != "copy":
+                text = self.revise(first, spec, slot, late)
+            if slot["slot"] == 0 and slot.get("big"):
+                text += big_tables(self.draw(slot["id"]), title)
+            label = slot.get("version_label") or ""
+            if label == "copy":
+                filename = f"{title} (1).{fmt}"
+            else:
+                filename = f"{title} {label}.{fmt}" if label else f"{title}.{fmt}"
+            rec = self.base(
+                spec,
+                slot,
+                text,
+                self.owner["name"],
+                writer,
+                "Drive" if spec["sub"] == "drive" else "Documents",
+                chain_slug,
+            )
+            meta = rec["metadata"]
+            meta |= {"filename": filename, "title": title, "format": fmt}
+            if chain_slug:
+                meta |= {"version_chain": chain_slug, "version": slot.get("version", 1)}
+            if slot.get("copy_of_slot") is not None:
+                meta["copy_of"] = spec["slots"][slot["copy_of_slot"]]["id"]
+                rec["text"] = first
+            out.append(rec)
+        return out
+
+    def revise(
+        self,
+        first: str,
+        spec: dict[str, Any],
+        slot: dict[str, Any],
+        late: list[tuple[int, dict[str, Any], dict[str, Any]]],
+    ) -> str:
+        """A later version: a changed revision line, and every version fact corrected at this version or before
+        carries its new value where the old one stood (appended as a change note when the old form is not found)."""
+        from wcatbench.datasets.memory_r3.write import show_value, value_forms
+
+        text = first
+        notes = []
+        for at, old, new in late:
+            if slot["slot"] < at:
+                continue
+            replaced = False
+            for form_old, form_new in zip(
+                value_forms(old["value"], self.ctx), value_forms(new["value"], self.ctx), strict=False
+            ):
+                if form_old and form_old in text and len(form_old) >= 3:
+                    text = text.replace(form_old, form_new)
+                    replaced = True
+                    break
+            shown = show_value(new["value"], self.ctx)
+            if not replaced or show_value(old["value"], self.ctx) in text:
+                text = text.replace(show_value(old["value"], self.ctx), shown)
+                if shown not in text:
+                    notes.append(
+                        f"- {self.ctx.subject_name(new['subject'])}, {new['attribute'].replace('_', ' ')}: now {shown}"
+                    )
+        when = datetime.fromisoformat(slot["time"])
+        stamp = f"\n\nRevised {when.day} {when:%B %Y} ({slot.get('version_label') or 'v' + str(slot['version'])})"
+        if notes:
+            stamp += "\n\nChanges in this version:\n" + "\n".join(notes)
+        return text.rstrip() + stamp
+
+    def transcript(self, spec: dict[str, Any], reply: dict[str, Any], writer: str) -> list[dict[str, Any]]:
+        slot = spec["slots"][0]
+        text = "\n".join(f"{t['speaker']}: {t['text']}" for t in reply.get("turns", []))
+        title = str(reply.get("title") or "Call")
+        rec = self.base(
+            spec, slot, text, self.owner["name"], writer, "Zoom" if spec["sub"] == "zoom" else "Recorder", None
+        )
+        rec["metadata"] |= {"title": title, "subject": title, "duration_s": slot.get("duration_s")}
+        rec["metadata"]["native"]["topic"] = title
+        return [rec]
+
+    def note(self, spec: dict[str, Any], reply: dict[str, Any], writer: str) -> list[dict[str, Any]]:
+        slot = spec["slots"][0]
+        day = datetime.fromisoformat(slot["time"])
+        title = day.strftime("%Y-%m-%d") if spec.get("daily") else safe_name(str(reply.get("title") or "Note"))
+        tags = [str(t).lstrip("#") for t in reply.get("tags", [])][:6]
+        rec = self.base(spec, slot, str(reply.get("text", "")), self.owner["name"], writer, "Vault", None)
+        rec["metadata"] |= {"title": title, "subject": title, "tags": tags}
+        rec["metadata"]["native"] |= {
+            "daily": bool(spec.get("daily")),
+            "tags": tags,
+            "folder": "Daily" if spec.get("daily") else ("Work" if spec.get("domain") == "work" else "Home"),
+        }
+        return [rec]
+
+    def task(self, spec: dict[str, Any], reply: dict[str, Any], writer: str) -> list[dict[str, Any]]:
+        slot = spec["slots"][0]
+        texts = {int(c["index"]): str(c["text"]) for c in reply.get("comments", [])}
+        comments = [
+            {"author": self.name(c["author"]), "time": c["time"], "text": texts.get(n, "")}
+            for n, c in enumerate(slot.get("comments") or [])
+        ]
+        title = str(reply.get("title") or "Task")
+        rec = self.base(spec, slot, str(reply.get("description", "")), self.owner["name"], writer, "Tracker", None)
+        status = {
+            "todo": "To Do",
+            "in_progress": "In Progress",
+            "review": "In Review",
+            "done": "Done",
+            "cancelled": "Cancelled",
+        }.get(str(slot.get("status")), "To Do")
+        rec["metadata"] |= {"title": title, "subject": title, "comments": comments}
+        rec["metadata"]["native"] |= {
+            "status": status,
+            "assignee": self.name(slot.get("assignee", "owner")),
+            "created": slot.get("created"),
+            "updated": slot["time"],
+            "comments": comments,
+        }
+        return [rec]
+
+    def calls(self, spec: dict[str, Any]) -> list[dict[str, Any]]:
+        out = []
+        for slot in spec["slots"]:
+            party = str(slot.get("counterparty") or slot["native"].get("phone"))
+            rec = self.base(spec, slot, "", party, "script", "Phone", None)
+            out.append(rec)
+        return out
+
+    def payments(self, spec: dict[str, Any]) -> list[dict[str, Any]]:
+        out = []
+        for slot in spec["slots"]:
+            party = str(slot.get("counterparty", ""))
+            kind = slot.get("payment_type", "card")
+            ref = slot.get("reference") or ""
+            text = {
+                "salary": f"{party.upper()} SALARY",
+                "standing_order": f"STANDING ORDER {party.upper()} {ref}",
+                "direct_debit": f"DIRECT DEBIT {party.upper()}",
+                "transfer": f"FASTER PAYMENT TO {party.upper()} {ref}",
+                "refund": f"REFUND FROM {party.upper()}",
+            }.get(str(kind), f"CARD PAYMENT TO {party.upper()}")
+            rec = self.base(
+                spec,
+                slot,
+                text.strip(),
+                self.owner["name"],
+                "script",
+                "Current Account" if spec["account"] == "bank-current" else "Credit Card",
+                None,
+            )
+            rec["metadata"]["amount"] = f"{float(slot.get('amount', 0)):.2f}"
+            out.append(rec)
+        return out
+
+
+def late_corrections(ctx: Context, spec: dict[str, Any]) -> list[tuple[int, dict[str, Any], dict[str, Any]]]:
+    """(slot, old fact, new fact) for version facts whose corrected value first appears in a later version."""
+    out = []
+    for slot in spec["slots"]:
+        if slot["slot"] == 0:
+            continue
+        for entry in slot["facts"]:
+            fact = ctx.facts[entry["fact"]]
+            if entry["role"] == "corrects" and fact["shape"] == "version" and fact.get("supersedes"):
+                out.append((slot["slot"], ctx.facts[fact["supersedes"]], fact))
+    return out
+
+
+def fill(text: str, values: dict[str, str]) -> str:
+    return re.sub(r"\{(\w+)\}", lambda m: values.get(m.group(1), m.group(0)), text)
+
+
+def safe_name(name: str) -> str:
+    return re.sub(r"[\\/:*?\"<>|\x00-\x1f]+", " ", name).strip(" .")[:100] or "Untitled"
+
+
+def big_tables(rnd: random.Random, title: str) -> str:
+    """The bulk of a large file (§5: 80-150 KB): a script-made appendix table, never a fact value."""
+    rows = rnd.randint(900, 1500)
+    lines = [
+        f"\n\n## Appendix: {title} data\n",
+        "| Date | Ref | Line | Category | Qty | Amount |",
+        "|---|---|---|---|---|---|",
+    ]
+    cats = ["Licences", "Contractors", "Travel", "Training", "Hardware", "Hosting", "Support", "Misc"]
+    for _ in range(rows):
+        lines.append(
+            f"| 2025-{rnd.randint(1, 12):02d}-{rnd.randint(1, 28):02d} | R{rnd.randint(10000, 99999)} | "
+            f"L{rnd.randint(100, 999)} | {rnd.choice(cats)} | {rnd.randint(1, 40)} | "
+            f"{rnd.uniform(5, 2400):,.2f} |"
+        )
+    return "\n".join(lines) + "\n"
+
+
+def run(ctx: Context, out_root: Path, pilot: bool, seed: int) -> dict[str, Any]:
+    templates_path = ctx.data / "templates" / "mail.json"
+    templates = json.loads(templates_path.read_text()) if templates_path.exists() else {}
+    dirs = [out_root / "written" / "batches"]
+    if out_root != ctx.data:
+        dirs.append(ctx.data / "written" / "batches")
+    written = unit_writer_files(*dirs)
+    units = [u for u in ctx.units if u["pilot"]] if pilot else [u for u in ctx.units if "1x" in u["sizes"]]
+    asm = Assembler(ctx, written, templates, seed)
+    records = []
+    for spec in sorted(units, key=lambda u: u["unit"]):
+        records += asm.unit(spec)
+    records.sort(key=lambda r: (r["timestamp"], r["id"]))
+    tags: list[dict[str, str]] = []
+    ids = {r["id"] for r in records}
+    for spec in units:
+        for slot in spec["slots"]:
+            if slot["id"] in ids:
+                tags += [{"record": slot["id"], "fact": f["fact"], "role": f["role"]} for f in slot["facts"]]
+    written_dir = out_root / "written"
+    written_dir.mkdir(parents=True, exist_ok=True)
+    (written_dir / "records.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records))
+    counts: dict[str, Any] = {}
+    for size in ("1x", "10x"):
+        rows = [r for r in records if r["size"] == "1x" or size == "10x"]
+        if not pilot and size == "10x":
+            continue
+        folder = out_root / "corpus" / size
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "corpus.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+        by_kind: dict[str, int] = defaultdict(int)
+        for r in rows:
+            by_kind[f"{r['kind']}/{r['sub']}"] += 1
+        counts[size] = {"records": len(rows), "by_kind": dict(sorted(by_kind.items()))}
+    sealed = sealed_dir(out_root)
+    write_sealed(sealed / "tags.jsonl", "".join(json.dumps(t) + "\n" for t in tags))
+    if pilot:
+        source = sealed_dir(ctx.data)
+        for name in ("ledger.jsonl", "closed-world.json", "supply.json", "partition.json"):
+            if (source / name).exists():
+                write_sealed(sealed / name, (source / name).read_text())
+        write_sealed(sealed / "specs.jsonl", "".join(json.dumps(u, ensure_ascii=False) + "\n" for u in units))
+        world_dir = out_root / "world"
+        world_dir.mkdir(parents=True, exist_ok=True)
+        (world_dir / "world.json").write_text((ctx.data / "world" / "world.json").read_text())
+    writers: dict[str, int] = defaultdict(int)
+    for r in records:
+        writers[r["writer"]] += 1
+    return {
+        "records": len(records),
+        "units": len(units),
+        "missing_units": len(asm.missing),
+        "missing_sample": asm.missing[:10],
+        "tags": len(tags),
+        "writers": dict(writers),
+        "sizes": counts,
+        "ok": not asm.missing,
+    }

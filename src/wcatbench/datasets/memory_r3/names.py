@@ -48,10 +48,25 @@ SSA_YEARS = range(1955, 1996)
 SSA_FLOOR = 8000
 ONS_FLOOR = 300
 SURNAME_FLOOR = 8000
-IRISH_O = {"OBRIEN": "O'Brien", "OCONNOR": "O'Connor", "ONEILL": "O'Neill", "ODONNELL": "O'Donnell",
-           "OCONNELL": "O'Connell", "OROURKE": "O'Rourke", "OHARA": "O'Hara", "OSULLIVAN": "O'Sullivan",
-           "OKEEFE": "O'Keefe", "OLEARY": "O'Leary", "ONEAL": "O'Neal", "OMALLEY": "O'Malley", "ODONNEL": "O'Donnel",
-           "OSHEA": "O'Shea", "ODONOVAN": "O'Donovan", "OCALLAGHAN": "O'Callaghan", "OHAIR": "O'Hair"}
+IRISH_O = {
+    "OBRIEN": "O'Brien",
+    "OCONNOR": "O'Connor",
+    "ONEILL": "O'Neill",
+    "ODONNELL": "O'Donnell",
+    "OCONNELL": "O'Connell",
+    "OROURKE": "O'Rourke",
+    "OHARA": "O'Hara",
+    "OSULLIVAN": "O'Sullivan",
+    "OKEEFE": "O'Keefe",
+    "OLEARY": "O'Leary",
+    "ONEAL": "O'Neal",
+    "OMALLEY": "O'Malley",
+    "ODONNEL": "O'Donnel",
+    "OSHEA": "O'Shea",
+    "ODONOVAN": "O'Donovan",
+    "OCALLAGHAN": "O'Callaghan",
+    "OHAIR": "O'Hair",
+}
 
 
 def title(name: str) -> str | None:
@@ -181,8 +196,12 @@ def build(raw: Path = RAW, out: Path = NAMES) -> dict[str, Any]:
             surnames.append({"name": proper, "count": count})
     built = datetime.now(UTC).isoformat(timespec="seconds")
     sources = [
-        {"id": key, **{k: v for k, v in meta.items() if k != "file"}, "sha256": sha256(raw / meta["file"]),
-         "downloaded": "2026-12-04"}
+        {
+            "id": key,
+            **{k: v for k, v in meta.items() if k != "file"},
+            "sha256": sha256(raw / meta["file"]),
+            "downloaded": "2026-12-04",
+        }
         for key, meta in SOURCES.items()
     ]
     pool = {

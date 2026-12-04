@@ -9,18 +9,19 @@ Batches aim at 5-8k output tokens. Every batch output lands in `written/batches/
 from __future__ import annotations
 
 import csv
+import functools
 import hashlib
 import json
 import random
 import re
 import time
-from collections import Counter, defaultdict
+from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from wcatbench.datasets.archive_round import llm
-from wcatbench.datasets.memory_r3 import AS_OF, SEED, disk_ok, sealed_dir, write_sealed
+from wcatbench.datasets.memory_r3 import disk_ok, sealed_dir, write_sealed
 from wcatbench.datasets.memory_r3 import queue as wq
 from wcatbench.datasets.memory_r3 import world as world_mod
 
@@ -96,14 +97,14 @@ def schema(family: str) -> dict[str, Any]:
     slot_int = {"slot": {"type": "integer"}}
     unit = {
         "message": strings("unit") | {"messages": arr(obj(slot_int | strings("text")))},
-        "mail": strings("unit", "subject") | {"messages": arr(obj(slot_int | strings(
-            "text", "attachment_title", "attachment_text")))},
+        "mail": strings("unit", "subject")
+        | {"messages": arr(obj(slot_int | strings("text", "attachment_title", "attachment_text")))},
         "calendar": strings("unit") | {"events": arr(obj(slot_int | strings("title", "location", "description")))},
         "document": strings("unit", "title", "text"),
         "transcript": strings("unit", "title") | {"turns": arr(obj(strings("speaker", "text")))},
         "note": strings("unit", "title", "text") | {"tags": arr({"type": "string"})},
-        "task": strings("unit", "title", "description") | {"comments": arr(obj({"index": {"type": "integer"}}
-                                                                                | strings("text")))},
+        "task": strings("unit", "title", "description")
+        | {"comments": arr(obj({"index": {"type": "integer"}} | strings("text")))},
     }[family]
     return obj({"units": arr(obj(unit))})
 
@@ -116,8 +117,9 @@ class Context:
         self.world = world_mod.load(data / "world")
         sealed = sealed_dir(data)
         self.units = [json.loads(line) for line in (sealed / "specs.jsonl").read_text().splitlines()]
-        self.facts = {f["fact"]: f for f in (json.loads(line) for line in (sealed / "ledger.jsonl").read_text()
-                                              .splitlines())}
+        self.facts = {
+            f["fact"]: f for f in (json.loads(line) for line in (sealed / "ledger.jsonl").read_text().splitlines())
+        }
         self.people = {p["id"]: p for p in self.world["people"]}
         self.containers = {c["id"]: c for c in self.world["containers"]}
         self.subjects = {s["id"]: s for s in self.world["subjects"]}
@@ -139,8 +141,10 @@ class Context:
         voice = person.get("voice") or {}
         bits = [str(person.get("role") or person.get("relation") or "")]
         if voice:
-            bits.append(f"writes {voice.get('len', 'medium')}, typos {voice.get('typos', 0)}/2, emoji "
-                        f"{voice.get('emoji', 0)}/2, bursts {voice.get('bursts', 0)}/2; {voice.get('tone', '')}")
+            bits.append(
+                f"writes {voice.get('len', 'medium')}, typos {voice.get('typos', 0)}/2, emoji "
+                f"{voice.get('emoji', 0)}/2, bursts {voice.get('bursts', 0)}/2; {voice.get('tone', '')}"
+            )
         aliases = person.get("aliases") or []
         alias = f" (called {', '.join(aliases[:2])})" if aliases else ""
         return f"{person['name']}{alias}: " + "; ".join(b for b in bits if b)
@@ -202,14 +206,28 @@ def value_forms(value: dict[str, Any], ctx: Context) -> list[str]:
         whole = int(amount)
         return [f"{whole:,}", str(whole), f"{amount:.2f}"] + ([f"{whole / 1000:g}k"] if whole >= 1000 else [])
     if kind == "count":
-        words = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven",
-                 "twelve"]
+        words = [
+            "zero",
+            "one",
+            "two",
+            "three",
+            "four",
+            "five",
+            "six",
+            "seven",
+            "eight",
+            "nine",
+            "ten",
+            "eleven",
+            "twelve",
+        ]
         return [str(v)] + ([words[int(v)]] if int(v) < len(words) else [])
     if kind == "time":
         hour, minute = (int(x) for x in str(v).split(":"))
         twelve = hour % 12 or 12
         return [str(v), f"{twelve}:{minute:02d}", f"{twelve}.{minute:02d}"] + (
-            [f"{twelve}pm", f"{twelve}am", f"{twelve} pm", f"{twelve} o'clock", f"{twelve}"] if minute == 0 else [])
+            [f"{twelve}pm", f"{twelve}am", f"{twelve} pm", f"{twelve} o'clock", f"{twelve}"] if minute == 0 else []
+        )
     if kind == "date":
         day = datetime.fromisoformat(str(v))
         return [str(day.day), f"{day.day}/{day.month}", f"{day:%b}"]
@@ -241,41 +259,70 @@ def describe(spec: dict[str, Any], ctx: Context) -> str:
         lines.append(f"topic: {spec['topic']}")
     elif container.get("topics"):
         rng = random.Random(spec["unit"])  # noqa: S311  # nosec B311
-        lines.append(f"topics today (ordinary chat): {', '.join(rng.sample(container['topics'], min(2, len(container['topics']))))}")
+        lines.append(
+            "topics today (ordinary chat): "
+            + ", ".join(rng.sample(container["topics"], min(2, len(container["topics"]))))
+        )
     if kind == "message":
-        lines.append(f"chat: {container.get('title')} ({spec['sub']}, {container.get('type')}): "
-                     f"{container.get('purpose', '')}")
+        lines.append(
+            f"chat: {container.get('title')} ({spec['sub']}, {container.get('type')}): {container.get('purpose', '')}"
+        )
     if kind == "mail":
         lines.append(f"mailbox: {spec['account']}")
     if kind == "document":
-        lines.append(f"format: {spec.get('format')}, folder: {spec['slots'][0].get('native', {}).get('folder')}, "
-                     f"target length: about {spec['slots'][0]['len']} characters")
+        lines.append(
+            f"format: {spec.get('format')}, folder: {spec['slots'][0].get('native', {}).get('folder')}, "
+            f"target length: about {spec['slots'][0]['len']} characters"
+        )
         if spec.get("chain"):
             lines.append("this is version 1 of a document that will get later versions; write version 1")
         if spec["slots"][0].get("big"):
             lines.append("a large file: keep the prose to the target length; the script appends the data tables")
     if kind == "transcript":
         minutes = spec["slots"][0].get("duration_s", 600) // 60
-        lines.append(f"{'Zoom meeting' if spec['sub'] == 'zoom' else 'recorded phone call'}, about {minutes} "
-                     f"minutes, target about {spec['slots'][0]['len']} characters in all")
+        lines.append(
+            f"{'Zoom meeting' if spec['sub'] == 'zoom' else 'recorded phone call'}, about {minutes} "
+            f"minutes, target about {spec['slots'][0]['len']} characters in all"
+        )
     if kind == "note":
         lines.append("daily note" if spec.get("daily") else "topic note")
     if kind == "calendar":
         cal = "work calendar" if spec["sub"] == "work" else "family calendar"
-        lines.append(cal + (f", recurring series {spec.get('rrule')}, title {spec.get('title')!r}"
-                            if spec.get("series") else ", one-off events"))
-    people = sorted({s["author"] for s in spec["slots"]} | set(spec.get("people") or [])
-                    | {p for s in spec["slots"] for p in s.get("to", []) + s.get("cc", [])})
+        lines.append(
+            cal
+            + (
+                f", recurring series {spec.get('rrule')}, title {spec.get('title')!r}"
+                if spec.get("series")
+                else ", one-off events"
+            )
+        )
+    people = sorted(
+        {s["author"] for s in spec["slots"]}
+        | set(spec.get("people") or [])
+        | {p for s in spec["slots"] for p in s.get("to", []) + s.get("cc", [])}
+    )
     voices = [ctx.voice(p) for p in people if p in ctx.people]
     if voices:
         lines.append("people:\n" + "\n".join(f"  {v}" for v in voices))
     forbid = ctx.forbid_line(spec)
     if forbid:
         lines.append(forbid)
+    if kind == "document":
+        # One text for the file; later versions are script edits, so their corrected values are not asked for.
+        facts = [ctx.fact_line(f) for s, f in writer_facts(ctx, spec)]
+        lines.append("facts in this document: " + (" | ".join(facts) if facts else "none"))
+        return "\n".join(lines)
     lines.append("slots:")
     for slot in spec["slots"]:
         lines.append("  " + slot_line(spec, slot, ctx))
     return "\n".join(lines)
+
+
+def writer_facts(ctx: Context, spec: dict[str, Any]) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    from wcatbench.datasets.memory_r3.assemble import late_corrections
+
+    late = {(at, new["fact"]) for at, _, new in late_corrections(ctx, spec)}
+    return [(s, f) for s in spec["slots"] for f in s["facts"] if (s["slot"], f["fact"]) not in late]
 
 
 def slot_line(spec: dict[str, Any], slot: dict[str, Any], ctx: Context) -> str:
@@ -293,7 +340,8 @@ def slot_line(spec: dict[str, Any], slot: dict[str, Any], ctx: Context) -> str:
             bits.append("bot")
     elif kind == "mail":
         head = f"s{slot['slot']} {slot['time'][:16]} from {ctx.name(slot['author'])} to " + ", ".join(
-            ctx.name(p) for p in slot.get("to", []))
+            ctx.name(p) for p in slot.get("to", [])
+        )
         if slot.get("cc"):
             head += " cc " + ", ".join(ctx.name(p) for p in slot["cc"])
         bits.append(f"{slot.get('len', 400)} chars")
@@ -308,8 +356,10 @@ def slot_line(spec: dict[str, Any], slot: dict[str, Any], ctx: Context) -> str:
         if slot.get("attendees"):
             bits.append("with " + ", ".join(ctx.name(p) for p in slot["attendees"]))
     elif kind == "task":
-        head = (f"s0 created {slot.get('created', '')[:10]}, updated {slot['time'][:10]}, status {slot.get('status')},"
-                f" assignee {ctx.name(slot.get('assignee', 'owner'))}")
+        head = (
+            f"s0 created {slot.get('created', '')[:10]}, updated {slot['time'][:10]}, status {slot.get('status')},"
+            f" assignee {ctx.name(slot.get('assignee', 'owner'))}"
+        )
         bits.append(f"{slot.get('len')} chars")
         for n, comment in enumerate(slot.get("comments") or []):
             bits.append(f"comment {n} by {ctx.name(comment['author'])} on {comment['time'][:10]}")
@@ -354,10 +404,19 @@ def g6_batches(ctx: Context, units: list[dict[str, Any]], out: Path) -> list[wq.
 def make_g6(ctx: Context, fam: str, specs: list[dict[str, Any]], out: Path) -> wq.Batch:
     digest = hashlib.sha256(",".join(s["unit"] for s in specs).encode()).hexdigest()[:10]
     batch_id = f"g6-{fam}-{digest}"
-    prompt = (f"{STYLE}\nThe owner is {ctx.name('owner')}. Today in this archive is the unit's date.\n\n"
-              f"{FORMAT[fam]}\n\nUnits:\n\n" + "\n\n".join(describe(s, ctx) for s in specs))
-    return wq.Batch(batch_id, "g6", prompt, schema(fam), out / f"{batch_id}.json",
-                    lambda reply: check_g6(reply, specs, ctx), {"units": [s["unit"] for s in specs], "family": fam})
+    prompt = (
+        f"{STYLE}\nThe owner is {ctx.name('owner')}. Today in this archive is the unit's date.\n\n"
+        f"{FORMAT[fam]}\n\nUnits:\n\n" + "\n\n".join(describe(s, ctx) for s in specs)
+    )
+    return wq.Batch(
+        batch_id,
+        "g6",
+        prompt,
+        schema(fam),
+        out / f"{batch_id}.json",
+        lambda reply: check_g6(reply, specs, ctx),
+        {"units": [s["unit"] for s in specs], "family": fam},
+    )
 
 
 def check_g6(reply: dict[str, Any], specs: list[dict[str, Any]], ctx: Context) -> str:
@@ -375,11 +434,14 @@ def check_g6(reply: dict[str, Any], specs: list[dict[str, Any]], ctx: Context) -
             if set(texts) != want:
                 hard.append(f"{spec['unit']} slots {sorted(set(texts) ^ want)[:6]} differ")
                 continue
+        asked = {(s["slot"], f["fact"]) for s, f in writer_facts(ctx, spec)}
         for slot in spec["slots"]:
             text = texts.get(slot["slot"], "")
             if spec["kind"] == "message" and slot.get("len", 0) > 0 and not text.strip():
                 hard.append(f"{spec['unit']} s{slot['slot']} empty")
             for entry in slot["facts"]:
+                if (slot["slot"], entry["fact"]) not in asked:
+                    continue
                 if entry["role"] in FACT_ROLES and "item" not in entry:
                     fact = ctx.facts[entry["fact"]]
                     if not has_value(text, fact["value"], ctx):
@@ -394,8 +456,9 @@ def slot_texts(spec: dict[str, Any], unit: dict[str, Any]) -> dict[int, str]:
     if kind == "message":
         return {int(m["slot"]): str(m["text"]) for m in unit.get("messages", [])}
     if kind == "mail":
-        return {int(m["slot"]): str(m["text"]) + "\n" + str(m.get("attachment_text", "")) for m in
-                unit.get("messages", [])}
+        return {
+            int(m["slot"]): str(m["text"]) + "\n" + str(m.get("attachment_text", "")) for m in unit.get("messages", [])
+        }
     if kind == "calendar":
         return {int(e["slot"]): f"{e['title']}\n{e['location']}\n{e['description']}" for e in unit.get("events", [])}
     if kind == "transcript":
@@ -428,7 +491,7 @@ def g4_batches(ctx: Context, fact_ids: list[str], out: Path) -> list[wq.Batch]:
     arcs = sorted(by_arc)
     batches = []
     for i in range(0, len(arcs), 2):
-        group = arcs[i:i + 2]
+        group = arcs[i : i + 2]
         ids = [f for a in group for f in by_arc[a]]
         lines = []
         for arc_id in group:
@@ -437,19 +500,38 @@ def g4_batches(ctx: Context, fact_ids: list[str], out: Path) -> list[wq.Batch]:
             for fid in by_arc[arc_id]:
                 fact = ctx.facts[fid]
                 subject = ctx.subjects.get(fact["subject"], {})
-                lines.append(f"  fact {fid}: {subject.get('name', fact['subject'])} (also: "
-                             f"{', '.join(subject.get('aliases', []))}) - {fact['attribute']} = "
-                             f"{show_value(fact['value'], ctx)} [{fact['status']}]; {fact.get('about', '')}")
+                lines.append(
+                    f"  fact {fid}: {subject.get('name', fact['subject'])} (also: "
+                    f"{', '.join(subject.get('aliases', []))}) - {fact['attribute']} = "
+                    f"{show_value(fact['value'], ctx)} [{fact['status']}]; {fact.get('about', '')}"
+                )
                 for n, st in enumerate(fact["statements"]):
                     unit = ctx.by_unit[st["unit"]]
                     lines.append(f"    {n}: {st['role']} by {ctx.name(st['speaker'])} in {where(unit, ctx)}")
         digest = hashlib.sha256(",".join(ids).encode()).hexdigest()[:10]
         bid = f"g4-{digest}"
-        sch = {"type": "object", "additionalProperties": False, "required": ["facts"], "properties": {"facts": arr(obj(
-            strings("fact") | {"hints": arr(obj({"index": {"type": "integer"}} | strings("hint")))}))}}
+        sch = {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["facts"],
+            "properties": {
+                "facts": arr(
+                    obj(strings("fact") | {"hints": arr(obj({"index": {"type": "integer"}} | strings("hint")))})
+                )
+            },
+        }
         prompt = G4_PROMPT.format(style=STYLE, owner=ctx.name("owner"), facts="\n".join(lines))
-        batches.append(wq.Batch(bid, "g4", prompt, sch, out / f"{bid}.json",
-                                lambda reply, ids=ids: check_g4(reply, ids, ctx), {"facts": ids}))
+        batches.append(
+            wq.Batch(
+                bid,
+                "g4",
+                prompt,
+                sch,
+                out / f"{bid}.json",
+                functools.partial(check_g4, ids=ids, ctx=ctx),
+                {"facts": ids},
+            )
+        )
     return batches
 
 
@@ -488,17 +570,33 @@ PLACEHOLDERS = ("first_name", "date", "time", "amount", "item", "place", "ref", 
 
 def g5_batches(ctx: Context, out: Path) -> list[wq.Batch]:
     senders = sorted(ctx.senders.values(), key=lambda s: s["id"])
-    sch = {"type": "object", "additionalProperties": False, "required": ["senders"], "properties": {"senders": arr(
-        obj(strings("sender") | {"templates": arr(obj(strings("kind", "subject", "body")))}))}}
+    sch = {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["senders"],
+        "properties": {
+            "senders": arr(obj(strings("sender") | {"templates": arr(obj(strings("kind", "subject", "body")))}))
+        },
+    }
     batches = []
     for i in range(0, len(senders), 4):
-        group = senders[i:i + 4]
-        lines = "\n".join(f"- {s['id']}: {s['name']} ({s['category']}, {s['account']} mail): {s.get('summary', '')}"
-                          for s in group)
+        group = senders[i : i + 4]
+        lines = "\n".join(
+            f"- {s['id']}: {s['name']} ({s['category']}, {s['account']} mail): {s.get('summary', '')}" for s in group
+        )
         bid = f"g5-{i // 4 + 1:02d}"
         ids = [s["id"] for s in group]
-        batches.append(wq.Batch(bid, "g5", G5_PROMPT.format(low=5, high=8, senders=lines), sch, out / f"{bid}.json",
-                                lambda reply, ids=ids: check_g5(reply, ids), {"senders": ids}))
+        batches.append(
+            wq.Batch(
+                bid,
+                "g5",
+                G5_PROMPT.format(low=5, high=8, senders=lines),
+                sch,
+                out / f"{bid}.json",
+                functools.partial(check_g5, ids=ids),
+                {"senders": ids},
+            )
+        )
     return batches
 
 
@@ -515,8 +613,11 @@ def merge_templates(ctx: Context, batch_dir: Path, target: Path) -> dict[str, An
         for sender in reply["senders"]:
             if sender["sender"] in ctx.senders:
                 templates[sender["sender"]] = [
-                    dict(t, id=f"{sender['sender']}-t{n + 1}",
-                         slots=sorted(set(re.findall(r"\{(\w+)\}", t["subject"] + t["body"])) & set(PLACEHOLDERS)))
+                    dict(
+                        t,
+                        id=f"{sender['sender']}-t{n + 1}",
+                        slots=sorted(set(re.findall(r"\{(\w+)\}", t["subject"] + t["body"])) & set(PLACEHOLDERS)),
+                    )
                     for n, t in enumerate(sender["templates"])
                 ]
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -526,8 +627,13 @@ def merge_templates(ctx: Context, batch_dir: Path, target: Path) -> dict[str, An
 
 # ---- steps -----------------------------------------------------------------------------------------------------------
 def settings(args: Any, codex_workers: int | None = None) -> wq.Settings:
-    return wq.Settings(codex_model=args.codex_model, effort=args.effort, claude_model=args.claude_model,
-                       codex_workers=codex_workers or args.codex_workers, claude_workers=args.claude_workers)
+    return wq.Settings(
+        codex_model=args.codex_model,
+        effort=args.effort,
+        claude_model=args.claude_model,
+        codex_workers=codex_workers or args.codex_workers,
+        claude_workers=args.claude_workers,
+    )
 
 
 def selected(ctx: Context, pilot: bool) -> list[dict[str, Any]]:
@@ -536,8 +642,11 @@ def selected(ctx: Context, pilot: bool) -> list[dict[str, Any]]:
 
 def wording_facts(ctx: Context, units: list[dict[str, Any]]) -> list[str]:
     ids = {u["unit"] for u in units}
-    return sorted(f["fact"] for f in ctx.facts.values() if f["shape"] not in ("background", "closed_world")
-                  and any(st["unit"] in ids for st in f["statements"]))
+    return sorted(
+        f["fact"]
+        for f in ctx.facts.values()
+        if f["shape"] not in ("background", "closed_world") and any(st["unit"] in ids for st in f["statements"])
+    )
 
 
 def apply_wording(ctx: Context, batch_dir: Path) -> int:
@@ -553,8 +662,10 @@ def apply_wording(ctx: Context, batch_dir: Path) -> int:
                 if 0 <= index < len(fact["statements"]):
                     fact["statements"][index]["wording_hint"] = hint["hint"]
                     count += 1
-    write_sealed(sealed_dir(ctx.data) / "ledger.jsonl",
-                 "".join(json.dumps(f, ensure_ascii=False) + "\n" for f in ctx.facts.values()))
+    write_sealed(
+        sealed_dir(ctx.data) / "ledger.jsonl",
+        "".join(json.dumps(f, ensure_ascii=False) + "\n" for f in ctx.facts.values()),
+    )
     return count
 
 
@@ -584,8 +695,11 @@ def measure(args: Any, ledger: llm.Ledger) -> dict[str, Any]:
     60 calls). Per call: output tokens over wall seconds; per wave: all output tokens over the wave's wall time."""
     ctx = Context(args.data)
     shared = args.data / "written" / "batches"
-    jobs = [b for b in g5_batches(ctx, shared) + g4_batches(ctx, wording_facts(ctx, selected(ctx, True)), shared)
-            if not wq.done(b)]
+    jobs = [
+        b
+        for b in g5_batches(ctx, shared) + g4_batches(ctx, wording_facts(ctx, selected(ctx, True)), shared)
+        if not wq.done(b)
+    ]
     waves = [int(w) for w in args.waves.split(",")]
     if sum(waves) > 60:
         raise ValueError("PL-8 allows at most 60 calls")
@@ -600,23 +714,36 @@ def measure(args: Any, ledger: llm.Ledger) -> dict[str, Any]:
         if len(wave) < size:
             report["note"] = f"wave {size} had only {len(wave)} jobs"
         started = time.monotonic()
-        result = wq.run(wave, ledger, wq.Settings(codex_model=args.codex_model, effort=args.effort,
-                                                  codex_workers=size, claude_workers=0, attempts=1),
-                        shared.parent / f"status-pl8-{size}.csv")
+        result = wq.run(
+            wave,
+            ledger,
+            wq.Settings(
+                codex_model=args.codex_model, effort=args.effort, codex_workers=size, claude_workers=0, attempts=1
+            ),
+            shared.parent / f"status-pl8-{size}.csv",
+        )
         wall = time.monotonic() - started
         rows = usage_rows(args.data / "usage.csv", {f"{b.id}#1" for b in wave})
-        per_call = [r["output_tokens"] / r["wall_seconds"] for r in rows if r["wall_seconds"] > 0 and r["status"] == "ok"]
-        report["waves"].append({
-            "concurrency": size, "calls": len(rows), "ok": sum(r["status"] == "ok" for r in rows),
-            "errors": sum(r["status"] == "error" for r in rows), "blocked": sum(r["status"] == "blocked" for r in rows),
-            "wall_seconds": round(wall, 1), "output_tokens": sum(r["output_tokens"] for r in rows),
-            "tok_s_per_call_median": round(sorted(per_call)[len(per_call) // 2], 1) if per_call else None,
-            "tok_s_per_call_min": round(min(per_call), 1) if per_call else None,
-            "tok_s_aggregate": round(sum(r["output_tokens"] for r in rows) / wall, 1) if wall else None,
-            "call_seconds_median": sorted(r["wall_seconds"] for r in rows)[len(rows) // 2] if rows else None,
-            "limit_text": result.get("limit_text", ""),
-            "details": sorted({r["detail"][:120] for r in rows if r["status"] != "ok"}),
-        })
+        per_call = [
+            r["output_tokens"] / r["wall_seconds"] for r in rows if r["wall_seconds"] > 0 and r["status"] == "ok"
+        ]
+        report["waves"].append(
+            {
+                "concurrency": size,
+                "calls": len(rows),
+                "ok": sum(r["status"] == "ok" for r in rows),
+                "errors": sum(r["status"] == "error" for r in rows),
+                "blocked": sum(r["status"] == "blocked" for r in rows),
+                "wall_seconds": round(wall, 1),
+                "output_tokens": sum(r["output_tokens"] for r in rows),
+                "tok_s_per_call_median": round(sorted(per_call)[len(per_call) // 2], 1) if per_call else None,
+                "tok_s_per_call_min": round(min(per_call), 1) if per_call else None,
+                "tok_s_aggregate": round(sum(r["output_tokens"] for r in rows) / wall, 1) if wall else None,
+                "call_seconds_median": sorted(r["wall_seconds"] for r in rows)[len(rows) // 2] if rows else None,
+                "limit_text": result.get("limit_text", ""),
+                "details": sorted({r["detail"][:120] for r in rows if r["status"] != "ok"}),
+            }
+        )
         print(json.dumps(report["waves"][-1]), flush=True)  # noqa: T201
     path = args.data / "pilot" / "pl8.json"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -627,5 +754,6 @@ def measure(args: Any, ledger: llm.Ledger) -> dict[str, Any]:
 def usage_rows(path: Path, units: set[str]) -> list[dict[str, Any]]:
     with path.open() as handle:
         rows = [r for r in csv.DictReader(handle) if r["unit"] in units]
-    return [dict(r, output_tokens=int(r["output_tokens"] or 0), wall_seconds=float(r["wall_seconds"] or 0))
-            for r in rows]
+    return [
+        dict(r, output_tokens=int(r["output_tokens"] or 0), wall_seconds=float(r["wall_seconds"] or 0)) for r in rows
+    ]

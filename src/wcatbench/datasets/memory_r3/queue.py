@@ -83,8 +83,9 @@ class Runner:
 
     def mark(self, batch: Batch, status: str, writer: str, detail: str) -> None:
         with self.lock, self.status.open("a", newline="") as handle:
-            csv.writer(handle).writerow([batch.id, status, writer, detail[:300],
-                                         datetime.now(UTC).isoformat(timespec="seconds")])
+            csv.writer(handle).writerow(
+                [batch.id, status, writer, detail[:300], datetime.now(UTC).isoformat(timespec="seconds")]
+            )
             handle.flush()
             if status in ("done", "failed"):
                 self.finished += 1
@@ -92,16 +93,21 @@ class Runner:
                 self.by_writer[writer] = self.by_writer.get(writer, 0) + (status == "done")
             if self.finished % 10 == 0 or time.monotonic() - self.last_print > 10:
                 self.last_print = time.monotonic()
-                print(f"{self.finished}/{len(self.todo)} batches, {self.failed} failed, "  # noqa: T201
-                      f"writers {self.by_writer}, codex blocked: {self.blocked.is_set()}", flush=True)
+                print(  # noqa: T201
+                    f"{self.finished}/{len(self.todo)} batches, {self.failed} failed, "
+                    f"writers {self.by_writer}, codex blocked: {self.blocked.is_set()}",
+                    flush=True,
+                )
 
     def call(self, batch: Batch, writer: str, attempt: int) -> str:
         unit = f"{batch.id}#{attempt}"
         if writer == "claude":
-            return llm.claude(batch.prompt, CLAUDE_SYSTEM, self.settings.claude_model, self.ledger, unit,
-                              schema=batch.schema)
-        return llm.codex(batch.prompt, self.settings.codex_model, self.settings.effort, self.ledger, batch.step, unit,
-                         batch.schema)
+            return llm.claude(
+                batch.prompt, CLAUDE_SYSTEM, self.settings.claude_model, self.ledger, unit, schema=batch.schema
+            )
+        return llm.codex(
+            batch.prompt, self.settings.codex_model, self.settings.effort, self.ledger, batch.step, unit, batch.schema
+        )
 
     def work(self, batch: Batch, writer: str) -> bool:
         """True when the batch is finished (done or failed); False when it went back to the queue (blocked)."""
@@ -125,11 +131,21 @@ class Runner:
                 problem = "reply is not JSON"
                 continue
             problem = batch.check(reply)
-            if not problem or attempt == self.settings.attempts and problem.startswith("soft:"):
+            if not problem or (attempt == self.settings.attempts and problem.startswith("soft:")):
                 batch.out.parent.mkdir(parents=True, exist_ok=True)
                 tmp = batch.out.with_suffix(".tmp")
-                tmp.write_text(json.dumps({"batch": batch.id, "writer": writer, "meta": batch.meta,
-                                           "soft_problems": problem, "reply": reply}, ensure_ascii=False))
+                tmp.write_text(
+                    json.dumps(
+                        {
+                            "batch": batch.id,
+                            "writer": writer,
+                            "meta": batch.meta,
+                            "soft_problems": problem,
+                            "reply": reply,
+                        },
+                        ensure_ascii=False,
+                    )
+                )
                 tmp.replace(batch.out)
                 self.mark(batch, "done", writer, problem)
                 return True
@@ -153,8 +169,9 @@ class Runner:
         while self.blocked.is_set() and not self.stop.is_set():
             time.sleep(REPROBE_SECONDS)
             try:
-                llm.codex("Reply with the word ok.", self.settings.codex_model, "low", self.ledger, "reprobe",
-                          "reprobe")
+                llm.codex(
+                    "Reply with the word ok.", self.settings.codex_model, "low", self.ledger, "reprobe", "reprobe"
+                )
             except (llm.BlockedError, RuntimeError):
                 continue
             self.blocked.clear()
@@ -181,8 +198,10 @@ class Runner:
 
     def run(self) -> dict[str, Any]:
         started = time.monotonic()
-        print(f"{len(self.todo)} batches to write, {self.skipped} already done; status {self.status}",  # noqa: T201
-              flush=True)
+        print(  # noqa: T201
+            f"{len(self.todo)} batches to write, {self.skipped} already done; status {self.status}",
+            flush=True,
+        )
         for _ in range(max(1, self.settings.codex_workers)):
             thread = threading.Thread(target=self.worker, args=("codex",), daemon=True)
             thread.start()
@@ -190,9 +209,15 @@ class Runner:
         while self.finished < len(self.todo) and not self.stop.is_set():
             time.sleep(1)
         self.stop.set()
-        return {"batches": len(self.todo), "skipped": self.skipped, "failed": self.failed,
-                "by_writer": self.by_writer, "wall_seconds": round(time.monotonic() - started, 1),
-                "limit_text": self.limit_text, "ok": self.failed == 0 and self.finished >= len(self.todo)}
+        return {
+            "batches": len(self.todo),
+            "skipped": self.skipped,
+            "failed": self.failed,
+            "by_writer": self.by_writer,
+            "wall_seconds": round(time.monotonic() - started, 1),
+            "limit_text": self.limit_text,
+            "ok": self.failed == 0 and self.finished >= len(self.todo),
+        }
 
 
 def run(batches: list[Batch], ledger: llm.Ledger, settings: Settings, status: Path) -> dict[str, Any]:

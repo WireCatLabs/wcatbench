@@ -17,7 +17,7 @@ from typing import Any
 
 from wcatbench.datasets.archive_round import llm
 from wcatbench.datasets.archive_round.world import parse
-from wcatbench.datasets.memory_r3 import SEED, SPAN_END, SPAN_START
+from wcatbench.datasets.memory_r3 import SEED, SPAN_START
 from wcatbench.datasets.memory_r3 import names as name_pool
 
 LISTS = name_pool.LISTS
@@ -77,7 +77,8 @@ DM_SLOTS = {"slack-work": 9, "slack-community": 2, "whatsapp": 12, "telegram": 4
 
 SYSTEM = (
     "You design the fully fictional life of one English person over two years, as test data for a memory benchmark. "
-    "Everything is invented: no real people, no real companies, brands, shops, banks, apps, schools, councils or public "
+    "Everything is invented: no real people, no real companies, brands, shops, banks, apps, schools, councils or "
+    "public "
     "bodies (no NHS, HMRC, DVLA and the like: invent neutral names such as 'the GP surgery' or 'Ashby Lane Surgery'). "
     "Reply with one JSON object only, no prose, no Markdown fence."
 )
@@ -203,7 +204,7 @@ def famous_names() -> set[str]:
     if not path.exists():
         return set()
     data = json.loads(path.read_text())
-    items = data.get("names", data.get("people", [])) if isinstance(data, dict) else data
+    items: list[Any] = list((data.get("names") or data.get("people") or []) if isinstance(data, dict) else data)
     out = set()
     for item in items:
         value = item if isinstance(item, str) else item.get("name", "")
@@ -216,7 +217,7 @@ def brand_names() -> set[str]:
     if not path.exists():
         return set()
     data = json.loads(path.read_text())
-    items = data.get("names", data.get("brands", [])) if isinstance(data, dict) else data
+    items: list[Any] = list((data.get("names") or data.get("brands") or []) if isinstance(data, dict) else data)
     return {str(i if isinstance(i, str) else i.get("name", "")).lower() for i in items}
 
 
@@ -254,20 +255,30 @@ def roster(pool: dict[str, Any], seed: int = SEED, size: int = ROSTER_SIZE, crow
 
     def first_of(gender: str, cohort: str = "adult") -> str:
         lists = adult if cohort == "adult" else young
-        return draw.choice(lists["female" if gender == "f" else "male"][:400])
+        return str(draw.choice(lists["female" if gender == "f" else "male"][:400]))
 
     people: list[dict[str, Any]] = []
 
     def add(pid: str, first: str, gender: str, cohort: str, **extra: Any) -> dict[str, Any]:
-        person = {"id": pid, "key": pid, "name": full(first, extra.pop("surname", None)), "gender": gender,
-                  "cohort": cohort, "aliases": extra.pop("aliases", []), "near_name_of": None, **extra}
+        person = {
+            "id": pid,
+            "key": pid,
+            "name": full(first, extra.pop("surname", None)),
+            "gender": gender,
+            "cohort": cohort,
+            "aliases": extra.pop("aliases", []),
+            "near_name_of": None,
+            **extra,
+        }
         people.append(person)
         return person
 
     owner = add("owner", first_of("f"), "f", "adult", relation="self")
     family_name = owner["name"].split(" ", 1)[1]
-    kids = [add("p001", first_of("f", "young"), "f", "young", surname=family_name, relation="child"),
-            add("p002", first_of("m", "young"), "m", "young", surname=family_name, relation="child")]
+    kids = [
+        add("p001", first_of("f", "young"), "f", "young", surname=family_name, relation="child"),
+        add("p002", first_of("m", "young"), "m", "young", surname=family_name, relation="child"),
+    ]
     add("p003", first_of("m"), "m", "adult", relation="ex_partner")
     n = 4
     for a_first, a_gender, a_alias, b_first, b_gender, b_alias in NEAR:
@@ -325,8 +336,15 @@ def arc_slots(projects: list[dict[str, Any]], seed: int = SEED) -> list[dict[str
         else:
             end = date(2025, 12, 10) + timedelta(days=draw.randint(0, 320))
         start = max(SPAN_START, end - timedelta(days=length))
-        out.append({"id": f"a{i + 1:03d}", "matter": matter, "domain": domain, "start": start.isoformat(),
-                    "end": end.isoformat()})
+        out.append(
+            {
+                "id": f"a{i + 1:03d}",
+                "matter": matter,
+                "domain": domain,
+                "start": start.isoformat(),
+                "end": end.isoformat(),
+            }
+        )
     return out
 
 
@@ -334,18 +352,29 @@ def split_quota(total: dict[str, float], parts: int, margin: float) -> list[dict
     """Integer quotas per call that sum to at least `total * margin`."""
     out: list[dict[str, int]] = [{} for _ in range(parts)]
     for key, value in total.items():
-        want = int(round(value * margin))
+        want = round(value * margin)
         base, extra = divmod(want, parts)
         for i in range(parts):
             out[i][key] = base + (1 if i < extra else 0)
     return out
 
 
+def save(path: Path, text: str) -> None:
+    """Atomic, so a cut run leaves the old file or none, never an empty one that a restart would trust."""
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.write_text(text)
+    tmp.replace(path)
+
+
+def present(path: Path) -> bool:
+    return path.exists() and path.stat().st_size > 0
+
+
 def call(prompt: str, model: str, ledger: llm.Ledger, step: str, raw: Path) -> dict[str, Any]:
-    if raw.exists():
+    if present(raw):
         return parse(raw.read_text())
     text = llm.claude(prompt, SYSTEM, model, ledger, step, timeout=3600)
-    raw.write_text(text)
+    save(raw, text)
     return parse(text)
 
 
@@ -357,10 +386,18 @@ def world_brief(orgs: dict[str, Any], people: list[dict[str, Any]]) -> str:
     keep = {
         "employer": orgs["employer"],
         "orgs": [{k: o[k] for k in ("id", "name", "kind")} for o in orgs["orgs"]],
-        "projects": [{k: p.get(k) for k in ("id", "name", "domain", "summary", "lookalike_of")} for p in orgs["projects"]],
+        "projects": [
+            {k: p.get(k) for k in ("id", "name", "domain", "summary", "lookalike_of")} for p in orgs["projects"]
+        ],
         "containers": [{k: c.get(k) for k in ("id", "title", "domain")} for c in orgs["containers"]],
         "people": [
-            {"id": p["id"], "name": p["name"], "role": p.get("role"), "relation": p.get("relation"), "org": p.get("org")}
+            {
+                "id": p["id"],
+                "name": p["name"],
+                "role": p.get("role"),
+                "relation": p.get("relation"),
+                "org": p.get("org"),
+            }
             for p in people
             if p.get("relation") != "crowd"
         ],
@@ -374,38 +411,49 @@ def plan(out: Path, model: str, ledger: llm.Ledger, seed: int = SEED) -> dict[st
     (out / "arcs").mkdir(exist_ok=True)
     pool = name_pool.load()
     roster_path = out / "roster.json"
-    if roster_path.exists():
+    if present(roster_path):
         drawn = json.loads(roster_path.read_text())
     else:
         drawn = roster(pool, seed)
-        roster_path.write_text(json.dumps(drawn, indent=2))
+        save(roster_path, json.dumps(drawn, indent=2))
     people = drawn["people"]
     card = persona(people)
     slots = ", ".join(f'{n} with slot "{sub} {kind}"' for _, sub, kind, n in GROUP_SLOTS)
     orgs_path = out / "orgs.json"
-    if orgs_path.exists():
+    if present(orgs_path):
         orgs = json.loads(orgs_path.read_text())
     else:
         orgs = call(ORGS.format(persona=card, slots=slots), model, ledger, "g1-orgs", out / "orgs.raw.txt")
-        orgs_path.write_text(json.dumps(orgs, indent=2))
+        save(orgs_path, json.dumps(orgs, indent=2))
     people_path = out / "people.json"
-    if people_path.exists():
+    if present(people_path):
         roles = json.loads(people_path.read_text())
     else:
         listed = [
-            {"id": p["id"], "name": p["name"], "gender": p["gender"], "age": p["cohort"], "near": p["near_name_of"],
-             **({"relation": p["relation"]} if p.get("relation") else {})}
+            {
+                "id": p["id"],
+                "name": p["name"],
+                "gender": p["gender"],
+                "age": p["cohort"],
+                "near": p["near_name_of"],
+                **({"relation": p["relation"]} if p.get("relation") else {}),
+            }
             for p in people
             if p.get("relation") not in ("crowd", "self")
         ]
         org_text = compact({k: orgs[k] for k in ("employer", "orgs", "projects", "containers")})
-        roles = call(PEOPLE.format(persona=card, orgs=org_text, roster=compact(listed)), model, ledger, "g1-people",
-                     out / "people.raw.txt")
-        people_path.write_text(json.dumps(roles, indent=2))
+        roles = call(
+            PEOPLE.format(persona=card, orgs=org_text, roster=compact(listed)),
+            model,
+            ledger,
+            "g1-people",
+            out / "people.raw.txt",
+        )
+        save(people_path, json.dumps(roles, indent=2))
     merged_people = merge_people(people, roles["people"])
     projects = mark_lookalikes(orgs["projects"])
     slots_all = arc_slots(projects, seed)
-    (out / "arc-slots.json").write_text(json.dumps(slots_all, indent=2))
+    save(out / "arc-slots.json", json.dumps(slots_all, indent=2))
     brief = world_brief(orgs, merged_people)
     shapes = split_quota({k: v * KEY_FACTS for k, v in SHAPES.items()}, ARC_CALLS, 1.0)
     kinds = split_quota({k: float(v) for k, v in SUPPLY_NEED.items()}, ARC_CALLS, 1.5)
@@ -414,19 +462,26 @@ def plan(out: Path, model: str, ledger: llm.Ledger, seed: int = SEED) -> dict[st
 
     def one(i: int) -> dict[str, Any]:
         path = out / "arcs" / f"{i + 1:02d}.json"
-        if path.exists():
+        if present(path):
             return dict(json.loads(path.read_text()))
         plant = plant_words(words, chunks[i], i)
-        prompt = ARCS.format(persona=card, world=brief, slots=compact(chunks[i]), buckets=", ".join(BUCKETS),
-                             shapes=compact(shapes[i]), kinds=compact(kinds[i]), words=compact(plant) or "none")
+        prompt = ARCS.format(
+            persona=card,
+            world=brief,
+            slots=compact(chunks[i]),
+            buckets=", ".join(BUCKETS),
+            shapes=compact(shapes[i]),
+            kinds=compact(kinds[i]),
+            words=compact(plant) or "none",
+        )
         value = call(prompt, model, ledger, f"g1-arcs-{i + 1:02d}", out / "arcs" / f"{i + 1:02d}.raw.txt")
-        path.write_text(json.dumps(value, indent=2))
+        save(path, json.dumps(value, indent=2))
         return value
 
     with ThreadPoolExecutor(max_workers=ARC_CALLS) as pool_:
         arc_parts = list(pool_.map(one, range(ARC_CALLS)))
     world = merge(drawn, orgs, merged_people, projects, arc_parts, slots_all, seed)
-    (out / "world.json").write_text(json.dumps(world, indent=2, ensure_ascii=False))
+    save(out / "world.json", json.dumps(world, indent=2, ensure_ascii=False))
     return world
 
 
@@ -468,9 +523,22 @@ def merge_people(roster_people: list[dict[str, Any]], roles: list[dict[str, Any]
                 merged[key] = role[key]
         merged["aliases"] = list(dict.fromkeys([*person.get("aliases", []), *role.get("aliases", [])]))
         if person["id"] == "owner":
-            merged.update(role="head of customer operations", relation="self", org="org-employer", domain="both",
-                          closeness="core", sources=["work_mail", "personal_mail", "slack_work", "slack_community",
-                                                     "whatsapp", "telegram", "phone"])
+            merged.update(
+                role="head of customer operations",
+                relation="self",
+                org="org-employer",
+                domain="both",
+                closeness="core",
+                sources=[
+                    "work_mail",
+                    "personal_mail",
+                    "slack_work",
+                    "slack_community",
+                    "whatsapp",
+                    "telegram",
+                    "phone",
+                ],
+            )
         if person.get("relation") == "crowd":
             merged.update(role="member", domain="private", closeness="rare", containers=[], sources=[])
         out.append(merged)
@@ -490,8 +558,15 @@ def slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", ".", text.lower()).strip(".")
 
 
-def merge(drawn: dict[str, Any], orgs: dict[str, Any], people: list[dict[str, Any]], projects: list[dict[str, Any]],
-          arc_parts: list[dict[str, Any]], slots: list[dict[str, Any]], seed: int) -> dict[str, Any]:
+def merge(
+    drawn: dict[str, Any],
+    orgs: dict[str, Any],
+    people: list[dict[str, Any]],
+    projects: list[dict[str, Any]],
+    arc_parts: list[dict[str, Any]],
+    slots: list[dict[str, Any]],
+    seed: int,
+) -> dict[str, Any]:
     """world.json: people with accounts per source, containers with members (DMs added here), arcs, subjects and the
     value ranges the A4 check reads."""
     draw = rng("accounts", seed)
@@ -510,13 +585,21 @@ def merge(drawn: dict[str, Any], orgs: dict[str, Any], people: list[dict[str, An
     tg_ids: set[int] = set()
     community = next((o for o in org_by_id.values() if o.get("kind") == "community"), employer)
     for person in people:
+        # Being in a group chat means having that app; Claude sometimes listed the chat but not the app.
+        in_subs = {
+            by_container[c]["sub"].replace("-", "_") for c in person.get("containers") or [] if c in by_container
+        }
+        person["sources"] = list(dict.fromkeys([*(person.get("sources") or []), *sorted(in_subs)]))
+    for person in people:
         first, last = person["name"].split(" ", 1)
         sources = set(person.get("sources") or [])
-        accounts: dict[str, Any] = {"email": {}, "slack_user_id": {}}
+        accounts: Any = {"email": {}, "slack_user_id": {}}
         org = org_by_id.get(person.get("org") or "")
         if person["id"] == "owner":
-            accounts["email"] = {"work": f"{slug(first)}.{slug(last)}@{employer['domain']}.example",
-                                 "personal": f"{slug(first)}{slug(last)}{draw.randint(10, 89)}@mailbox.example"}
+            accounts["email"] = {
+                "work": f"{slug(first)}.{slug(last)}@{employer['domain']}.example",
+                "personal": f"{slug(first)}{slug(last)}{draw.randint(10, 89)}@mailbox.example",
+            }
         else:
             if "work_mail" in sources:
                 domain = (org or employer)["domain"]
@@ -535,8 +618,9 @@ def merge(drawn: dict[str, Any], orgs: dict[str, Any], people: list[dict[str, An
             accounts["telegram_id"] = tid
         for src, ws in (("slack_work", "work"), ("slack_community", "community")):
             if src in sources or person["id"] == "owner":
-                accounts["slack_user_id"][ws] = "U" + "".join(draw.choice("ABCDEFGHJKLMNPQRSTUVWXYZ0123456789")
-                                                              for _ in range(10))
+                accounts["slack_user_id"][ws] = "U" + "".join(
+                    draw.choice("ABCDEFGHJKLMNPQRSTUVWXYZ0123456789") for _ in range(10)
+                )
         person["accounts"] = accounts
         for cid in person.get("containers") or []:
             if cid in by_container and person["id"] not in by_container[cid]["members"]:
@@ -550,8 +634,13 @@ def merge(drawn: dict[str, Any], orgs: dict[str, Any], people: list[dict[str, An
         if container["type"] == "group_dm":
             # Claude invented member names for these titles; Slack shows the members' own names.
             if len(container["members"]) < 3:
-                pool_ = [p["id"] for p in people if "slack_work" in (p.get("sources") or [])
-                         and p["id"] not in container["members"] and p["id"] != "owner"]
+                pool_ = [
+                    p["id"]
+                    for p in people
+                    if "slack_work" in (p.get("sources") or [])
+                    and p["id"] not in container["members"]
+                    and p["id"] != "owner"
+                ]
                 container["members"] += draw.sample(pool_, min(len(pool_), 3 - len(container["members"])))
             container["title"] = ", ".join(by_person[m]["name"].split()[0] for m in container["members"])
     containers += dm_containers(people, draw)
@@ -562,14 +651,27 @@ def merge(drawn: dict[str, Any], orgs: dict[str, Any], people: list[dict[str, An
     for part in arc_parts:
         for arc in part.get("arcs", []):
             slot = slot_by_id.get(arc.get("id", ""), {})
-            arc = dict(arc, key=arc.get("id"), start=slot.get("start"), end=slot.get("end"),
-                       matter=slot.get("matter", arc.get("matter")), domain=slot.get("domain", arc.get("domain")))
+            arc = dict(
+                arc,
+                key=arc.get("id"),
+                start=slot.get("start"),
+                end=slot.get("end"),
+                matter=slot.get("matter", arc.get("matter")),
+                domain=slot.get("domain", arc.get("domain")),
+            )
             subs = arc.get("subjects") or []
             for sub in subs:
-                subjects.append({"id": sub["id"], "key": sub["id"], "name": sub["name"],
-                                 "aliases": sub.get("aliases", []), "arc": arc["id"]})
+                subjects.append(
+                    {
+                        "id": sub["id"],
+                        "key": sub["id"],
+                        "name": sub["name"],
+                        "aliases": sub.get("aliases", []),
+                        "arc": arc["id"],
+                    }
+                )
             for n, fact in enumerate(arc.get("facts") or []):
-                fact = dict(fact, plan=f"{arc['id']}-p{n + 1}", arc=arc["id"])
+                fact = normalise_plan(dict(fact, plan=f"{arc['id']}-p{n + 1}", arc=arc["id"]))
                 fact_plans.append(fact)
                 if fact.get("type") in ("money", "count") and isinstance(fact.get("range"), list):
                     value_ranges[f"{fact['subject']}.{fact['attribute']}"] = fact["range"]
@@ -577,9 +679,18 @@ def merge(drawn: dict[str, Any], orgs: dict[str, Any], people: list[dict[str, An
             arc.pop("facts", None)
             arcs.append(arc)
     accounts = [
-        {"account": "work", "kind": "mail", "sub": "work", "address": people_by(people)["owner"]["accounts"]["email"]["work"]},
-        {"account": "personal", "kind": "mail", "sub": "personal",
-         "address": people_by(people)["owner"]["accounts"]["email"]["personal"]},
+        {
+            "account": "work",
+            "kind": "mail",
+            "sub": "work",
+            "address": people_by(people)["owner"]["accounts"]["email"]["work"],
+        },
+        {
+            "account": "personal",
+            "kind": "mail",
+            "sub": "personal",
+            "address": people_by(people)["owner"]["accounts"]["email"]["personal"],
+        },
         {"account": "slack-work", "kind": "message", "sub": "slack-work", "team_id": slack_team(draw)},
         {"account": "slack-community", "kind": "message", "sub": "slack-community", "team_id": slack_team(draw)},
         {"account": "whatsapp", "kind": "message", "sub": "whatsapp"},
@@ -620,6 +731,21 @@ def merge(drawn: dict[str, Any], orgs: dict[str, Any], people: list[dict[str, An
     }
 
 
+def normalise_plan(fact: dict[str, Any]) -> dict[str, Any]:
+    """Kinds outside the §4.4 buckets are dropped (the ledger then picks one by domain); a money or count range that
+    starts at 0 starts at 1, so no price is drawn as £0."""
+    kinds = fact.get("kinds") or []
+    fact["kinds"] = [k for k in kinds if k in SUPPLY_NEED]
+    if len(fact["kinds"]) != len(kinds):
+        fact["dropped_kinds"] = [k for k in kinds if k not in SUPPLY_NEED]
+    rng_ = fact.get("range")
+    if fact.get("type") in ("money", "count") and isinstance(rng_, list) and len(rng_) == 2:
+        low, high = rng_
+        if isinstance(low, int | float) and isinstance(high, int | float) and low <= 0 < high:
+            fact["range"] = [1, high]
+    return fact
+
+
 def people_by(people: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return {p["id"]: p for p in people}
 
@@ -647,26 +773,45 @@ def dm_containers(people: list[dict[str, Any]], draw: random.Random) -> list[dic
         for person in pool[:count]:
             title = person["name"] if sub != "whatsapp" else person["accounts"].get("whatsapp_name", person["name"])
             cid = f"dm-{sub}-{person['id']}"
-            out.append({"id": cid, "key": cid, "slot": f"{sub} dm", "kind": "message", "sub": sub, "type": "dm",
-                        "account": sub, "title": title, "purpose": f"1:1 with {person['name']}",
-                        "domain": "work" if sub.startswith("slack") else "private", "topics": [],
-                        "members": ["owner", person["id"]]})
+            out.append(
+                {
+                    "id": cid,
+                    "key": cid,
+                    "slot": f"{sub} dm",
+                    "kind": "message",
+                    "sub": sub,
+                    "type": "dm",
+                    "account": sub,
+                    "title": title,
+                    "purpose": f"1:1 with {person['name']}",
+                    "domain": "work" if sub.startswith("slack") else "private",
+                    "topics": [],
+                    "members": ["owner", person["id"]],
+                }
+            )
     return out
 
 
-def native_container(c: dict[str, Any], draw: random.Random, employer: dict[str, Any],
-                     community: dict[str, Any]) -> dict[str, Any]:
+def native_container(
+    c: dict[str, Any], draw: random.Random, employer: dict[str, Any], community: dict[str, Any]
+) -> dict[str, Any]:
     if c["sub"] == "telegram":
-        kinds = {"dm": "personal_chat", "group": "private_group", "large_group": "private_supergroup",
-                 "channel": "public_channel"}
+        kinds = {
+            "dm": "personal_chat",
+            "group": "private_group",
+            "large_group": "private_supergroup",
+            "channel": "public_channel",
+        }
         return {"chat_id": draw.randint(1_000_000_000, 9_999_999_999), "chat_type": kinds[c["type"]]}
     if c["sub"].startswith("slack"):
         prefix = {"channel": "C", "dm": "D", "group_dm": "G"}[c["type"]]
         channel_type = {"channel": "channel", "dm": "dm", "group_dm": "group_dm"}[c["type"]]
-        return {"channel_id": prefix + "".join(draw.choice("ABCDEFGHJKLMNPQRSTUVWXYZ0123456789") for _ in range(10)),
-                "channel_name": str(c["title"]).lstrip("#") if c["type"] == "channel" else None,
-                "channel_type": channel_type,
-                "workspace": (employer if c["sub"] == "slack-work" else community)["name"]}
+        return {
+            "channel_id": prefix + "".join(draw.choice("ABCDEFGHJKLMNPQRSTUVWXYZ0123456789") for _ in range(10)),
+            "channel_name": str(c["title"]).lstrip("#") if c["type"] == "channel" else None,
+            "channel_type": channel_type,
+            "workspace": (employer if c["sub"] == "slack-work" else community)["name"],
+        }
     return {"chat_name": c["title"]}
 
 
@@ -715,8 +860,12 @@ def validate(world: dict[str, Any], pool: dict[str, Any] | None = None) -> dict[
     if domains.get("work", 0) < 16 or domains.get("private", 0) < 12:
         problems.append(f"projects by domain {dict(domains)}, want 16 work and 12 private (with look-alikes)")
     containers = {c["id"]: c for c in world["containers"]}
-    source_of = {"slack-work": "slack_work", "slack-community": "slack_community", "whatsapp": "whatsapp",
-                 "telegram": "telegram"}
+    source_of = {
+        "slack-work": "slack_work",
+        "slack-community": "slack_community",
+        "whatsapp": "whatsapp",
+        "telegram": "telegram",
+    }
     for container in containers.values():
         for member in container["members"]:
             person = people.get(member)
@@ -768,7 +917,9 @@ def validate(world: dict[str, Any], pool: dict[str, Any] | None = None) -> dict[
             continue
         rng_ = fact.get("range")
         if fact["type"] in ("money", "count") and not (
-            isinstance(rng_, list) and len(rng_) == 2 and all(isinstance(v, int | float) for v in rng_)
+            isinstance(rng_, list)
+            and len(rng_) == 2
+            and all(isinstance(v, int | float) for v in rng_)
             and 0 < rng_[0] < rng_[1]
         ):
             problems.append(f"{where}: bad range {rng_}")
@@ -794,6 +945,14 @@ def validate(world: dict[str, Any], pool: dict[str, Any] | None = None) -> dict[
             problems.append(f"planned supply {kind}: {supply[kind]} candidate facts, want >= {int(need * 1.2)}")
     if len(versions) < 10:
         problems.append(f"arcs with a version fact: {len(versions)}, want >= 10 (one per chain)")
-    return {"problems": problems, "counts": {"people": len(people), "arcs": len(arcs), "fact_plans": total,
-                                             "shapes": dict(shapes), "supply_candidates": dict(supply),
-                                             "version_arcs": len(versions)}}
+    return {
+        "problems": problems,
+        "counts": {
+            "people": len(people),
+            "arcs": len(arcs),
+            "fact_plans": total,
+            "shapes": dict(shapes),
+            "supply_candidates": dict(supply),
+            "version_arcs": len(versions),
+        },
+    }
