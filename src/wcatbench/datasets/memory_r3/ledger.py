@@ -24,6 +24,7 @@ from wcatbench.datasets.memory_r3.world import SUPPLY_NEED
 EXCLUSIVE = {"message", "document", "transcript", "task"}
 CHAIN_ARCS = 10
 COUNT_MAX = 100_000
+MAIL_SIZE_BONUS = 8
 # §4.3 wants ~40 % of key facts stated in two or more records: someone echoes a plain statement or a correction
 # later ("ok, Friday then"), as people do.
 WORK_ACCOUNTS = {"work", "slack-work", "slack-community", "calendar-work", "zoom", "drive", "tracker"}
@@ -589,6 +590,10 @@ class Ledger:
                     score += 15
             if spec.get("domain") and spec["domain"] != arc["domain"] and spec["kind"] != "document":
                 score += 40
+            if spec["kind"] == "mail" and spec.get("mail_type") == "human":
+                # Each thread got about one fact whatever its length, so a one-mail thread was 91 % evidence and a
+                # 7+ thread 19 %: GV-1 read evidence off thread size. Longer threads draw facts in proportion.
+                score -= MAIL_SIZE_BONUS * (min(len(spec["slots"]), 8) - 1)
             if spec["arc"] == arc["id"]:
                 # Several facts of one matter share a document, note or transcript, as in life; spreading them one
                 # per file would make nearly every file evidence (§4.4 densities).
@@ -1059,6 +1064,49 @@ class Ledger:
                 added[key] = got
             if records < want:
                 self.problems.append(f"density {key}: {keyed} key records in {records}, want <= {share:.0%}")
+        added |= self.balance_mail_sizes(draw)
+        return added
+
+    def balance_mail_sizes(self, draw: random.Random) -> dict[str, int]:
+        """Short human-mail threads in 1x were nearly all evidence (a one-mail thread exists in 1x mostly because a
+        fact was placed in it), so thread size gave evidence away (GV-1). Fact-free 10x threads of each short size
+        join 1x until that size's evidence share is no higher than human mail's overall share."""
+        added: dict[str, int] = {}
+        for account in ("work", "personal"):
+            threads = [
+                u
+                for u in self.units
+                if u["kind"] == "mail" and u.get("mail_type") == "human" and u["account"] == account
+            ]
+            ones = [u for u in threads if "1x" in u["sizes"]]
+            keyed = {
+                u["unit"]: sum(1 for s in u["slots"] if any(f["role"] != "background" for f in s["facts"]))
+                for u in ones
+            }
+            rows = sum(len(u["slots"]) for u in ones)
+            overall = sum(keyed.values()) / rows if rows else 0.0
+            for low, high in ((1, 1), (2, 3)):
+                in_size = [u for u in ones if low <= len(u["slots"]) <= high]
+                ev = sum(keyed[u["unit"]] for u in in_size)
+                n = sum(len(u["slots"]) for u in in_size)
+                spare = [
+                    u
+                    for u in threads
+                    if "1x" not in u["sizes"]
+                    and low <= len(u["slots"]) <= high
+                    and u["arc"] is None
+                    and not any(s["facts"] for s in u["slots"])
+                ]
+                draw.shuffle(spare)
+                for unit in spare:
+                    if not n or ev / n <= overall:
+                        break
+                    unit["sizes"] = ["1x", "10x"]
+                    unit["density_fill"] = True
+                    n += len(unit["slots"])
+                    added[f"mail/{account}/human/size{low}-{high}"] = added.get(
+                        f"mail/{account}/human/size{low}-{high}", 0
+                    ) + len(unit["slots"])
         return added
 
     def closed_world(self) -> dict[str, Any]:
@@ -1194,9 +1242,27 @@ class Ledger:
             if options and extra < 16:
                 chosen.add(draw.choice(options)["unit"])
                 extra += 1
+        mail = self.pilot_human_mail(chosen)
+        chosen |= mail
         for spec in self.units:
             spec["pilot"] = spec["unit"] in chosen
-        return {"keys": keys, "units": len(chosen), "ten_x_only": extra}
+        return {"keys": keys, "units": len(chosen), "ten_x_only": extra, "gv_human_mail": len(mail)}
+
+    def pilot_human_mail(self, chosen: set[str]) -> set[str]:
+        """GV-1 on human mail needs more than the ~10 threads a 5 % sample gives (one big fact-free thread decided
+        it): 20 threads with key facts and 20 without, from a separate draw so the rest of the pilot is unchanged."""
+        draw = random.Random(f"{self.seed}:pilot-mail")  # noqa: S311  # nosec B311
+        keyed = {
+            st["unit"] for f in self.facts if f["key_eligible"] and f["shape"] != "background" for st in f["statements"]
+        }
+        threads = [
+            u
+            for u in self.units
+            if u["kind"] == "mail" and u.get("mail_type") == "human" and "1x" in u["sizes"] and u["unit"] not in chosen
+        ]
+        with_keys = sorted(u["unit"] for u in threads if u["unit"] in keyed)
+        without = sorted(u["unit"] for u in threads if u["unit"] not in keyed)
+        return set(draw.sample(with_keys, min(20, len(with_keys)))) | set(draw.sample(without, min(20, len(without))))
 
 
 def key_of(unit: dict[str, Any]) -> str:
