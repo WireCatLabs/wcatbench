@@ -184,7 +184,10 @@ def owner(world: Path) -> tuple[str, str]:
     for name in ("world.json", "roster.json"):
         path = world / name
         if path.exists():
-            found = json.loads(path.read_text()).get("owner") or {}
+            data = json.loads(path.read_text())
+            found = data.get("owner") or {}
+            if isinstance(found, str):
+                found = next((p for p in data.get("people") or [] if p.get("id") == found), {})
             if isinstance(found, dict) and found.get("name"):
                 return str(found["name"]), {"f": "her", "m": "his"}.get(str(found.get("gender")), "their")
     raise FileNotFoundError(f"no owner in {world}/world.json or roster.json")

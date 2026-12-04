@@ -904,6 +904,9 @@ def describe_rivals():
         assert "her life" in text
         with pytest.raises(FileNotFoundError):
             rivals.owner(tmp_path)
+        by_id = {"owner": "owner", "people": [{"id": "owner", "name": "Ruth Okafor", "gender": "m"}]}
+        (tmp_path / "world.json").write_text(json.dumps(by_id))
+        assert rivals.owner(tmp_path) == ("Ruth Okafor", "his")
 
     def it_runs_openviking_only_when_the_timed_pilot_extrapolates_under_the_rule(
         world: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
