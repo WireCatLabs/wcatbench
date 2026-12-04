@@ -173,13 +173,3 @@ def build(dataset: Path, store: Path, ceiling: Path) -> dict[str, Any]:
     }
     done.write_text(json.dumps(result, ensure_ascii=False, indent=1))
     return result
-
-
-def coverage(dataset: Path, curated: Path) -> list[dict[str, Any]]:
-    """For each key, whether its answer's value appears anywhere in the bank: a result of curation, not a gate."""
-    text = "\n".join(p.read_text(errors="replace") for p in (curated / "memory-bank").rglob("*.md")).casefold()
-    out = []
-    for key in json.loads((dataset / "keys.json").read_text()):
-        value = str(key.get("answer", "")).split(": ", 1)[0].strip()
-        out.append({"id": key["id"], "type": key.get("type"), "value": value, "in_bank": value.casefold() in text})
-    return out

@@ -1,0 +1,40 @@
+{
+ "about": "Setup gates (pipeline/setup_gates.py, AM-22). A stage blocks before any session when a row's store holds under coverage_min of the answerable keys' values, or its stored characters fall outside its volume range (a share of the corpus's characters). A full stage also needs a pilot whose checks passed and whose PILOT-REVIEW.md says GO per row. A waiver names the gate (coverage, volume or all) and its reason; it is copied into the stage report.",
+ "coverage_min": 0.9,
+ "volume": {
+  "default": [0.05, 50.0],
+  "wcat-a": [0.5, 50.0],
+  "wcat-b": [0.5, 50.0],
+  "ceiling": [0.5, 5.0],
+  "mem0-b": [0.3, 5.0],
+  "openviking-b": [0.3, 20.0],
+  "mempalace-b": [0.3, 20.0],
+  "basic-memory-b": [0.3, 5.0],
+  "supermemory-a": [0.3, 20.0],
+  "zep-a": [0.3, 20.0],
+  "graphiti-a": [0.3, 20.0],
+  "hindsight-b": [0.3, 20.0],
+  "memory-bank-b": [0.05, 5.0]
+ },
+ "waivers": {
+  "gate-key": {"all": "control row: its memory is the question's own evidence in memory/context.md, written per question, not a store"},
+  "gate-none": {"all": "control row: no memory by design"}
+ },
+ "pilot": {
+  "max_questions": 2,
+  "waived_families": {
+   "retest-": "AM-21: a retest stands on the unseen family's reviewed pilot (reviews/stage-1-unseen.md) and its own canary",
+   "heldout-": "AM-21: a pilot on set 2 would spend held-out questions; it stands on the unseen family's reviewed pilot",
+   "unseen2": "AM-21: superseded draw, kept aside, never reported"
+  },
+  "bounds": {
+   "min_sessions": 2,
+   "refusals_max": 2,
+   "repeated_error_max": 3,
+   "error_session_share_max": 0.5,
+   "over_stop_share_max": 0.5,
+   "orientation_over_memory_max": 0.5,
+   "free_orientation": 4
+  }
+ }
+}

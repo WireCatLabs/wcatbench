@@ -246,16 +246,6 @@ def describe_memory_bank_curation():
         )
         assert bank.usage_of(events) == {"turns": 2, "input_tokens": 150, "output_tokens": 10}
 
-    def it_finds_which_answer_values_reached_the_bank(tmp_path):
-        folder = tmp_path / "data"
-        folder.mkdir()
-        keys = [{"id": "k1", "type": "fact", "answer": "9:40: в банк"}, {"id": "k2", "answer": "Марина: она"}]
-        (folder / "keys.json").write_text(json.dumps(keys, ensure_ascii=False))
-        (tmp_path / "curated" / "memory-bank").mkdir(parents=True)
-        (tmp_path / "curated" / "memory-bank" / "adr.md").write_text("Реестр уходит в 9:40")
-        found = {row["id"]: row["in_bank"] for row in bank.coverage(folder, tmp_path / "curated")}
-        assert found == {"k1": True, "k2": False}
-
 
 class FakeHindsight:
     def __init__(self):
