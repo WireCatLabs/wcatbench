@@ -46,6 +46,9 @@ people write it, each person in their own voice (given as a voice card). Rules:
   write the value as given at least once in that slot. Never put a fact's value in a slot that does not carry it.
 - "Do not mention" lists things this unit must not state (they are decided elsewhere).
 - Write only the record itself. Never comment on the task, the facts, versions, these rules or the archive.
+- No labels on a fact: never open with "Correction:", "Update:", "Confirmed:", "Quick correction" or "FYI". People
+  correct, update and confirm in passing ("oh it's the 14th now, not the 12th", "yep that's the one"), and slots
+  without facts talk about their own things in the same everyday way.
 """
 
 FORMAT = {
