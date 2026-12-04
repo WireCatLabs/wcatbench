@@ -51,27 +51,18 @@ def body_of(record: dict[str, Any]) -> str:
 
 
 def spoken_forms(kind: str, item: Any) -> list[str]:
-    """How people say a date or time beside the record's own date: "Sat 3rd", "half 1", "quarter to 1". Only for the
-    evidence direction: outside the evidence such a form names nothing."""
+    """A date as people say it beside the record's own date: "Sat 3rd". Only for the evidence direction: outside the
+    evidence a weekday and a day name nothing. Spoken times ("half 1") are value forms (text.time_forms)."""
+    if kind != "date":
+        return []
     try:
-        if kind == "date":
-            day = datetime.fromisoformat(str(item)[:10])
-            weekday = WEEKDAYS[day.weekday()]
-            suffix = "th" if 10 <= day.day <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(day.day % 10, "th")
-            ordinal = f"{day.day}{suffix}"
-            return [f"{weekday[:3]} {ordinal}", f"{weekday} {ordinal}", f"{weekday} the {ordinal}"]
-        if kind == "time":
-            hour, minute = (int(p) for p in str(item)[:5].split(":"))
+        day = datetime.fromisoformat(str(item)[:10])
     except (TypeError, ValueError):
         return []
-    if kind != "time":
-        return []
-    twelve, after = hour % 12 or 12, (hour + 1) % 12 or 12
-    return {
-        30: [f"half {twelve}", f"half past {twelve}"],
-        15: [f"quarter past {twelve}"],
-        45: [f"quarter to {after}"],
-    }.get(minute, [])
+    weekday = WEEKDAYS[day.weekday()]
+    suffix = "th" if 10 <= day.day <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(day.day % 10, "th")
+    ordinal = f"{day.day}{suffix}"
+    return [f"{weekday[:3]} {ordinal}", f"{weekday} {ordinal}", f"{weekday} the {ordinal}"]
 
 
 MARKUP = re.compile(

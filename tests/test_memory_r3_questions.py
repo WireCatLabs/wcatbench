@@ -16,7 +16,7 @@ import pytest
 from tests.r3_fixture import HINT_SENTINEL, RECORD_SENTINEL, append_record, make_round
 from tests.r3_fixture import world as fixture_world
 from wcatbench.datasets.archive_round import llm
-from wcatbench.datasets.memory_r3.questions import audit, gate, leak, picker, pipeline, supply, writer
+from wcatbench.datasets.memory_r3.questions import audit, gate, leak, picker, pipeline, supply, text, writer
 from wcatbench.datasets.memory_r3.questions import keys as qkeys
 from wcatbench.datasets.memory_r3.questions import sets as qsets
 from wcatbench.datasets.memory_r3.questions.data import Round
@@ -190,6 +190,27 @@ def describe_question_pipeline() -> None:
         keys = json.loads((done["root"] / "questions" / "dev" / "keys.json").read_text())
         out = gate.evaluate(data, [k for k in keys if not k.get("variant_of")])
         assert out["set"]["n"] == done["final-dev"]["answerable"]
+
+
+def describe_value_forms() -> None:
+    @pytest.mark.parametrize(
+        ("value", "said"),
+        [
+            ("19:00", "see you at 7pm"),
+            ("19:30", "Tue 7.30 then"),
+            ("19:30", "it starts 7:30pm"),
+            ("19:30", "back for half 7"),
+            ("19:45", "leave at quarter to 8"),
+            ("19:15", "quarter past 7 works"),
+            ("19:30", "booked for 19:30"),
+        ],
+    )
+    def it_reads_a_key_time_the_way_people_say_it(value: str, said: str) -> None:
+        forms = text.forms_of({"type": "time", "v": value})[0]
+        assert text.holds(text.norm(said), forms)
+
+    def it_does_not_read_half_past_another_hour() -> None:
+        assert not text.holds(text.norm("back for half 8"), text.forms_of({"type": "time", "v": "19:30"})[0])
 
 
 def describe_audit_input() -> None:
