@@ -343,6 +343,10 @@ def audit(root: Path, part: str, size: str, caller: writer.Caller = writer.call)
     return totals
 
 
+def base_id(qid: str) -> str:
+    return qid.split("-", 1)[0]
+
+
 def replace(root: Path, part: str, seed: int) -> dict[str, Any]:
     """Questions whose 1x audit found a real second answer, or that the answer-leak gate dropped, are rejected; a spare
     fact of the same type, from a spare arc, takes each one's place in the plan (a held-out arc never lends a fact to
@@ -353,13 +357,12 @@ def replace(root: Path, part: str, seed: int) -> dict[str, Any]:
     rejected = set(load_json(folder / "rejected.json", []))
     items = items_of(root, part)
     by_id = {i["id"]: i for i in items}
-    bad = [
-        q
-        for q, r in verdicts.items()
-        if r.get("problem") and not r.get("alternative_is_wrong") and q not in rejected and q in by_id
-    ]
     leaked = load_json(folder / "leaked.json", {})
-    bad += [q for q, r in leaked.items() if r.get("dropped") and q not in rejected and q in by_id and q not in bad]
+    # A flagged variant (-kw, -sent, -dict) rejects its whole question, which is replaced once: the plan lists each
+    # variant as an item, and replacing variants one by one gave one bad question up to four replacements.
+    flagged = {base_id(q) for q, r in verdicts.items() if r.get("problem") and not r.get("alternative_is_wrong")}
+    flagged |= {base_id(q) for q, r in leaked.items() if r.get("dropped")}
+    bad = [q for q in by_id if q == base_id(q) and q in flagged and q not in rejected]
     parts = load_json(root / "sealed" / "partition.json", {})
     used = {i.get("fact") for i in items}
     pool = [c for c in picker.candidates(data) if parts.get(c["arc"]) == "spare" and c["fact"] not in used]
@@ -368,7 +371,7 @@ def replace(root: Path, part: str, seed: int) -> dict[str, Any]:
     for qid in bad:
         old = by_id[qid]
         match = [c for c in pool if old["v3_type"] in c["types"] and c["domain"] == old.get("domain")]
-        rejected.add(qid)
+        rejected |= {q for q in by_id if base_id(q) == qid}
         if not match or old["v3_type"] == "unanswerable":
             continue
         cand = match[0]

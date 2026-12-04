@@ -344,6 +344,18 @@ def describe_answer_leak_gate() -> None:
         assert pipeline.replace(root, "dev", 7)["rejected"] == len(keys)
         assert pipeline.finalize(root, "dev")["dropped_by_leak_gate"] == len(keys)
 
+    def it_replaces_a_question_once_when_its_variants_are_flagged_too(done: dict[str, Any]) -> None:
+        root = done["root"]
+        folder = pipeline.set_dir(root, "dev")
+        items = pipeline.items_of(root, "dev")
+        base = next(i["id"] for i in items if any(j["id"].startswith(i["id"] + "-") for j in items))
+        family = [i["id"] for i in items if pipeline.base_id(i["id"]) == base]
+        flagged = {q: {"problem": True, "alternative_is_wrong": False} for q in family}
+        (folder / "audit-1x.json").write_text(json.dumps(flagged))
+        out = pipeline.replace(root, "dev", 7)
+        assert out["rejected"] == 1
+        assert set(family) <= set(json.loads((folder / "rejected.json").read_text()))
+
 
 def describe_key_exports() -> None:
     def it_lists_stale_values_with_their_kinds(tmp_path: Path) -> None:
