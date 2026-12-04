@@ -25,9 +25,24 @@ from .common import config, load, result, write
 
 
 def evidence_ids(data: Round) -> set[str]:
-    """Records holding a statement of a fact a question may ask about (any role, the asking half of a Q&A too)."""
+    """Records holding a statement of a fact a question may ask about (any role, the asking half of a Q&A too), not
+    counting copies."""
     keys = {f["fact"] for f in data.key_facts()}
-    return {t["record"] for t in data.tags if t["fact"] in keys and t["record"] in data.records}
+    return {
+        t["record"]
+        for t in data.tags
+        if t["fact"] in keys and t["record"] in data.records and t.get("role") != "copy_of"
+    }
+
+
+def copy_only_ids(data: Round) -> set[str]:
+    """Records tagged only as copies of evidence (a quoting reply, a later document version). Amendment 2026-12-04:
+    they leave both classes, since they hold the value only by copying a record already scored, and as positives they
+    teach the classifier that a quoted reply is evidence."""
+    roles: dict[str, set[str]] = {}
+    for t in data.tags:
+        roles.setdefault(t["record"], set()).add(str(t.get("role")))
+    return {rid for rid, seen in roles.items() if seen == {"copy_of"}}
 
 
 def _numeric(data: Round, records: list[dict[str, Any]]) -> dict[str, np.ndarray]:
@@ -98,7 +113,7 @@ CORRECTION = re.compile(
 HEDGE = re.compile(r"\b(?:about|around|roughly|approximately|mid-\w+)\b", re.I)
 
 
-def role_cues(data: Round, evidence: set[str]) -> dict[str, Any]:
+def role_cues(data: Round, evidence: set[str], copies: set[str]) -> dict[str, Any]:
     """Review 2 BUG-5: the share of written records with a digit, a correction phrase or a hedge, for key evidence,
     background and noise (untagged), so a cue that marks one role shows directly."""
     tagged = {t["record"] for t in data.tags}
@@ -109,7 +124,7 @@ def role_cues(data: Round, evidence: set[str]) -> dict[str, Any]:
         return "background" if record["id"] in tagged else "noise"
 
     out: dict[str, Any] = {}
-    written = [r for r in data.corpus if r.get("writer") and str(r.get("text") or "").strip()]
+    written = [r for r in data.corpus if r.get("writer") and str(r.get("text") or "").strip() and r["id"] not in copies]
     for scope, rows in (("all", written), ("messages", [r for r in written if r["kind"] == "message"])):
         by_role: dict[str, list[dict[str, Any]]] = {"evidence": [], "background": [], "noise": []}
         for record in rows:
@@ -135,13 +150,15 @@ def gv1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
     if not data.tags or not data.corpus:
         return write(data, result("GV-1", False, rules["max_auc"], None, 0, [], skipped="no tags or corpus yet"))
     evidence = evidence_ids(data)
-    records = [r for r in data.corpus if str(r.get("text") or "").strip()]
+    copies = copy_only_ids(data) - evidence
+    records = [r for r in data.corpus if str(r.get("text") or "").strip() and r["id"] not in copies]
     y = np.array([int(r["id"] in evidence) for r in records])
     groups = [str(r.get("unit")) for r in records]
     value: dict[str, Any] = {"all": _auc(_matrix(data, records, FAMILIES), y, groups, rules)}
+    value["copies left out"] = len(copies & set(data.records))
     # Review 2 (2026-12-04): each feature family is gated too, so one strong cue cannot hide behind the others.
     value["by_family"] = {f: _auc(_matrix(data, records, [f]), y, groups, rules) for f in FAMILIES}
-    value["cues_by_role (reported)"] = role_cues(data, evidence)
+    value["cues_by_role (reported)"] = role_cues(data, evidence, copies)
     by_kind: dict[str, Any] = {}
     for kind in sorted({group_of(r) for r in records}):
         idx = [i for i, r in enumerate(records) if group_of(r) == kind]
@@ -191,7 +208,7 @@ def gv2(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
     if not data.tags:
         return write(data, result("GV-2", False, None, None, 0, [], skipped="no tags yet"))
     evidence = evidence_ids(data)
-    tagged = {t["record"] for t in data.tags if t["record"] in data.records}
+    tagged = {t["record"] for t in data.tags if t["record"] in data.records} - copy_only_ids(data)
     threads = Counter(str(r.get("thread")) for r in data.corpus)
     features = {
         "length": lambda r: float(len(str(r.get("text") or ""))),

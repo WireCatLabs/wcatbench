@@ -437,6 +437,14 @@ def describe_scripted_bands() -> None:
         assert noise["digit"] > 0
         assert noise["correction"] > 0
 
+    def it_gv_leaves_records_tagged_only_as_copies_out_of_both_classes(small: dict[str, Path]) -> None:
+        quote = "fine by me.\n\n> sorry, kitchen is £4,200 after the discount"
+        append_record(small["size_dir"], record("a6a6a6a6a6", quote))
+        with (small["sealed"] / "tags.jsonl").open("a") as tags:
+            tags.write(json.dumps({"record": "a6a6a6a6a6", "fact": "f_02", "role": "copy_of"}) + "\n")
+        assert run("GV-1", small)["value"]["copies left out"] == 1
+        assert not [p for p in problems("A1", small) if "a6a6a6a6a6" in p]
+
 
 def set_unit_arcs(paths: dict[str, Path], arc_of: Callable[[int], str]) -> None:
     path = paths["sealed"] / "specs.jsonl"
