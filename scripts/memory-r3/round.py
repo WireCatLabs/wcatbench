@@ -377,7 +377,7 @@ def stage(args: argparse.Namespace, agent_: Any = None, judge: Any = None) -> in
         "by_overlap": report3.by_overlap(
             scored, {q: bank.slot(q).get("rank_bucket") for q in questions}, rows, answerable
         ),
-        "sg_store": stored,
+        "sg_store": {k: v for k, v in stored.items() if k != "per_question"},
         "stage_table": report3.stage_table(results, scored, answerable, rows, stored),
         "skills": r3.skill_problems(results),
         "metrics": report3.session_metrics(results, rows),

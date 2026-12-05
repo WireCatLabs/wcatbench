@@ -1091,17 +1091,39 @@ def describe_scoring():
             {"row": "a", "question": "q4", "r3": {"evidence_seen_at": 1}},
         ]
         scored = {("a", "q1"): True, ("a", "q2"): True, ("a", "q3"): False, ("a", "q4"): True}
-        stored = {"rows": {"a": {"hits": 2, "answerable": 3}}}
+        listing = {
+            "q1": {"value": True, "records": True, "in_store": True},
+            "q2": {"value": None, "records": True, "in_store": True},
+            "q3": {"value": False, "records": True, "in_store": False},
+        }
+        stored = {"rows": {}, "per_question": {"a": listing}}
         table = report3.stage_table(results, scored, {"q1", "q2", "q3"}, ["a"], stored)["a"]
         assert table == {
             "answerable": 3,
             "in_store": 2,
-            "in_store_checkable": 3,
-            "evidence_seen": 2,
-            "right": 2,
-            "seen_and_right": 1,
-            "seen_not_right": 1,
-            "not_seen_but_right": 1,
+            "in_store_by_records": 1,
+            "in_store_seen": 1,
+            "in_store_seen_right": 1,
+            "off_path": {"seen_not_in_store": 1, "right_not_in_store": 0, "right_not_seen": 1},
+        }
+
+    def it_lists_per_question_whether_the_value_or_else_its_records_are_in_the_store():
+        plan = {
+            "q1": {"type": "single", "evidence": ["r1"]},
+            "q2": {"type": "single", "evidence": ["r2"]},
+            "q3": {"type": "single", "evidence": ["r3"]},
+            "q4": {"type": "unanswerable"},
+        }
+        per_key = [
+            {"id": "q1", "checkable": True, "hit": True},
+            {"id": "q2", "checkable": False, "hit": False},
+            {"id": "q3", "checkable": True, "hit": False},
+        ]
+        out = stores_.in_store(plan, per_key, {"missing": ["r3"]}, read=True)
+        assert out == {
+            "q1": {"value": True, "records": True, "in_store": True},
+            "q2": {"value": None, "records": True, "in_store": True},
+            "q3": {"value": False, "records": False, "in_store": False},
         }
 
     def it_reports_wilson_intervals_and_a_paired_bootstrap_difference():

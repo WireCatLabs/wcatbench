@@ -180,29 +180,31 @@ def stage_table(
     rows: list[str],
     stored: dict[str, Any] | None,
 ) -> dict[str, dict[str, Any]]:
-    """Per row, the answerable questions at each stage: the key's value in the store (SG-store, a row total: a
-    held-out gate keeps no per-question list), the evidence seen in the session's tool output at any call, and
-    answered right; with the cross counts between seen and right (lead, 2026-12-05)."""
+    """Per row, the answerable questions at each nested stage, joined per question: in the store (SG-store's
+    per-question list: the key's value, or its evidence records when no form of the value can be matched), then the
+    evidence seen in the session's tool output at any call, then answered right. Questions off that path are
+    counted apart (lead, 2026-12-05)."""
     out: dict[str, dict[str, Any]] = {}
-    gate_rows = (stored or {}).get("rows") or {}
+    listing = (stored or {}).get("per_question") or {}
     for row in rows:
-        seen = {
-            r["question"]
-            for r in results
-            if r["row"] == row and r["question"] in answerable and (r.get("r3") or {}).get("evidence_seen_at")
-        }
         asked = {r["question"] for r in results if r["row"] == row} & answerable
+        seen = {
+            r["question"] for r in results if r["row"] == row and (r.get("r3") or {}).get("evidence_seen_at")
+        } & asked
         right = {q for q in asked if scored.get((row, q), False)}
-        gate = gate_rows.get(row) or {}
+        mine = listing.get(row) or {}
+        stored_ = {q for q in asked if (mine.get(q) or {}).get("in_store")}
         out[row] = {
             "answerable": len(asked),
-            "in_store": gate.get("hits"),
-            "in_store_checkable": gate.get("answerable") if "hits" in gate else None,
-            "evidence_seen": len(seen & asked),
-            "right": len(right),
-            "seen_and_right": len(seen & right),
-            "seen_not_right": len((seen & asked) - right),
-            "not_seen_but_right": len(right - seen),
+            "in_store": len(stored_),
+            "in_store_by_records": sum(1 for q in stored_ if (mine.get(q) or {}).get("value") is None),
+            "in_store_seen": len(stored_ & seen),
+            "in_store_seen_right": len(stored_ & seen & right),
+            "off_path": {
+                "seen_not_in_store": len(seen - stored_),
+                "right_not_in_store": len(right - stored_),
+                "right_not_seen": len(right - seen),
+            },
         }
     return out
 

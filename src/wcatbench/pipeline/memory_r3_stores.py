@@ -791,6 +791,7 @@ def sg_store(
     readers = exporters(round_, user_of or (lambda row: (row, "")))
     into.mkdir(parents=True, exist_ok=True)
     out: dict[str, Any] = {}
+    per_question: dict[str, dict[str, dict[str, Any]]] = {}
     for row in rows:
         held, why = None, ""
         if row in readers:
@@ -803,6 +804,7 @@ def sg_store(
             per_unit = unit_coverage(found_needles, plan, rendered, unit_of, held.by_unit)
             result = rescored(result, per_unit, config)
         records = record_coverage(held, corpus, plan, unit_of) if held else {"ok": False, "missing": [], "method": why}
+        per_question[row] = in_store(plan, result.get("per_key") or [], records, held is not None)
         search = (searches or {}).get(row)
         if search is None and held is not None and held.units_kept is None:
             items = held.exported.items
@@ -849,7 +851,31 @@ def sg_store(
         logger.info("{}", setup_.summary(result))
     summary = {"gate": "SG-store", "rows": out, "passed": all(r["passed"] for r in out.values()), "heldout": heldout}
     (into / "sg-store.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1))
-    return summary
+    # Kept apart from the gate files, which a held-out set keeps to totals: the stage table joins it per question,
+    # as tables.json already does for the verdicts.
+    listing = into / "per-question.json"
+    listing.write_text(json.dumps(per_question, ensure_ascii=False, indent=1))
+    listing.chmod(0o600)
+    return summary | {"per_question": per_question}
+
+
+def in_store(
+    plan: dict[str, dict[str, Any]], per_key: list[dict[str, Any]], records: dict[str, Any], read: bool
+) -> dict[str, dict[str, Any]]:
+    """Per answerable question: the key's value found in the store (None when no form of it can be matched), its
+    evidence records found, and in_store = the value when it can be matched, else the records (lead, 2026-12-05)."""
+    keys = {str(k["id"]): k for k in per_key}
+    missing = set(records.get("missing") or [])
+    out = {}
+    for qid, slot in plan.items():
+        if slot.get("type") == "unanswerable":
+            continue
+        key = keys.get(str(qid))
+        value = bool(key["hit"]) if key and key["checkable"] else None
+        evidence = [str(r) for r in slot.get("evidence") or []]
+        found = read and bool(evidence) and not (set(evidence) & missing)
+        out[str(qid)] = {"value": value, "records": found, "in_store": value if value is not None else found}
+    return out
 
 
 ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
