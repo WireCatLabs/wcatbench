@@ -990,7 +990,7 @@ def describe_dry_stage():
         assert all("name the source" not in p and "You can make" not in p for p in agent.prompts)
         assert json.loads((r3.RUNS / "1x" / "dev" / "b" / "tables.json").read_text())["mode"]["judge"] == "value"
         assert round_py.judge3.frozen_text(round_py.judge3.VALUE_TEXT, key="text_value_sha256")
-        assert "Judge the value only" in round_py.judge3.VALUE_TEXT.read_text()
+        assert "the value only: a missing or wrong source never changes" in round_py.judge3.VALUE_TEXT.read_text()
         monkeypatch.setenv("WCATBENCH_R3_WCAT_STORE", str(world["corpus"].parent / "shipped"))
         assert round_py.round_of(plain, agent).wcat_root == world["corpus"].parent / "shipped"
         monkeypatch.delenv("WCATBENCH_R3_WCAT_STORE")
