@@ -30,11 +30,18 @@ def b1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
             continue
         # A keys.json left from another corpus names records this corpus lacks; the gate drops them, so rank 1 would
         # fall and the set could pass on stale keys.
-        lost = sum(1 for k in mine for e in k.get("evidence") or [] if e not in data.records)
+        lost = sum(
+            1
+            for k in set_keys(data, part)
+            for e in [*(k.get("evidence") or []), *(k.get("traps") or [])]
+            if e not in data.records
+        )
         if lost:
             missing += lost
             by_rule["evidence ids in the corpus"] += 1
-            problems.append(f"{part}: {lost} key evidence ids are not in the corpus (keys.json from another corpus?)")
+            problems.append(
+                f"{part}: {lost} key evidence or trap ids are not in the corpus (keys from another corpus?)"
+            )
         verdict = gate.evaluate(data, mine, rules)["set"]
         value[part] = {k: v for k, v in verdict.items() if k != "problems"}
         problems += [f"{part}: {p}" for p in verdict["problems"]]

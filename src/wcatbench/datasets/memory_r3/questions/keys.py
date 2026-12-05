@@ -271,7 +271,8 @@ def key_for(data: Round, item: dict[str, Any]) -> dict[str, Any]:
 def unanswerable_key(data: Round, item: dict[str, Any]) -> dict[str, Any]:
     spec = item["unanswerable"]
     lure_records = [rid for fid in spec.get("lure_facts", []) for rid in data.value_records(fid)]
-    lure_records += [r for r in spec.get("lure_records", []) if r not in lure_records]
+    # The plan stores lure ids from the corpus it was picked on; a rewrite can drop one (313a139b96 in v3-rw).
+    lure_records += [r for r in spec.get("lure_records", []) if r not in lure_records and r in data.records]
     subject = data.subject_names(spec["subject"])[0]
     return {
         "id": item["id"],

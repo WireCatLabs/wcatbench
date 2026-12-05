@@ -162,6 +162,13 @@ def describe_answers() -> None:
         assert not any("aaaaaaaaaa" in p for p in out["problems"])
         assert out["n"] == 1
 
+    def it_b1_fails_a_key_whose_trap_is_not_in_the_corpus(small: dict[str, Path]) -> None:
+        dev = small["root"] / "questions" / "dev"
+        dev.mkdir(parents=True)
+        key = {"id": "qtrap001", "answerable": False, "text": "when was it", "evidence": [], "traps": ["zzzzzzzzzz"]}
+        (dev / "keys.json").write_text(json.dumps([key]))
+        assert any("not in the corpus" in p for p in problems("B1", small))
+
     def it_a1_reads_a_payment_amount_as_held_by_its_evidence(small: dict[str, Path]) -> None:
         rid = evidence(small, "f_03")
         pay = {"kind": "payment", "text": "CARD PAYMENT TO HEATWISE LTD", "metadata": {"amount": "340.00"}}
