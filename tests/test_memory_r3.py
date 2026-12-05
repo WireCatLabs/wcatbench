@@ -957,6 +957,10 @@ def describe_dry_stage():
             questions="k1,k4",
             name="pilot",
         )
+        unjudged = round_py.argparse.Namespace(**{**vars(args), "name": "unjudged", "no_judge": True})
+        assert round_py.stage(unjudged, agent, lambda *_: pytest.fail("judged under --no-judge")) == 0
+        assert not (r3.RUNS / "1x" / "dev" / "unjudged" / "sheets.json").exists()
+        agent.prompts.clear()
         assert round_py.stage(args, agent, fake_judge) == 0
         folder = r3.RUNS / "1x" / "dev" / "pilot"
         tables = json.loads((folder / "tables.json").read_text())

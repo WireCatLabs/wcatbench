@@ -338,6 +338,10 @@ def stage(args: argparse.Namespace, agent_: Any = None, judge: Any = None) -> in
         for result in results:
             if r3.ROWS[result["row"]].kind != "idk":
                 r3.session_bundle(folder, round_, result)
+    if getattr(args, "no_judge", False):
+        # Sessions now, judging later on keys that are not final yet (KEYS-LATEST, 2026-12-05).
+        print(f"{len(results)} sessions in {folder / 'results.jsonl'}; not judged (--no-judge)")
+        return 0
     sheets, mapping = joint_sheets(bank, results, questions, f"{args.set}-{args.name}")
     (folder / "sheets.json").write_text(json.dumps(sheets, ensure_ascii=False, indent=1))
     (folder / "blind-map.json").write_text(json.dumps(mapping, ensure_ascii=False, indent=1))
@@ -464,6 +468,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--questions", default="")
     parser.add_argument("--sessions", type=int, help="stage: run only the first 2 through 5 questions per row")
     parser.add_argument("--name", default="pilot", help="stage: the run's folder name")
+    parser.add_argument("--no-judge", action="store_true", help="stage: run the sessions, stop before the judges")
     parser.add_argument("--stages", default="", help="owner-sample: the batch-1 run folders, comma-separated")
     parser.add_argument("--slug", default="", help="mem0-cost, mem0-cost-estimate: the model's pilot (luna, dsflash)")
     parser.add_argument("--model", default="", help="mem0-cost: the model the org's BYOK key uses")
