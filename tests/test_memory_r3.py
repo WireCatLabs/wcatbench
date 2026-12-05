@@ -907,6 +907,7 @@ def describe_dry_stage():
         assert len(agent.prompts) == 6
         assert tables["splits"]["trivial-idk"]["answerable"] == {"n": 1, "right": 0}
         assert tables["planted"]["claude"] == {"n": 4, "passed": 4}
+        assert "load_start_1m" in tables["metrics"]["rows"]["ceiling"]
         mapping = json.loads((folder / "blind-map.json").read_text())
         assert {r for letters in mapping.values() for r in letters.values()} >= {"planted-1", "planted-2"}
         assert set(tables["by_overlap"]["ceiling"]) == set(report3.OVERLAP_BUCKETS)
@@ -990,8 +991,13 @@ def describe_scoring():
                 ],
             }
 
-        results = [session("q1", 40.0, 3), session("q2", 80.0, 11), {**session("q1", 1.0, 1), "row": "gate-none"}]
+        loaded = {**session("q2", 80.0, 11), "load": {"start": [12.0, 9.0, 8.0], "end": [14.0, 10.0, 8.0]}}
+        results = [session("q1", 40.0, 3), loaded, {**session("q1", 1.0, 1), "row": "gate-none"}]
         out = report3.session_metrics(results, ["ceiling"])
+        assert out["sessions"]["ceiling"]["q2"]["load_start_1m"] == 12.0
+        assert "load_start_1m" not in out["rows"]["ceiling"]
+        both = report3.session_metrics([{**session("q1", 40.0, 3), "load": loaded["load"]}, loaded], ["ceiling"])
+        assert both["rows"]["ceiling"]["load_end_1m"] == {"mean": 14.0, "median": 14.0}
         assert set(out["rows"]) == {"ceiling"}
         assert out["rows"]["ceiling"]["wall_seconds"] == {"mean": 60.0, "median": 60.0}
         assert out["sessions"]["ceiling"]["q2"]["memory_calls"] == 11

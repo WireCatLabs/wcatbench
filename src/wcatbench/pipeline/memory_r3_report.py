@@ -195,9 +195,13 @@ def session_metrics(results: list[dict[str, Any]], rows: list[str]) -> dict[str,
             "memory_chars": float(sum(int(c.get("chars") or 0) for c in memory)),
             "memory_seconds": round(sum(float(c.get("seconds") or 0) for c in memory), 3),
         }
+        load = r.get("load")
+        if load:
+            sessions[r["row"]][r["question"]] |= {"load_start_1m": load["start"][0], "load_end_1m": load["end"][0]}
     rows_out = {}
     for row, by_question in sessions.items():
-        names = next(iter(by_question.values())).keys()
+        # A session cached from before a metric existed (the load) leaves that metric out of the row's figures.
+        names = [n for n in next(iter(by_question.values())) if all(n in s for s in by_question.values())]
         rows_out[row] = {
             name: {
                 "mean": round(statistics.fmean(s[name] for s in by_question.values()), 2),

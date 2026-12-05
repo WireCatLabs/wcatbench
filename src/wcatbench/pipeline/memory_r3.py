@@ -1198,8 +1198,13 @@ class R3Round(R2Round):
         """A round-2 session, then the v3 counts, then the folder pruned. A cached session is returned as kept."""
         if row.kind == "idk":
             return idk_result(row, qid)
-        result = super().session(row, qid)
         trial = self.trial(row, qid)
+        # The machine's load beside each new session's time: the pilot's wcat calls ran at load 53 on 24 cores.
+        start = None if (trial / "result.json").exists() else load_average()
+        result = super().session(row, qid)
+        if start is not None and "load" not in result:
+            result["load"] = {"start": start, "end": load_average()}
+            (trial / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2))
         if "r3" not in result and self.counter is not None:
             with transcript(trial) as home:
                 result["r3"] = self.counter(row, qid, home / "state.db", result)
@@ -1214,6 +1219,11 @@ class R3Round(R2Round):
             result["pruned"] = prune(trial)
             (trial / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2))
         return result
+
+
+def load_average() -> list[float]:
+    """The 1, 5 and 15 minute load averages (/proc/loadavg)."""
+    return [float(x) for x in Path("/proc/loadavg").read_text().split()[:3]]
 
 
 def idk_result(row: Row, qid: str) -> dict[str, Any]:
