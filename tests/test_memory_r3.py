@@ -1126,6 +1126,32 @@ def describe_scoring():
             "q3": {"value": False, "records": False, "in_store": False},
         }
 
+    def it_pools_judged_stages_into_one_table():
+        def table(qs: list[str], right: dict[str, bool]) -> dict[str, Any]:
+            return {
+                "questions": qs,
+                "answerable": qs,
+                "scored": {f"a|{q}": right[q] for q in qs},
+                "splits": {"a": {"answerable": {"n": len(qs), "right": sum(right.values())}}},
+                "stage_table": {"a": {"answerable": len(qs), "off_path": {"right_not_seen": 1}}},
+                "planted": {"claude": {"n": 2, "passed": 2}},
+                "judge_splits": 1,
+            }
+
+        first = table(["q1", "q2"], {"q1": True, "q2": False})
+        second = table(["q3"], {"q3": True})
+        results = [{"row": "a", "question": q, "seconds": 10} for q in ("q1", "q2", "q3")]
+        out = report3.pooled([first, second], results, ["s1", "s2"])
+        assert out["intervals"]["answerable"]["rows"]["a"]["right"] == 2
+        assert out["intervals"]["answerable"]["rows"]["a"]["n"] == 3
+        assert out["splits"]["a"]["answerable"] == {"n": 3, "right": 2}
+        assert out["stage_table"]["a"] == {"answerable": 3, "off_path": {"right_not_seen": 2}}
+        assert out["planted"] == {"claude": {"n": 4, "passed": 4}}
+        assert out["judge_splits"] == 2
+        assert out["metrics"]["rows"]["a"]["wall_seconds"]["median"] == 10
+        with pytest.raises(ValueError, match="two pooled sets"):
+            report3.pooled([first, first], results, ["s1", "s1"])
+
     def it_reports_wilson_intervals_and_a_paired_bootstrap_difference():
         scored = {("a", f"q{i}"): i < 6 for i in range(10)} | {("b", f"q{i}"): i < 3 or i == 9 for i in range(10)}
         out = report3.intervals(scored, [f"q{i}" for i in range(10)], ["a", "b"], resamples=2000)

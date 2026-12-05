@@ -404,6 +404,56 @@ def by_overlap(
     return out
 
 
+def _summed(items: list[dict[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for item in items:
+        for name, value in item.items():
+            if isinstance(value, dict):
+                out[name] = _summed([out.get(name) or {}, value])
+            elif isinstance(value, (int, float)) and not isinstance(value, bool):
+                out[name] = (out.get(name) or 0) + value
+    return out
+
+
+def pooled(tables: list[dict[str, Any]], results: list[dict[str, Any]], names: list[str]) -> dict[str, Any]:
+    """One condition's judged stages as one table: scores, intervals and the paired bootstrap over every question,
+    the stage table and the counts summed, the session metrics over every session. Question ids never repeat across
+    sets (an error otherwise)."""
+    seen: set[str] = set()
+    for table in tables:
+        overlap = seen & set(table["questions"])
+        if overlap:
+            raise ValueError(f"a question in two pooled sets: {sorted(overlap)[:3]}")
+        seen |= set(table["questions"])
+    scored = {
+        (key.split("|", 1)[0], key.split("|", 1)[1]): bool(v) for table in tables for key, v in table["scored"].items()
+    }
+    rows = sorted({row for row, _ in scored})
+    answerable = {q for table in tables for q in table["answerable"]}
+    asked = {q for table in tables for q in table["questions"]}
+
+    def by_row(name: str) -> dict[str, Any]:
+        return {row: _summed([t[name][row] for t in tables if row in t.get(name, {})]) for row in rows}
+
+    return {
+        "pooled_from": [
+            {"stage": name, "label": t.get("label"), "keys": t.get("keys"), "mode": t.get("mode")}
+            for name, t in zip(names, tables, strict=True)
+        ],
+        "answerable": sorted(answerable),
+        "splits": by_row("splits"),
+        "intervals": {
+            "answerable": intervals(scored, answerable, rows),
+            "all": intervals(scored, asked, rows),
+        },
+        "stage_table": by_row("stage_table"),
+        "stale_given": by_row("stale_given"),
+        "judge_splits": sum(int(t.get("judge_splits") or 0) for t in tables),
+        "planted": _summed([t.get("planted") or {} for t in tables]),
+        "metrics": session_metrics([r for r in results if r["row"] in rows], rows),
+    }
+
+
 # The owner's judge check: 10 blind items from batch 1, graded by tools/grade-judges.py, each judge's agreement.
 
 SAMPLE_SIZE = 10

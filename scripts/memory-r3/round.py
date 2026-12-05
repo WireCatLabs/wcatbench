@@ -363,15 +363,21 @@ def stage(args: argparse.Namespace, agent_: Any = None, judge: Any = None) -> in
         for name, items in raw.items()
     }
     answerable = {q for q in questions if bank.answerable(q)}
-    scored = report3.outcomes([verdicts], [report3.third_reads(folder / "third-reads.jsonl")])
+    thirds = report3.third_reads(folder / "third-reads.jsonl")
+    scored = report3.outcomes([verdicts], [thirds])
     tables: dict[str, Any] = {
+        "scored": {f"{r}|{q}": v for (r, q), v in sorted(scored.items()) if r in rows},
+        "answerable": sorted(answerable),
+        "questions": sorted(questions),
         "splits": report3.split_scores(results, scored, answerable, rows, wrong=report3.confidently_wrong([verdicts])),
         "judge_splits": len(report3.splits(verdicts)),
         "intervals": {
             "answerable": report3.intervals(scored, answerable, [r for r in rows if r3.ROWS[r].kind != "idk"]),
             "all": report3.intervals(scored, questions, [r for r in rows if r3.ROWS[r].kind != "idk"]),
         },
-        "mean_correct": {f"{r}|{q}": v for (r, q), v in sorted(report3.mean_correct([verdicts]).items()) if r in rows},
+        "mean_correct": {
+            f"{r}|{q}": v for (r, q), v in sorted(report3.mean_correct([verdicts], [thirds]).items()) if r in rows
+        },
         "planted": report3.planted_pass(verdicts, judge3.PLANTED_ROW),
         "stale_given": report3.stale_given(verdicts, rows),
         "by_overlap": report3.by_overlap(
@@ -428,6 +434,21 @@ def stage(args: argparse.Namespace, agent_: Any = None, judge: Any = None) -> in
     return 0
 
 
+def pool(args: argparse.Namespace) -> int:
+    """One table over several judged stages of the same condition (`--stages heldout-1/batch-1-b,heldout-2/…`,
+    `--name main-b`): the per-set tables stay, this adds runs/v3/<size>/<name>/tables.json (lead, 2026-12-05)."""
+    base = r3.RUNS / args.size
+    sets = [base / s for s in args.stages.split(",") if s]
+    tables = [json.loads((s / "tables.json").read_text()) for s in sets]
+    results = [json.loads(line) for s in sets for line in (s / "results.jsonl").read_text().splitlines() if line]
+    pooled = report3.pooled(tables, results, [str(s.relative_to(base)) for s in sets])
+    into = base / args.name
+    into.mkdir(parents=True, exist_ok=True)
+    (into / "tables.json").write_text(json.dumps(pooled, ensure_ascii=False, indent=1, default=str))
+    print(into / "tables.json")
+    return 0
+
+
 HUMAN = r3.RUNS / "human-agreement"
 GRADER = r3.TOOLS / "grade-judges.py"
 
@@ -478,6 +499,7 @@ def main(argv: list[str] | None = None) -> int:
             "stage",
             "owner-sample",
             "owner-agreement",
+            "pool",
         ],
     )
     parser.add_argument("--size", required=True)
@@ -503,7 +525,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--mode", choices=("deep", "quick"), default="deep", help="stage: quick stops at 5 memory calls (QUICK)"
     )
-    parser.add_argument("--stages", default="", help="owner-sample: the batch-1 run folders, comma-separated")
+    parser.add_argument(
+        "--stages", default="", help="owner-sample: the batch-1 run folders; pool: <set>/<stage>, comma-separated"
+    )
     parser.add_argument("--slug", default="", help="mem0-cost, mem0-cost-estimate: the model's pilot (luna, dsflash)")
     parser.add_argument("--model", default="", help="mem0-cost: the model the org's BYOK key uses")
     parser.add_argument(
@@ -611,6 +635,8 @@ def main(argv: list[str] | None = None) -> int:
         return owner_sample(args)
     elif args.step == "owner-agreement":
         return owner_agreement(args)
+    elif args.step == "pool":
+        return pool(args)
     else:
         return stage(args)
     return 0
