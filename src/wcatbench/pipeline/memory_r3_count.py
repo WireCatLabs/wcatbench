@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import json
 import math
+import re
+import urllib.parse
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -65,6 +67,62 @@ def evidence_seen(texts: list[str], counted: list[int], forms: list[setup_.Form]
     return None
 
 
+STRICT_RUN = 6
+STRICT_FORM = 4
+
+
+def record_marks(record: dict[str, Any]) -> list[str]:
+    """What names one evidence record in a tool output: its id, file name, mail thread or message id, and its time to
+    the minute in the two ways a CLI prints it."""
+    meta = record.get("metadata") or {}
+    native = meta.get("native") or {}
+    names = [
+        record.get("id"),
+        meta.get("filename"),
+        native.get("thrid"),
+        native.get("message_id"),
+        native.get("gmail_id"),
+    ]
+    marks = [str(n).casefold() for n in names if n and len(str(n)) >= 8]
+    stamp = str(record.get("timestamp") or "")
+    if len(stamp) >= 16:
+        marks += [f"{stamp[:10]}t{stamp[11:16]}", f"{stamp[:10]} {stamp[11:16]}"]
+    return marks
+
+
+def runs_of(text: str, n: int = STRICT_RUN) -> set[str]:
+    found = words(text).split()
+    return {" ".join(found[i : i + n]) for i in range(len(found) - n + 1)}
+
+
+def evidence_seen_strict(
+    texts: list[str], counted: list[int], forms: list[str], records: list[dict[str, Any]]
+) -> int | None:
+    """The stricter "seen" (lead, 2026-12-05): a short value form matched unrelated text ("20" in 20:23, "6" in
+    "Row 6"). A call counts only when its output names an evidence record (id, file name, thread or message id,
+    timestamp to the minute), holds a run of 6 words of one, or holds a value form of 4+ characters standing alone."""
+    patterns = [
+        re.compile(rf"(?<!\w){re.escape(setup_.normalise(f))}(?!\w)")
+        for f in forms
+        if len(setup_.normalise(f)) >= STRICT_FORM
+    ]
+    marks = [m for r in records for m in record_marks(r)]
+    record_runs = set().union(*(runs_of(str(r.get("text") or "")) for r in records)) if records else set()
+    running = 0
+    for text, cost in zip(texts, counted, strict=True):
+        running += cost
+        if not cost:
+            continue
+        low = urllib.parse.unquote(text).casefold()
+        if (
+            any(m in low for m in marks)
+            or any(p.search(setup_.normalise(text)) for p in patterns)
+            or (record_runs and not record_runs.isdisjoint(runs_of(text)))
+        ):
+            return running
+    return None
+
+
 def session_counts(
     state_db: Path,
     per_call: list[dict[str, Any]],
@@ -72,6 +130,7 @@ def session_counts(
     evidence: list[str],
     view: MemoryView | None = None,
     free: int = 4,
+    records: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """`per_call` is round 2's list (same order as the transcript's tool replies); `forms` the key's value forms
     the evidence holds; `evidence` the evidence records' texts (empty for an unanswerable key). A skill page and a
@@ -105,6 +164,7 @@ def session_counts(
         "tokens_received": sum(tokens),
         "tokens_per_call": tokens,
         "evidence_seen_at": seen,
+        "evidence_seen_strict_at": evidence_seen_strict(outputs[: len(per_call)], per_call_cost, forms, records or []),
         "big_tokens": BIG_TOKENS,
     }
 
@@ -116,11 +176,10 @@ def counter(bank: Any) -> Any:
         slot = bank.slot(qid)
         answerable = slot.get("type") != "unanswerable"
         forms = [str(f) for f in slot.get("value_forms") or []] if answerable else []
-        evidence = (
-            [str(bank.records[r]["text"]) for r in slot.get("evidence") or [] if r in bank.records]
-            if answerable
-            else []
+        records = [bank.records[r] for r in slot.get("evidence") or [] if r in bank.records] if answerable else []
+        evidence = [str(r["text"]) for r in records]
+        return session_counts(
+            state_db, result.get("per_call") or [], forms, evidence, r3.VIEWS[row.kind], records=records
         )
-        return session_counts(state_db, result.get("per_call") or [], forms, evidence, r3.VIEWS[row.kind])
 
     return count

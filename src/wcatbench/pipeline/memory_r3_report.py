@@ -179,6 +179,7 @@ def stage_table(
     answerable: set[str],
     rows: list[str],
     stored: dict[str, Any] | None,
+    seen_field: str = "evidence_seen_at",
 ) -> dict[str, dict[str, Any]]:
     """Per row, the answerable questions at each nested stage, joined per question: in the store (SG-store's
     per-question list: the key's value, or its evidence records when no form of the value can be matched), then the
@@ -188,9 +189,7 @@ def stage_table(
     listing = (stored or {}).get("per_question") or {}
     for row in rows:
         asked = {r["question"] for r in results if r["row"] == row} & answerable
-        seen = {
-            r["question"] for r in results if r["row"] == row and (r.get("r3") or {}).get("evidence_seen_at")
-        } & asked
+        seen = {r["question"] for r in results if r["row"] == row and (r.get("r3") or {}).get(seen_field)} & asked
         right = {q for q in asked if scored.get((row, q), False)}
         mine = listing.get(row) or {}
         stored_ = {q for q in asked if (mine.get(q) or {}).get("in_store")}
@@ -476,6 +475,7 @@ def pooled(tables: list[dict[str, Any]], results: list[list[dict[str, Any]]], na
             "all": intervals(scored, asked, rows),
         },
         "stage_table": by_row("stage_table"),
+        "stage_table_strict": by_row("stage_table_strict"),
         "stale_given": by_row("stale_given"),
         "judge_splits": sum(int(t.get("judge_splits") or 0) for t in tables),
         "planted": _summed([t.get("planted") or {} for t in tables]),

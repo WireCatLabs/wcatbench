@@ -1337,6 +1337,12 @@ class R3Round(R2Round):
                 "skills_index", []
             )
             (trial / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2))
+        elif "evidence_seen_strict_at" not in result["r3"] and self.counter is not None:
+            # A session counted before the strict "seen" (2026-12-05) gains only that field; its other counts stay.
+            with transcript(trial) as home:
+                strict = self.counter(row, qid, home / "state.db", result)["evidence_seen_strict_at"]
+            result["r3"]["evidence_seen_strict_at"] = strict
+            (trial / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2))
         if (trial / "hermes-home-after").exists():
             result["pruned"] = prune(trial)
             (trial / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2))

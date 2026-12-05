@@ -407,7 +407,13 @@ def stage(args: argparse.Namespace, agent_: Any = None, judge: Any = None) -> in
         ),
         "sg_store": {k: v for k, v in stored.items() if k != "per_question"},
         "wcat_reachable": wcat_reachable(round_) if "wcat-b" in rows else None,
+        # "loose": seen = any value form in an output; "strict": the record named, 6 words of it, or a 4+ character
+        # value form standing alone (lead, 2026-12-05: short forms matched unrelated text).
         "stage_table": report3.stage_table(results, scored, answerable, rows, stored),
+        "stage_table_strict": report3.stage_table(
+            results, scored, answerable, rows, stored, seen_field="evidence_seen_strict_at"
+        ),
+        "stage_table_lines": {"stage_table": "loose", "stage_table_strict": "strict"},
         "skills": r3.skill_problems(results),
         "metrics": report3.session_metrics(results, rows),
         "width": {"workers": round_.workers, "backoffs": list(getattr(round_, "backoffs", []))},

@@ -1060,6 +1060,32 @@ def fake_judge(sheets: list[dict[str, Any]], into: Path) -> dict[str, list[dict[
     return {"claude": verdicts, "gpt": verdicts}
 
 
+def describe_strict_seen():
+    record = {
+        "id": "3a9459f3a2",
+        "timestamp": "2026-08-02T10:15:00Z",
+        "text": "the intake moved to the new hall after the board agreed on tuesday",
+        "metadata": {"filename": "Intake plan.docx"},
+    }
+
+    def it_ignores_a_short_value_form_inside_unrelated_text():
+        texts = ["Row 6 at 20:23", "coverage 2026-07-28"]
+        assert count_.evidence_seen_strict(texts, [1, 1], ["20", "6", "28"], [record]) is None
+
+    def it_counts_the_record_named_or_quoted_or_a_long_form_standing_alone():
+        assert count_.evidence_seen_strict(["x", "file:///d/Intake%20plan.docx"], [1, 1], [], [record]) == 2
+        assert count_.evidence_seen_strict(["x", "see Intake plan.docx"], [1, 1], [], [record]) == 2
+        assert count_.evidence_seen_strict(["at 2026-08-02 10:15 in"], [1], [], [record]) == 1
+        assert (
+            count_.evidence_seen_strict(
+                ["the board agreed on tuesday, after the intake moved to the new hall"], [1], [], [record]
+            )
+            == 1
+        )
+        assert count_.evidence_seen_strict(["Fee: 186.08 GBP"], [1], ["186.08"], []) == 1
+        assert count_.evidence_seen_strict(["monitoringlogs"], [1], ["monitoring"], []) is None
+
+
 def describe_oracle_names():
     long_text = " ".join(f"word{i}" for i in range(400))
     doc = {
