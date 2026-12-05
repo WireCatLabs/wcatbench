@@ -107,6 +107,7 @@ def test_build_refuses_a_tool_that_writes_into_the_shared_folder(tmp_path: Path,
         export=lambda root, view: {},
     )
     monkeypatch.setitem(local_.LOCAL_TOOLS, "stub", tool)
+    monkeypatch.setattr(local_, "MIN_FREE_FULL", 0)
     monkeypatch.setattr("wcatbench.pipeline.memory_r2_archive.load", lambda dataset: RECORDS)
     monkeypatch.setattr(
         "wcatbench.pipeline.memory_r3_rivals.corpus_target", lambda dataset, size: {"corpus": "c", "md5": "md5"}
