@@ -1081,7 +1081,7 @@ def describe_sg_store():
             {"memory": r3.context_text(r), "metadata": {"rid": stores_.unit_ids(records)[str(r["id"])]}}
             for r in records
         ]
-        monkeypatch.setattr(stores_, "mem0_memories", lambda user, account: memories)
+        monkeypatch.setattr(stores_, "mem0_memories", lambda user, account, *_: memories)
         round_ = SimpleNamespace(dataset=dataset, size="1x", stores=tmp_path / "stores")
         (tmp_path / "stores" / "mem0-default").mkdir(parents=True)
         (tmp_path / "stores" / "mem0-default" / "build.json").write_text(json.dumps({"user": "u", "complete": True}))
@@ -1754,6 +1754,11 @@ def describe_store_reading():
 
         with pytest.raises(stores_.PermanentError, match="2400 distinct memories, Mem0 counts 2401"):
             stores_.windowed(short, "u")
+        stats: dict[str, Any] = {}
+        assert len(stores_.windowed(short, "u", accept_missing=1, stats=stats)) == 2400
+        assert stats["mem0_count"] == 2401
+        assert stats["distinct"] == 2400
+        assert 0 < stats["retrievals"] <= 121
 
 
 def describe_rivals():
@@ -2264,7 +2269,7 @@ def describe_mem0_cost_pilot():
         monkeypatch.setattr(
             stores_,
             "mem0_memories",
-            lambda user, account: fake.request("POST", "/v3/memories/", {"filters": {"user_id": user}})["results"],
+            lambda user, account, *_: fake.request("POST", "/v3/memories/", {"filters": {"user_id": user}})["results"],
         )
         bundle = json.loads(rivals.small_inspection(build).read_text())
         assert bundle["build"]["complete"]
@@ -2396,14 +2401,31 @@ def describe_mem0_cost_pilot():
     def it_exports_a_finished_store_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         listed = {"calls": 0}
 
-        def memories(user: str, account: str) -> list[dict[str, Any]]:
+        def memories(
+            user: str, account: str, accept_missing: int = 0, stats: dict[str, Any] | None = None
+        ) -> list[dict[str, Any]]:
             listed["calls"] += 1
+            listed["accept"] = accept_missing
+            if stats is not None:
+                stats |= {"mem0_count": 2, "distinct": 1, "retrievals": 3}
             return [{"memory": "Fact", "metadata": {"rid": "u1"}}]
 
         monkeypatch.setattr(stores_, "mem0_memories", memories)
         (tmp_path / "build.json").write_text(json.dumps({"user": "r3-u", "complete": True}))
         assert stores_.mem0_export(tmp_path, "r3-u", "acct") == stores_.mem0_export(tmp_path, "r3-u", "acct")
         assert listed["calls"] == 1
+        assert listed["accept"] == 0
+
+        (tmp_path / stores_.MEM0_EXPORT).unlink()
+        accepted = {"missing": 1, "count": 2, "caveat": "1 of 2 memories not exportable"}
+        (tmp_path / "build.json").write_text(
+            json.dumps({"user": "r3-u", "complete": True, "export_shortfall_accepted": accepted})
+        )
+        stores_.mem0_export(tmp_path, "r3-u", "acct")
+        head = json.loads((tmp_path / stores_.MEM0_EXPORT).read_text().splitlines()[0])
+        assert listed["accept"] == 1
+        assert head["caveat"] == "1 of 2 memories not exportable"
+        assert head["retrievals"] == 3
 
 
 def describe_one_rendering():

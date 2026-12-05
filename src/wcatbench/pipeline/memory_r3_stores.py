@@ -459,7 +459,9 @@ MEM0_PAGE = 100
 MEM0_EARLIEST = datetime(2024, 1, 1, tzinfo=UTC)
 
 
-def mem0_memories(user: str, account: str) -> list[dict[str, Any]]:
+def mem0_memories(
+    user: str, account: str, accept_missing: int = 0, stats: dict[str, Any] | None = None
+) -> list[dict[str, Any]]:
     """Every memory of the user with its metadata (the unit id each add carried), through Mem0's list call."""
     from wcatbench.core.secrets import service_key
     from wcatbench.stores.mem0 import Mem0Store
@@ -468,7 +470,10 @@ def mem0_memories(user: str, account: str) -> list[dict[str, Any]]:
     store.open(user, Path("/var/tmp"), datetime.now(UTC))  # noqa: S108  # nosec B108
     try:
         return windowed(
-            lambda page, body: store.api.request("POST", f"/v3/memories/?page={page}&page_size={MEM0_PAGE}", body), user
+            lambda page, body: store.api.request("POST", f"/v3/memories/?page={page}&page_size={MEM0_PAGE}", body),
+            user,
+            accept_missing,
+            stats,
         )
     finally:
         store.close()
@@ -501,13 +506,24 @@ def mem0_export(folder: Path, user: str, account: str) -> list[dict[str, Any]]:
         head = json.loads(lines[0])
         if head.get("user") == user:
             return [json.loads(line) for line in lines[1:]]
-    memories = mem0_memories(user, account)
-    head = {"user": user, "memories": len(memories), "at": datetime.now(UTC).isoformat()}
+    # A shortfall the lead accepted in build.json (`export_shortfall_accepted`: missing, count, caveat) lets the
+    # listing keep what it got; the stage notes carry the caveat (coordinator ruling B, 2026-12-06).
+    accepted = dict(mem0_finished(folder, user).get("export_shortfall_accepted") or {})
+    stats: dict[str, Any] = {}
+    memories = mem0_memories(user, account, int(accepted.get("missing") or 0), stats)
+    head = {"user": user, "memories": len(memories), "at": datetime.now(UTC).isoformat(), **stats}
+    if accepted:
+        head["caveat"] = accepted.get("caveat", "")
     path.write_text("".join(json.dumps(x, ensure_ascii=False, default=str) + "\n" for x in [head, *memories]))
     return memories
 
 
-def windowed(request: Callable[[int, dict[str, Any]], dict[str, Any]], user: str) -> list[dict[str, Any]]:
+def windowed(
+    request: Callable[[int, dict[str, Any]], dict[str, Any]],
+    user: str,
+    accept_missing: int = 0,
+    stats: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
     """Mem0's offset pages repeat and skip memories that share one created_at across a page boundary (lead,
     reviews/mem0-missing-records.md). So: created_at windows split until each fits one page, distinct ids, and a
     fail when their number differs from Mem0's own count."""
@@ -517,23 +533,32 @@ def windowed(request: Callable[[int, dict[str, Any]], dict[str, Any]], user: str
         return {"filters": {"AND": [{"user_id": user}, *when]}, "show_expired": True}
 
     def window(start: datetime, end: datetime) -> list[dict[str, Any]]:
-        reply = request(1, body(start, end))
+        reply = counted(1, body(start, end))
         if int(reply.get("count") or 0) > MEM0_PAGE and end - start > timedelta(seconds=1):
             middle = start + (end - start) / 2
             return window(start, middle) + window(middle, end)
         out, page = list(reply.get("results") or []), 1
         while reply.get("next"):
             page += 1
-            reply = request(page, body(start, end))
+            reply = counted(page, body(start, end))
             out += list(reply.get("results") or [])
         return out
 
-    total = int(request(1, body()).get("count") or 0)
+    calls = 0
+
+    def counted(page: int, payload: dict[str, Any]) -> dict[str, Any]:
+        nonlocal calls
+        calls += 1
+        return request(page, payload)
+
+    total = int(counted(1, body()).get("count") or 0)
     # A narrow span keeps the halving short (each split costs a retrieval); a memory outside it shows as a count
     # mismatch, never as a silent miss.
     span = (MEM0_EARLIEST, datetime.now(UTC) + timedelta(days=1))
     found = {str(m.get("id")): m for m in window(*span)}
-    if len(found) != total:
+    if stats is not None:
+        stats |= {"mem0_count": total, "distinct": len(found), "retrievals": calls}
+    if not 0 <= total - len(found) <= accept_missing:
         raise PermanentError(f"Mem0 export gave {len(found)} distinct memories, Mem0 counts {total}")
     return list(found.values())
 
