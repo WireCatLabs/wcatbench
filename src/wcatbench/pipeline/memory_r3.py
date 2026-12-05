@@ -668,16 +668,22 @@ def small_coverage(dataset: Path, records: list[dict[str, Any]], items: list[str
         evidence = {str(rid) for rid in slot.get("evidence") or []}
         if not evidence & selected:
             continue
-        for index, value in enumerate(slot.get("value_forms") or []):
-            value_plan = stores_.widened({qid: {**slot, "value_forms": [value]}})
-            needle = setup_.needles(value_plan, corpus)
-            if not needle:
-                continue
-            covered = setup_.coverage(needle, setup_.Exported(items, "small store"))[0]
-            row = {"id": f"{qid}:{index}", "key": qid, "value": value, "hit": covered["hit"]}
-            if not row["hit"]:
-                row["cause"] = "outside-slice" if evidence - selected else "loader-failure"
-            rows.append(row)
+        # One row per key, scored as SG-store scores it: a value counts when any of its written forms is held
+        # ("2026-08-02" or "2nd august"); scoring each form apart called a stored date a loader failure.
+        needle = setup_.needles(stores_.widened({qid: slot}), corpus)
+        if not needle or not needle[0].checkable:
+            continue
+        covered = setup_.coverage(needle, setup_.Exported(items, "small store"))[0]
+        row = {
+            "id": qid,
+            "key": qid,
+            "value": slot.get("answer"),
+            "forms": slot.get("value_forms"),
+            "hit": covered["hit"],
+        }
+        if not row["hit"]:
+            row["cause"] = "outside-slice" if evidence - selected else "loader-failure"
+        rows.append(row)
     return {"records": len(records), "coverage": rows}
 
 
