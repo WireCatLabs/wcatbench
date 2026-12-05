@@ -1184,6 +1184,13 @@ def describe_store_reading():
         vtt = tmp_path / "call.vtt"
         vtt.write_text("WEBVTT\n\n00:00:01.000 --> 00:00:04.000\nRuth: the valve is late\n")
         assert "00:00" not in stores_.file_items(vtt)[0]
+        numbered = tmp_path / "numbered.vtt"
+        numbered.write_text(
+            "WEBVTT\n\n1\n00:00:01.000 --> 00:00:04.000\nRuth: the valve is late\n\n"
+            "2\n00:00:05.000 --> 00:00:08.000\nTom: and the pump came early\n"
+        )
+        haystack = stores_.words(stores_.file_items(numbered)[0])
+        assert stores_.record_found("Ruth: the valve is late\nTom: and the pump came early", haystack)
         ics = tmp_path / "work.ics"
         ics.write_text("BEGIN:VEVENT\r\nSUMMARY:Boiler\r\n  visit\\, Friday\r\nEND:VEVENT\r\n")
         assert "Boiler visit, Friday" in stores_.file_items(ics)[0]

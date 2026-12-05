@@ -364,7 +364,9 @@ def reported_count(reply: dict[str, Any]) -> int | None:
 WORDS = re.compile(r"[0-9a-z]+")
 JSON_ESCAPE = re.compile(r"\\[nrt]")
 TAGS = re.compile(r"<[^>]+>")
-VTT_TIME = re.compile(r"^\d\d:\d\d(:\d\d)?\.\d{3} --> .*$", re.M)
+# A cue's identifier line goes with its timing line: a number left between two cues splits a six-word run across
+# them (heldout-1, 2026-12-05: three transcripts missed).
+VTT_TIME = re.compile(r"^(?:[^\n]+\n)?\d\d:\d\d(:\d\d)?\.\d{3} --> .*$", re.M)
 XML_TEXT = re.compile(r"<(?:w:t|a:t|t)(?:\s[^>]*)?>([^<]*)</(?:w:t|a:t|t)>")
 
 
