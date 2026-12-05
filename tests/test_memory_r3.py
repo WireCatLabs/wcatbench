@@ -1430,6 +1430,17 @@ def describe_rivals():
         conn.commit()
         conn.close()
         assert r3.wcat_rows(tmp_path / "store") == ["Is the lift still on? 2025-02-14"]
+        conn = sqlite3.connect(db)
+        conn.execute(
+            "CREATE TABLE meeting_transcript_rows (meeting_transcript_id INTEGER, position INTEGER, "
+            "speaker_name TEXT, text TEXT)"
+        )
+        conn.execute("INSERT INTO meeting_transcript_rows VALUES (1, 2, 'Tom', 'and the pump came early')")
+        conn.execute("INSERT INTO meeting_transcript_rows VALUES (1, 1, 'Ruth', 'the valve is late')")
+        conn.commit()
+        conn.close()
+        haystack = stores_.words("\n".join(r3.wcat_rows(tmp_path / "store")))
+        assert stores_.record_found("Ruth: the valve is late\nTom: and the pump came early", haystack)
 
     def it_prefers_dev_evidence_in_the_frozen_small_slice(
         world: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch

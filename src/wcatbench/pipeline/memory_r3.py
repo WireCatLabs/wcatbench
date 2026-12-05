@@ -612,6 +612,16 @@ def wcat_rows(store: Path) -> list[str]:
                         elif isinstance(value, int) and EPOCH_S[0] <= value < EPOCH_S[1]:
                             words.append(datetime.fromtimestamp(value, LONDON).date().isoformat())
                     out.append(" ".join(words))
+            # wcat keeps a transcript as one row per cue, so a six-word run across two cues matched no single row
+            # (heldout-1, a Zoom transcript, 2026-12-05). The store's own cues, joined in its order, are one item more.
+            if "meeting_transcript_rows" in tables:
+                joined: dict[int, list[str]] = {}
+                for transcript_id, speaker, text in db.execute(
+                    "SELECT meeting_transcript_id, coalesce(speaker_name, ''), coalesce(text, '') "
+                    "FROM meeting_transcript_rows ORDER BY meeting_transcript_id, position"
+                ):
+                    joined.setdefault(transcript_id, []).append(f"{speaker}: {text}" if speaker else text)
+                out += ["\n".join(cues) for cues in joined.values()]
         finally:
             db.close()
     if not out:
