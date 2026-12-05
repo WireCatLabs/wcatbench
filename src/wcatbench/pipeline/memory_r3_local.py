@@ -37,9 +37,11 @@ VIEW = "raw"
 STEPS = "steps.csv"
 UNITS_MD = "units-md"
 MANIFEST = "manifest.json"
-# Review r3-more-small-md FIND-2: one queued event per Python tool's build; whether it is sent is not verified. Named,
-# not blocked, because this corpus is synthetic; it blocks any run on real data until switched off.
-ONNX_TELEMETRY = "ONNX Runtime keeps a Microsoft telemetry queue in HOME/.cache/Microsoft (synthetic data only)"
+# Review r3-more-small-md FIND-2: ONNX Runtime 1.32 queued a Microsoft (1DS) telemetry event per build. Off, so the same
+# store setup can later run on real data (coordinator, 2026-12-05); its Privacy.md names this variable.
+ONNX_TELEMETRY = (
+    "off: ORT_DISABLE_TELEMETRY=1 (ONNX Runtime docs/Privacy.md: no uploader, events or device id; default on)"
+)
 FEED = (
     "a Markdown copy of the per-unit text Mem0 gets: one .md per v3 unit, memory_r3.units' messages joined by a blank "
     "line under a frontmatter of the unit's date, kind, source and authors (coordinator, 2026-12-05)"
@@ -65,6 +67,7 @@ def base_env(root: Path) -> dict[str, str]:
         "TZ": "UTC",
         "NO_COLOR": "1",
         "HF_HUB_DISABLE_TELEMETRY": "1",
+        "ORT_DISABLE_TELEMETRY": "1",
         "DBUS_SESSION_BUS_ADDRESS": "disabled:",
     }
 

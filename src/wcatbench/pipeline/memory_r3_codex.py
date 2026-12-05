@@ -44,6 +44,7 @@ HS_SETTINGS = {
     "text_search": "native, english (default)",
     "llm_width": f"{hindsight_.WIDTH} (round 2 AM-6: its default 32 made Codex refuse calls)",
     "torch": "CPU wheels (the default wheel pulls CUDA; this machine has no GPU)",
+    "onnx_telemetry": local_.ONNX_TELEMETRY,
     "reranker_bucket_batching": "on (default off): same results in the same order, 57 s a recall instead of 99 s here "
     "(round 2 AM-11 addendum)",
     "zero_fact_units": "kept as shipped: a unit with no extracted fact keeps no chunk, so recall cannot find it; "
@@ -63,6 +64,7 @@ def hs_env(root: Path) -> dict[str, str]:
     return env | {
         "PATH": f"{HS_HOME / 'venv' / 'bin'}:/usr/bin:/bin",
         "HF_HOME": str(HS_HOME / "hf"),
+        "ORT_DISABLE_TELEMETRY": "1",
     }
 
 
