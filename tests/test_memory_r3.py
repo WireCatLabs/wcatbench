@@ -922,7 +922,7 @@ class FakeCli:
 
 
 def describe_wcat_build():
-    def it_runs_every_import_in_order_then_embeds_and_skips_what_is_done(
+    def it_runs_every_import_in_order_then_embeds_and_rebuilds_a_crashed_store_only_fresh(
         world: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ):
         fake = FakeCli()
@@ -946,8 +946,11 @@ def describe_wcat_build():
         assert (tmp_path / "store" / "status.csv").read_text().count(",done,") == 4
         (tmp_path / "store" / "built.json").unlink()
         fake.calls.clear()
-        build.build(world["native"])
-        assert not [c for c in fake.calls if "import" in c or "folders" in c]
+        with pytest.raises(stores_.PermanentError, match="partly built"):
+            build.build(world["native"])
+        assert not fake.calls
+        build.build(world["native"], fresh=True)
+        assert len([c for c in fake.calls if "import" in c or "folders" in c]) == 3
 
     def it_runs_a_rebuild_again_after_the_cli_timed_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         replies = [(9, {"error": {"code": "timeout", "reason": "command.timed-out"}}), (0, {"item": {"built": []}})]
@@ -990,6 +993,11 @@ def describe_wcat_build():
         with pytest.raises(stores_.PermanentError, match="no such template"):
             build.build(world["native"])
         assert ",failed," in (tmp_path / "store" / "status.csv").read_text()
+        monkeypatch.setattr(stores_.subprocess, "run", FakeCli())
+        with pytest.raises(stores_.PermanentError, match="--fresh"):
+            build.build(world["native"])
+        assert build.build(world["native"], fresh=True)
+        assert ",failed," not in (tmp_path / "store" / "status.csv").read_text()
 
     def it_keeps_a_notes_tag_review_exit_as_a_finding_and_nothing_else(
         world: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch

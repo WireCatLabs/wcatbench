@@ -173,18 +173,19 @@ amendments:
 
 contestant:
   wcat:
-    package: "@wirecat/wirecat@3.10.24"
+    package: "@wirecat/wirecat@3.10.29"
     frozen: >-
-      2026-12-04, before any store build (lead, AM-1's version X). wcat-b's 1x store, held-out batches 1 and 2 and
-      10x all run on 3.10.24; a later version on the held-out set is dev history (DESIGN 7.2).
+      2026-12-05, refreshed before any store build counts (coordinator gate small-wcat-ceiling-2: pins must be the
+      newest on npm, checked with `npm view`). Was 3.10.24 (2026-12-04). wcat-b's stores, held-out batches and 10x
+      run on 3.10.29; a later version on the held-out set is dev history (DESIGN 7.2).
       WCATBENCH_R3_WCAT_VERSION defaults to it.
     tools: >-
-      files-cli 0.6.8; every CLI's version is in the install's pins.json (r3-export), which is the record of truth and
-      is copied into each store's built.json at the build.
-    install: ~/.cache/wcat-bench2/tools/wcat-3.10.24, installed by r3-export (shared, never rewritten); the harness
-      mounts relocated copies of its .bin wrappers (tools/r3/wcat-3.10.24-bin) over /opt/wcat/node_modules/.bin
-    engines: tools/wcat-3.10.24-engines (unpdf) when r3-export provides it, copied into the store's WireCat folder
-      before the first import
+      tg-cli 0.144.7, slack-cli 0.8.2, files-cli 0.6.9, zoom-cli 0.86.9, mail-cli 0.43.3, whatsapp-cli 0.55.2;
+      the install's pins.json is the record of truth and is copied into each store's built.json at the build.
+    install: ~/.cache/wcat-bench2/tools/wcat-3.10.29 (r3-harness, 2026-12-05; never rewritten); the harness
+      mounts relocated copies of its .bin wrappers (tools/r3/wcat-3.10.29-bin) over /opt/wcat/node_modules/.bin
+    engines: tools/wcat-3.10.29-engines (unpdf 1.9.1, copied from wcat-3.10.24-engines), copied into the store's
+      WireCat folder before the first import
     embedding_model: embeddinggemma (wcat models download, the build's only network step)
     store: stores/v3/<size>/wcat-b/store, built by memory_r3_stores.R3WcatBuild from native/<size>/imports.json,
       entries run in list order as the export wrote them, in a jail with no network, TZ=UTC, D-Bus disabled

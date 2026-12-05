@@ -64,7 +64,7 @@ STORES = Path(os.environ.get("WCATBENCH_R3_STORES", str(ROOT / "stores" / "v3"))
 RUNS = Path(os.environ.get("WCATBENCH_R3_RUNS", str(ROOT / "runs" / "v3")))
 TOOLS = ROOT / "tools"
 # Pinned at the lead's freeze (latest npm when the store is built); a later version is a new row and an amendment.
-WCAT_VERSION = os.environ.get("WCATBENCH_R3_WCAT_VERSION", "3.10.24")
+WCAT_VERSION = os.environ.get("WCATBENCH_R3_WCAT_VERSION", "3.10.29")
 WCAT_PREFIX = TOOLS / f"wcat-{WCAT_VERSION}"
 # The shared install is used by the export agent's import smoke as it is; the harness mounts relocated copies of its
 # wrappers over it instead of rewriting them in place.
@@ -936,6 +936,7 @@ class R3Round(R2Round):
 
     native: Path | None = None
     counter: Any = None
+    fresh: bool = False
 
     ROW_SET: ClassVar[dict[str, Row]] = ROWS
     VIEW_SET: ClassVar[dict[str, MemoryView]] = VIEWS
@@ -1053,7 +1054,7 @@ class R3Round(R2Round):
         ceiling_path.parent.mkdir(parents=True, exist_ok=True)
         ceiling_path.write_text(json.dumps(ceiling_record, ensure_ascii=False, indent=1))
         built = stores_.R3WcatBuild(self.wcat_root, self.PREFIX, WCAT_BIN, r2.NODE, ENGINES, MODELS).build(
-            self.native, corpus
+            self.native, corpus, fresh=self.fresh
         )
         r2.settle(self.wcat_root / "home" / ".local/share/WireCat" / "wirecat.db")
         self.templates()
@@ -1072,7 +1073,7 @@ class R3Round(R2Round):
         provenance = slice_provenance(self.dataset, self.size, native)
         wcat_root = self.stores / "wcat-b-small" / "store"
         wcat = stores_.R3WcatBuild(wcat_root, self.PREFIX, WCAT_BIN, r2.NODE, ENGINES, MODELS).build(
-            native, {"corpus": provenance["corpus"], "md5": provenance["corpus_md5"]}
+            native, {"corpus": provenance["corpus"], "md5": provenance["corpus_md5"]}, fresh=self.fresh
         )
         wcat |= provenance
         (wcat_root / "built.json").write_text(json.dumps(wcat, ensure_ascii=False, indent=1))

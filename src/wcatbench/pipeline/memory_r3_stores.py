@@ -106,8 +106,14 @@ class R3WcatBuild:
             reply = {"error": (lines[-1] if lines else "")[-400:]}
         return done.returncode, reply, round(time.perf_counter() - started, 1)
 
-    def build(self, native: Path, corpus: dict[str, str] | None = None) -> dict[str, Any]:
+    def build(self, native: Path, corpus: dict[str, str] | None = None, fresh: bool = False) -> dict[str, Any]:
         done = self.root / "built.json"
+        # A crashed build is wiped and rebuilt, never resumed: an import cut mid-way can hold half its records, and a
+        # rerun of that entry duplicates them (coordinator gate small-wcat-ceiling-2).
+        if not done.exists() and self.root.exists() and any(self.root.iterdir()):
+            if not fresh:
+                raise PermanentError(f"{self.root} holds a partly built store; rerun with --fresh to wipe and rebuild")
+            shutil.rmtree(self.root)
         if done.exists():
             built = dict(json.loads(done.read_text()))
             if corpus is not None and built.get("corpus") != corpus:

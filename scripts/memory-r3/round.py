@@ -106,6 +106,7 @@ def round_of(args: argparse.Namespace, agent_: Any = None, run: Path | None = No
         run=run,
         native=r3.native_root(args.size, args.pilot),
         counter=count_.counter(judge3.R3Bank(dataset)),
+        fresh=bool(getattr(args, "fresh", False)),
     )
 
 
@@ -421,6 +422,7 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="build steps: one unit per kind in a sibling -small folder and inspection bundle",
     )
+    parser.add_argument("--fresh", action="store_true", help="build: wipe a crashed, partly built wcat store first")
     parser.add_argument("--set", default="dev", help="dev, heldout, or a question folder under questions/")
     parser.add_argument("--pilot", action="store_true", help="the pilot's native export (native/pilot)")
     parser.add_argument("--rows", default="")
