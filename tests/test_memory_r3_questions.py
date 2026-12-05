@@ -496,3 +496,15 @@ def describe_error_pass_rewrite() -> None:
 
     def it_falls_back_to_the_draft_when_nothing_came_back() -> None:
         assert pipeline._own_rewrite("qa", None, drafts) == drafts["qa"]
+
+
+def describe_apply_fix_set() -> None:
+    def it_sets_answer_fields_and_names_the_fix() -> None:
+        key = {"answer": "30 or 25", "required": ["30", "25"], "evidence": ["r1"]}
+        fixed = pipeline.apply_fix(key, {"set": {"answer": "25 months", "required": ["25"], "stale_forms": ["30"]}})
+        assert (fixed["answer"], fixed["required"], fixed["stale_forms"]) == ("25 months", ["25"], ["30"])
+        assert fixed["key_fixes"] == ["set"]
+
+    def it_refuses_a_field_outside_the_answer() -> None:
+        with pytest.raises(SystemExit, match="cannot set"):
+            pipeline.apply_fix({"evidence": []}, {"set": {"text": "a new question"}})

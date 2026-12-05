@@ -262,15 +262,23 @@ def build_keys(data: Round, root: Path, part: str) -> list[dict[str, Any]]:
 
 def apply_fix(key: dict[str, Any], fix: dict[str, Any] | None) -> dict[str, Any]:
     """Coordinator ruling 2026-12-05: after a corpus rewrite the keys are fixed, never the question text. A fix adds
-    records that state the same value as evidence, or removes the stale forms when no record holds the old value."""
+    records that state the same value as evidence, removes the stale forms when no record holds the old value, or
+    sets the answer fields where the dev key audit found the ledger value wrong."""
     if not fix:
         return key
     if fix.get("add_evidence"):
         key["evidence"] = [*key["evidence"], *(r for r in fix["add_evidence"] if r not in key["evidence"])]
     if fix.get("drop_stale"):
         key["stale_forms"], key["stale_kinds"] = [], []
-    key["key_fixes"] = sorted(k for k in fix if k in ("add_evidence", "drop_stale"))
+    unknown = set(fix.get("set") or {}) - SETTABLE
+    if unknown:
+        raise SystemExit(f"key-fixes: cannot set {sorted(unknown)}")
+    key |= fix.get("set") or {}
+    key["key_fixes"] = sorted(k for k in fix if k in ("add_evidence", "drop_stale", "set"))
     return key
+
+
+SETTABLE = {"answer", "value_forms", "required", "stale_forms", "stale_kinds", "judge_rules"}
 
 
 def keep_dropped(root: Path, part: str, keys: list[dict[str, Any]]) -> None:
