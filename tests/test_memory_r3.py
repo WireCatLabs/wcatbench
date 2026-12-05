@@ -395,6 +395,7 @@ def describe_secondary_tables():
             == "My chats, mail, calls, calendar, documents, notes, payments and tasks are in QMD (command `qmd`)."
         )
         assert "qmd" in r3.install_shims(tmp_path / "shims", "/opt/x", {})
+        assert r3.own_skill(row) == "qmd"
         assert r3.prompt_hash(variant="b") == "ba85d187730438f96b111018e41b7ad231e778b3f8ec142472ae25cbca25f4bf"
 
     def it_gives_the_empty_store_row_wcat_bs_home_over_a_store_with_no_database(world: dict[str, Path], tmp_path: Path):

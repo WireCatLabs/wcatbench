@@ -1363,6 +1363,8 @@ def own_skill(row: Row) -> str:
     """The skill name a row ships with, as Hermes lists it (its folder name); empty for a row without one."""
     if not row.skill:
         return ""
+    if row.kind == "qmd":
+        return QMD_SKILL.name
     return "wcat" if row.kind == "wcat" else r2.RIVAL_SKILLS[row.kind].name
 
 
