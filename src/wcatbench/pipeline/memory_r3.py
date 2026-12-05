@@ -1258,6 +1258,10 @@ PYX_PACKAGES = (
     "lxml==6.2.1",
     "et-xmlfile==2.0.0",
     "typing-extensions==4.16.0",
+    # A ceiling session reached for icalendar to read the .ics calendars (dev pilot, 2026-12-05).
+    "icalendar==7.3.2",
+    "python-dateutil==4.0.0",
+    "tzdata==2026.6",
 )
 
 

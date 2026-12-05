@@ -248,6 +248,8 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
     pyx = tmp_path / "tools" / "pyx"
     (pyx / "bin").mkdir(parents=True)
     (pyx / "bin" / "python3").write_text("")
+    (pyx / "bin" / "python").write_text("#!/bin/sh\necho 'Python 3.14.2'\n")
+    (pyx / "bin" / "python").chmod(0o755)
     monkeypatch.setattr(r3, "PYX", pyx)
     monkeypatch.setattr(r3, "LAUNCHER", tmp_path / "tools" / "launcher")
     monkeypatch.setattr(r3, "WCAT_BIN", tmp_path / "tools" / "bin")
@@ -929,7 +931,13 @@ def describe_dry_stage():
             round_py.stage_preflight(round_, ["ceiling", "gate-key"], ["k1"], FakeAgent())
         round_.prompt = lambda row, question: f"fixed\n{round_.tool_sentence(row)}\n{question}"
         found = round_py.stage_preflight(round_, ["ceiling", "gate-key"], ["k1"], FakeAgent())
-        assert found["tool_versions"] == {}
+        assert list(found["tool_versions"]) == ["ceiling"]
+        assert found["tool_versions"]["ceiling"].endswith("Python 3.14.2")
+        assert found["tool_versions"]["ceiling"].startswith("ripgrep")
+        round_.bank_root = lambda: tmp_path
+        (tmp_path / "AGENTS.md").write_text("guide")
+        bank = round_py.stage_preflight(round_, ["memory-bank-src"], ["k1"], FakeAgent())
+        assert "AGENTS.md sha256" in bank["tool_versions"]["memory-bank-src"]
         assert found["judge_text_sha256"] == "judge-sha"
 
     def it_checks_wcat_s_version_inside_the_session_jail(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
