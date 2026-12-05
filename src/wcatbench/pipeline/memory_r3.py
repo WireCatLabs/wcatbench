@@ -20,6 +20,7 @@ from __future__ import annotations
 import dataclasses
 import gzip
 import hashlib
+import html
 import json
 import os
 import re
@@ -27,6 +28,7 @@ import shutil
 import sqlite3
 import subprocess  # nosec B404
 import tempfile
+import zipfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -170,13 +172,21 @@ def wcat_only(native: Path) -> set[str]:
     return out
 
 
+CEILING_SKIP = frozenset({"imports.json"})
+
+
 def link_view(native: Path, into: Path) -> dict[str, int]:
     """The native files as a user's export folder, by hard link (no copy, mtimes kept since the inode is shared),
-    without what `wcat_only` names. Rebuilt from scratch when the native files changed."""
-    skip = wcat_only(native)
+    without the import list. Rebuilt from scratch when the native files changed.
+    The ceiling is grep over everything any contestant is given, so it keeps the files `wcat_only` names too: the
+    transaction templates carry references the bank statements lack (lead ruling, 2026-12-05)."""
+    skip = CEILING_SKIP
     stamp = into.parent / f"{into.name}.source.json"
     digest = tree_digest(native)
-    if into.exists() and stamp.exists() and json.loads(stamp.read_text()).get("digest") == digest:
+    # The skip list is in the stamp: a view made under an older rule must not be reused.
+    current = {"digest": digest, "skip": sorted(skip)}
+    old = json.loads(stamp.read_text()) if stamp.exists() else {}
+    if into.exists() and {key: old.get(key) for key in current} == current:
         return dict(json.loads(stamp.read_text())["counts"])
     if into.exists():
         shutil.rmtree(into)
@@ -194,7 +204,7 @@ def link_view(native: Path, into: Path) -> dict[str, int]:
         os.link(path, target)
         counts["files"] += 1
         counts["bytes"] += path.stat().st_size
-    stamp.write_text(json.dumps({"native": str(native), "digest": digest, "counts": counts}))
+    stamp.write_text(json.dumps({"native": str(native), "counts": counts} | current))
     return counts
 
 
@@ -689,22 +699,56 @@ def record_field_values(record: dict[str, Any]) -> list[tuple[str, str, list[str
     return values
 
 
+OFFICE_XML = {".xlsx": ("xl/sharedStrings.xml", "xl/worksheets/"), ".docx": ("word/document.xml",)}
+
+
+def file_text(path: Path) -> str:
+    """A file's text as grep-with-tools would read it: office files are zips of XML and a PDF is compressed, so
+    their raw bytes hide the text the ceiling does hold. Local only: zipfile and poppler's pdftotext."""
+    if path.suffix in OFFICE_XML:
+        parts = []
+        with zipfile.ZipFile(path) as book:
+            for name in book.namelist():
+                if name.startswith(OFFICE_XML[path.suffix]) and name.endswith(".xml"):
+                    xml = book.read(name).decode("utf-8", errors="replace")
+                    parts.append(html.unescape(re.sub(r"<[^>]+>", " ", xml)))
+        return title_line(path) + " ".join(parts)
+    if path.suffix == ".pdf":
+        done = subprocess.run(  # noqa: S603  # nosec B603
+            ["/usr/bin/pdftotext", "-layout", str(path), "-"], capture_output=True, text=True, check=True, timeout=60
+        )
+        return title_line(path) + done.stdout
+    return title_line(path) + path.read_text(errors="replace")
+
+
+def title_line(path: Path) -> str:
+    # A document's title and date are its file name and mtime, as a Drive or folder export keeps them: grep over the
+    # folder sees both in `ls -l`.
+    modified = datetime.fromtimestamp(path.stat().st_mtime, LONDON).date().isoformat()
+    return f"{path.stem} {modified}\n"
+
+
 def archive_store_check(native: Path, archive_root: Path, records: list[dict[str, Any]]) -> dict[str, Any]:
     """The ceiling must expose byte-identical exported files, excluding only harness-only inputs."""
     absent = []
     changed = []
     for source in sorted(p for p in native.rglob("*") if p.is_file()):
         relative = source.relative_to(native)
-        if str(relative) in wcat_only(native):
+        if str(relative) in CEILING_SKIP:
             continue
         target = archive_root / relative
         if not target.exists():
             absent.append(str(relative))
         elif target.read_bytes() != source.read_bytes():
             changed.append(str(relative))
-    result = store_check(records, [p.read_text(errors="replace") for p in archive_root.rglob("*") if p.is_file()])
+    result = store_check(records, [file_text(p) for p in archive_root.rglob("*") if p.is_file()])
     result["files_missing"] = absent
     result["files_changed"] = changed
+    result["ceiling_rule"] = (
+        "holds every native file any contestant imports, wcat's transaction and event templates included; only "
+        "imports.json is left out (2026-12-05: before, the templates were left out and the ceiling lacked bank "
+        "references wcat had)"
+    )
     return result
 
 
@@ -1036,7 +1080,7 @@ class R3Round(R2Round):
             self.size,
             native,
             records,
-            [p.read_text(errors="replace") for p in ceiling.rglob("*") if p.is_file()],
+            [file_text(p) for p in ceiling.rglob("*") if p.is_file()],
             archive_store_check(native, ceiling, records),
         )
         return {"wcat": wcat, "ceiling": counts}

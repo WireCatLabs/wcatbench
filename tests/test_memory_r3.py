@@ -475,13 +475,31 @@ def describe_export_view():
     def it_links_the_rest_with_their_mtimes_and_rebuilds_only_on_change(world: dict[str, Path], tmp_path: Path):
         into = tmp_path / "view" / "archive"
         counts = r3.link_view(world["native"], into)
-        assert counts == {"files": 8, "skipped": 3, "bytes": counts["bytes"]}
+        assert counts == {"files": 10, "skipped": 1, "bytes": counts["bytes"]}
         note = into / "notes" / "vault" / "note 0.md"
         assert note.stat().st_mtime == 1_762_000_000
         assert note.stat().st_ino == (world["native"] / "notes" / "vault" / "note 0.md").stat().st_ino
         assert not (into / "imports.json").exists()
         assert (into / "bank" / "current" / "statements" / "current_2026-11-02.csv").exists()
         assert r3.link_view(world["native"], into) == counts
+
+    def it_gives_the_ceiling_every_file_wcat_imports(world: dict[str, Path], tmp_path: Path):
+        into = tmp_path / "view" / "archive"
+        r3.link_view(world["native"], into)
+        wcat_reads = {str(entry["path"]) for entry in r3.imports_of(world["native"]) if entry.get("path")}
+        held = {str(p.relative_to(into)) for p in into.rglob("*")}
+        assert wcat_reads
+        assert wcat_reads <= held | {"-"}
+
+    def it_reads_office_and_pdf_text_for_the_ceiling_check(tmp_path: Path):
+        sheet = tmp_path / "Boiler service.xlsx"
+        with zipfile.ZipFile(sheet, "w") as book:
+            book.writestr("xl/sharedStrings.xml", "<sst><si><t>Gas &amp; boiler check</t></si></sst>")
+            book.writestr("xl/worksheets/sheet1.xml", "<sheetData><c><v>1450</v></c></sheetData>")
+        text = r3.file_text(sheet)
+        assert "Boiler service" in text
+        assert "Gas & boiler check" in text
+        assert "1450" in text
 
 
 def describe_prune():
