@@ -7,6 +7,7 @@ v3 records carry no header line: who and when come from the record's fields (CON
 
 from __future__ import annotations
 
+import hashlib
 import random
 import re
 from dataclasses import dataclass
@@ -15,6 +16,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from wcatbench.core.errors import PermanentError
 from wcatbench.pipeline import memory_r2_judge as judge
 
 JUDGE_TEXT = Path(__file__).resolve().parents[3] / "configs" / "judges" / "memory-r3.md"
@@ -141,5 +143,22 @@ def key_lint(bank: R3Bank, questions: list[str] | None = None) -> list[str]:
     return [p for p in judge.key_lint(bank, questions) if "depends on the session's date" not in p]
 
 
+# The Claude judge is haiku (owner's Claude limit ruling, 2026-12-05, relayed by the lead); the GPT judge stays.
+MODELS = {"claude": "haiku"}
+CONFIG = JUDGE_TEXT.parents[1] / "rounds" / "memory-r3.yml"
+
+
+def frozen_text(text: Path = JUDGE_TEXT, config: Path = CONFIG) -> str:
+    """The judge text's sha256, or an error when it differs from the one the round config froze (Checklist C)."""
+    import yaml
+
+    want = (yaml.safe_load(config.read_text()).get("judges") or {}).get("sha256")
+    have = hashlib.sha256(text.read_bytes()).hexdigest()
+    if not want or have != want:
+        raise PermanentError(f"judge text {text} has sha256 {have}, the round config froze {want}")
+    return have
+
+
 def judge_all(sheets: list[dict[str, Any]], into: Path) -> dict[str, list[dict[str, Any]]]:
-    return judge.judge_all(sheets, into, judge_text=JUDGE_TEXT)
+    frozen_text()
+    return judge.judge_all(sheets, into, judge_text=JUDGE_TEXT, models=MODELS)

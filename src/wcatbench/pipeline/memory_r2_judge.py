@@ -590,16 +590,21 @@ def judge_all(
     judges: tuple[str, ...] = ("claude", "gpt"),
     workers: int = JUDGE_WORKERS,
     judge_text: Path = JUDGE_TEXT,
+    models: dict[str, str] | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     """Each judge over every sheet, `workers` calls at a time per judge; a verdict file per judge and sheet, so a
-    restart skips what is done. `judge_text` is the round's frozen judge text."""
+    restart skips what is done. `judge_text` is the round's frozen judge text; `models` overrides a judge's model
+    (memory-r3 runs Claude as haiku)."""
     todo = []
     for name in judges:
         (into / name).mkdir(parents=True, exist_ok=True)
         todo += [(name, sheet) for sheet in sheets if not (into / name / f"{sheet['question']}.json").exists()]
     pools = {name: ThreadPoolExecutor(max_workers=workers) for name in judges}
     try:
-        futures = [pools[name].submit(judge_one, name, sheet, into / name, BACKOFF, judge_text) for name, sheet in todo]
+        futures = [
+            pools[name].submit(judge_one, name, sheet, into / name, BACKOFF, judge_text, (models or {}).get(name))
+            for name, sheet in todo
+        ]
         for future in as_completed(futures):
             future.result()
     finally:
@@ -616,10 +621,17 @@ def judge_all(
 
 
 def judge_one(
-    name: str, sheet: dict[str, Any], folder: Path, waits: tuple[int, ...] = BACKOFF, judge_text: Path = JUDGE_TEXT
+    name: str,
+    sheet: dict[str, Any],
+    folder: Path,
+    waits: tuple[int, ...] = BACKOFF,
+    judge_text: Path = JUDGE_TEXT,
+    model: str | None = None,
 ) -> None:
     """One judge call; a refusal for a limit waits and retries, then stops the stage."""
     call = JUDGES[name] if judge_text == JUDGE_TEXT else partial(cast(Any, JUDGES[name]), judge_text=judge_text)
+    if model is not None:
+        call = partial(cast(Any, call), model=model)
     for wait in (*waits, None):
         try:
             reply = call(sheet)

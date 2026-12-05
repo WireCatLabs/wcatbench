@@ -798,14 +798,22 @@ def describe_judges():
                 Path(argv[argv.index("-o") + 1]).write_text('{"question": "k1", "verdicts": []}')
                 return SimpleNamespace(stdout='{"type": "turn.completed", "usage": {}}\n', stderr="", returncode=0)
             texts.append(argv[argv.index("--system-prompt") + 1])
+            models.append(argv[argv.index("--model") + 1])
             reply = {"result": '{"question": "k1", "verdicts": []}', "usage": {}}
             return SimpleNamespace(stdout=json.dumps(reply), stderr="", returncode=0)
 
+        models: list[str] = []
         monkeypatch.setattr(memory_r2_judge.subprocess, "run", run)
         judge3.judge_all([{"question": "k1", "answers": []}], tmp_path / "verdicts")
         frozen = judge3.JUDGE_TEXT.read_text()
         assert len(texts) == 2
         assert all(t.startswith(frozen) for t in texts)
+        assert models == ["haiku"]
+        # A judge text changed after the freeze refuses to run.
+        changed = tmp_path / "judge.md"
+        changed.write_text(frozen + "\nOne more rule.\n")
+        with pytest.raises(PermanentError, match="froze"):
+            judge3.frozen_text(changed)
 
 
 class FakeCli:

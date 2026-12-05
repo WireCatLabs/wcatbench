@@ -294,7 +294,11 @@ budget:
 
 judges:
   text: configs/judges/memory-r3.md
-  claude: Claude Code headless (claude -p, model opus), no tools
+  # Frozen before data: memory_r3_judge.judge_all refuses to run when the text's sha256 differs (Checklist C).
+  sha256: d880b61b48cb6c2d1749e12820b4ffdb34755a5622e7a91a42f2064f99183402
+  claude: >-
+    Claude Code headless (claude -p, model haiku), no tools. Was opus; changed 2026-12-05 by the owner's Claude limit
+    ruling (relayed by the lead), before any judge call (memory_r3_judge.MODELS)
   gpt: Codex CLI 0.172.0 exec, gpt-5.6-terra, effort medium, shell off
   sheets: one joint sheet per question and run with every row's answer (AGENT-TESTS "Scoring"); rows judged apart
     are never compared (memory_r3_report.joint_problems)
