@@ -117,12 +117,15 @@ def main(argv: list[str] | None = None) -> int:
     if not (root / "native" / args.size).exists():
         print(f"note: no {root / 'native' / args.size}, so T2 scans the corpus only", flush=True)
     rows = []
+    headline: dict[str, Any] = {}
     for name in wanted:
         started = time.monotonic()
         try:
             out = checks[name](size_dir, sealed)  # type: ignore[operator]
         except Exception as error:  # noqa: BLE001  # one broken check must not hide the others
             out = {"id": name, "pass": False, "problems": [f"crashed: {type(error).__name__}: {error}"], "n": 0}
+        if isinstance(out.get("value"), dict) and "all" in out["value"]:
+            headline[name] = out["value"]["all"]
         for row in classify(name, out, classes[name]):
             part = f" ({', '.join(row['rules'])})" if "rules" in row else ""
             print(f"{row['state']:4}  {row['class']:11} {row['id']}{part} n={row['n']} problems={row['problems']}")
@@ -137,6 +140,10 @@ def main(argv: list[str] | None = None) -> int:
             r["id"] + (f" ({', '.join(r['rules'])})" if "rules" in r else "") for r in mine if r["state"] == "FAIL"
         ]
         print(f"{label.upper()}: {len(mine)} checked, {len(failed)} failing: {', '.join(failed) or 'none'}")
+    notes = sys.modules["r3checks.common"].config().get("notes", {})
+    for name, note in notes.items():
+        if name in wanted:
+            print(f"REPORT-ONLY note {name}: measured {headline.get(name)}; {note}")
     print(f"results: {folder}")
     return 1 if any(r["state"] == "FAIL" and r["class"] == "blocking" for r in rows) else 0
 

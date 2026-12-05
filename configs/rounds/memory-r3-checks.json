@@ -66,6 +66,9 @@
     {"date": "2026-12-05", "check": "GV-4", "change": "new: share of fact records and non-fact records with a digit, per kind; fails when non-fact chat records fall outside 25-35 %; report-only until the lead confirms its class", "reason": "coordinator amendment 2026-12-05 after audit R-3 (80 % of chat fact lines carry a digit against 3 % of chatter)", "before_rewritten_corpus": true}
   ],
   "GV4": {"chat_nonfact_digit_band": [0.25, 0.35], "min_n": 30},
+  "notes": {
+    "GV-1": "accepted by the coordinator 2026-12-05: fact lines vs chatter, audit separability AUC by shape / by n-grams, old corpus 0.77 / 0.91, rewrite 0.95 / 0.98 (reviews/v3-realism/AUDIT-rewrite.md R-3); GV-1 stays report-only"
+  },
   "classes": {
     "about": "Blocking or report-only per check id, or per rule for a check that reports problem_counts_by_rule (amendment 2026-12-05). Checks the ruling did not name (A2, A4, A5, D1, N1-N5, Q1, T2, U1) stay blocking as before. Answer leak and key audit are steps of the question pipeline and store coverage is a store build gate: none runs in check_all.",
     "checks": {

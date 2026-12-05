@@ -60,6 +60,8 @@ def describe_check_all_cli() -> None:
         done = check_all("--root", str(pilot), "--pilot", "--size", "1x", "--no-embed")
         assert done.returncode == 1
         assert re.search(r"BLOCKING: \d+ checked, [1-9]\d* failing: .*T2", done.stdout), done.stdout[-600:]
+        assert "REPORT-ONLY note GV-1: measured" in done.stdout
+        assert "0.77 / 0.91" in done.stdout
         assert (pilot / "pilot" / "checks" / "1x" / "summary.json").exists()
 
     def it_exits_0_when_the_checks_it_runs_pass(pilot: Path) -> None:
