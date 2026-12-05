@@ -392,6 +392,22 @@ def describe_answer_leak_gate() -> None:
         assert out["rejected"] == 1
         assert set(family) <= set(json.loads((folder / "rejected.json").read_text()))
 
+    def it_applies_key_fixes_on_every_key_build(done: dict[str, Any]) -> None:
+        root = done["root"]
+        folder = pipeline.set_dir(root, "dev")
+        data = Round.load(root / "corpus" / "1x", root / "sealed")
+        keys = [k for k in pipeline.build_keys(data, root, "dev") if k["answerable"] and not k.get("variant_of")]
+        gone, fixed = keys[0]["id"], keys[1]["id"]
+        extra = next(r for r in data.records if r not in keys[1]["evidence"])
+        fixes = {gone: {"drop": "A1"}, fixed: {"add_evidence": [extra], "drop_stale": True}}
+        (folder / "key-fixes.json").write_text(json.dumps(fixes))
+        after = {k["id"]: k for k in pipeline.build_keys(data, root, "dev")}
+        assert gone not in after
+        assert not any(pipeline.base_id(q) == gone for q in after)
+        assert extra in after[fixed]["evidence"]
+        assert after[fixed]["stale_forms"] == []
+        assert after[fixed]["key_fixes"] == ["add_evidence", "drop_stale"]
+
     def it_replaces_a_question_a_check_flagged(done: dict[str, Any]) -> None:
         root = done["root"]
         folder = pipeline.set_dir(root, "dev")

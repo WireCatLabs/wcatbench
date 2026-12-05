@@ -151,6 +151,17 @@ def describe_answers() -> None:
         append_record(small["size_dir"], record("aaaaaaaaaa", "the kitchen came to £4,200 after the discount"))
         assert any("aaaaaaaaaa" in p for p in problems("A1", small))
 
+    def it_a1_takes_a_record_a_key_lists_as_evidence_and_checks_only_asked_facts(small: dict[str, Path]) -> None:
+        append_record(small["size_dir"], record("aaaaaaaaaa", "the kitchen came to £4,200 after the discount"))
+        fact = next(p.split(":")[0] for p in problems("A1", small) if "aaaaaaaaaa" in p)
+        dev = small["root"] / "questions" / "dev"
+        dev.mkdir(parents=True)
+        key = {"id": "qa1fix01", "fact": fact, "answerable": True, "evidence": ["aaaaaaaaaa"]}
+        (dev / "keys.json").write_text(json.dumps([key]))
+        out = run("A1", small)
+        assert not any("aaaaaaaaaa" in p for p in out["problems"])
+        assert out["n"] == 1
+
     def it_a1_reads_a_payment_amount_as_held_by_its_evidence(small: dict[str, Path]) -> None:
         rid = evidence(small, "f_03")
         pay = {"kind": "payment", "text": "CARD PAYMENT TO HEATWISE LTD", "metadata": {"amount": "340.00"}}

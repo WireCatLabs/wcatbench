@@ -10,7 +10,8 @@
     gate      BM25 gate at a size, ranks before and after the error pass, rewrites up to 20 %
     audit     key audit by the other family at a size
     replace   draw spare items for questions the audit rejected (then write, errors, gate, audit again)
-    finalize  questions.json, key.json, keys.json (and variants.json for dev) in the v2 shape
+    finalize  questions.json, key.json, keys.json (and variants.json for dev) in the v2 shape; key-fixes.json in a
+              set's folder (drop, add_evidence, drop_stale per question) is applied to every key build
     seal      each held-out set's files mode 600, their sha256 in questions/<set>-seal.json
 
 Sets and sizes come from the checks config `question_sets`: dev in questions/dev/, every held-out set (batch 1,
@@ -222,6 +223,8 @@ def build_keys(data: Round, root: Path, part: str) -> list[dict[str, Any]]:
     rejected |= {i["id"] for i in items_of(root, part) if base_id(i["id"]) in leaked}
     double = {base_id(q) for q in load_json(folder / "two-asks.json", [])}
     rejected |= {q for q in final if base_id(q) in double}
+    fixes: dict[str, dict[str, Any]] = load_json(folder / "key-fixes.json", {})
+    rejected |= {i["id"] for i in items_of(root, part) if (fixes.get(base_id(i["id"])) or {}).get("drop")}
     out = []
     for item in items_of(root, part):
         if item["id"] not in final or item["id"] in rejected:
@@ -234,8 +237,21 @@ def build_keys(data: Round, root: Path, part: str) -> list[dict[str, Any]]:
             "flags": item.get("flags"),
             "variant_of": item.get("variant_of"),
         }
-        out.append(key)
+        out.append(apply_fix(key, fixes.get(base_id(item["id"]))))
     return out
+
+
+def apply_fix(key: dict[str, Any], fix: dict[str, Any] | None) -> dict[str, Any]:
+    """Coordinator ruling 2026-12-05: after a corpus rewrite the keys are fixed, never the question text. A fix adds
+    records that state the same value as evidence, or removes the stale forms when no record holds the old value."""
+    if not fix:
+        return key
+    if fix.get("add_evidence"):
+        key["evidence"] = [*key["evidence"], *(r for r in fix["add_evidence"] if r not in key["evidence"])]
+    if fix.get("drop_stale"):
+        key["stale_forms"], key["stale_kinds"] = [], []
+    key["key_fixes"] = sorted(k for k in fix if k in ("add_evidence", "drop_stale"))
+    return key
 
 
 def keep_dropped(root: Path, part: str, keys: list[dict[str, Any]]) -> None:

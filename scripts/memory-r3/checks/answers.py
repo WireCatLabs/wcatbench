@@ -214,10 +214,14 @@ def a1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
     weak_hits: Counter[str] = Counter()
     stale_hits: Counter[str] = Counter()
     checked = 0
+    asked = keyed_evidence(data)
     for fact in data.key_facts():
         # Lead ruling 2026-12-04 (G8): a closed-world fact (free/busy) is answered from the calendar as a whole and
         # has no evidence record by design; "free" in a note or document is not its value.
         if fact.get("closed_world"):
+            continue
+        # Coordinator ruling 2026-12-05: once questions exist, a fact no question asks about misleads no one.
+        if asked and fact["fact"] not in asked:
             continue
         checked += 1
         own = data.value_records(fact["fact"])
@@ -237,7 +241,7 @@ def a1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
                 if value.get("type") == "date" and i < len(items) and bare_ordinal_holds(data, own, items[i]):
                     continue
                 problems.append(f"{fact['fact']}: no evidence record holds {forms[0]!r}")
-        allowed = chain_records(data, fact)
+        allowed = chain_records(data, fact) | asked.get(fact["fact"], set())
         for fid in data.related_facts(fact):
             other = data.facts[fid]
             if other.get("closed_world"):
@@ -274,6 +278,15 @@ def a1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
     return write(data, result("A1", not problems, 0, value, checked, problems))
 
 
+def keyed_evidence(data: Round) -> dict[str, set[str]]:
+    """Fact -> every record a question key lists as its evidence, a key fix's added records included."""
+    out: dict[str, set[str]] = {}
+    for key in question_keys(data):
+        if key.get("fact"):
+            out.setdefault(str(key["fact"]), set()).update(key.get("evidence") or [])
+    return out
+
+
 def question_keys(data: Round) -> list[dict[str, Any]]:
     """Question keys written so far: dev and, when this process may read it, held-out."""
     return [k for part in qsets.names() for k in set_keys(data, part)]
@@ -285,8 +298,9 @@ def a2(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
         return write(data, result("A2", False, 0, None, 0, [], skipped="no ledger yet"))
     index = Index(data)
     problems = []
+    asked = keyed_evidence(data)
     for fact in data.key_facts():
-        if fact.get("shape") not in SHAPES_WITH_TRAP:
+        if fact.get("shape") not in SHAPES_WITH_TRAP or (asked and fact["fact"] not in asked):
             continue
         others = [f for f in chain_records(data, fact) if f not in data.value_records(fact["fact"])]
         if not others:
@@ -294,12 +308,17 @@ def a2(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
     keys = question_keys(data)
     for key in keys:
         if key.get("answerable", True):
-            if key.get("v3_type") in (
-                "latest value after a correction",
-                "cancelled or moved",
-                "contradiction",
-                "document version",
-            ) and not key.get("traps"):
+            if (
+                key.get("v3_type")
+                in (
+                    "latest value after a correction",
+                    "cancelled or moved",
+                    "contradiction",
+                    "document version",
+                )
+                and not key.get("traps")
+                and "drop_stale" not in (key.get("key_fixes") or [])
+            ):
                 problems.append(f"{key['id']}: no trap")
             continue
         if not key.get("traps"):

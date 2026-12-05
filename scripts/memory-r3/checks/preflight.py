@@ -268,7 +268,8 @@ def j1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
         if "cancelled" in (key.get("required") or []):
             current = set()
         with_stale += bool(stale)
-        if older and not stale and key.get("v3_type") != "contradiction":
+        dropped = "drop_stale" in (key.get("key_fixes") or [])
+        if older and not stale and key.get("v3_type") != "contradiction" and not dropped:
             problems.append(f"{key['id']}: an older value exists but the key has no stale form")
         if stale & current:
             problems.append(f"{key['id']}: a stale form is also a form of the current value")
