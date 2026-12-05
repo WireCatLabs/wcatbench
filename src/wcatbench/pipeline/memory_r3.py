@@ -93,6 +93,9 @@ PROMPT = (
 QUICK_STOP = 5
 QUICK_LINE = f"You can make at most {QUICK_STOP} memory tool calls."
 QUICK_PROMPT = PROMPT.replace("{tool}\n\n", "{tool}\n\n" + QUICK_LINE + "\n\n", 1)
+# The prompt pilot (owner, 2026-12-05, dev only): prompt B is the as-of line, the tool line and the question, with
+# no line on answer form or source.
+PROMPT_B = "{as_of}\n\n{tool}\n\n{question}"
 KINDS_LIST = "chats, mail, calls, calendar, documents, notes, payments and tasks"
 TOOL_SENTENCE = {
     "wcat": f"My {KINDS_LIST} are in wcat (command `wcat`).",
@@ -149,8 +152,8 @@ VIEWS = {
 }
 
 
-def prompt_hash(quick: bool = False) -> str:
-    template = QUICK_PROMPT if quick else PROMPT
+def prompt_hash(quick: bool = False, variant: str = "a") -> str:
+    template = PROMPT_B if variant == "b" else QUICK_PROMPT if quick else PROMPT
     text = json.dumps({"prompt": template, "as_of": AS_OF, "tools": TOOL_SENTENCE}, ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(text.encode()).hexdigest()
 
@@ -1020,6 +1023,8 @@ class R3Round(R2Round):
     counter: Any = None
     fresh: bool = False
     stop: int = GUARD
+    prompt_variant: str = "a"
+    wcat_store: Path | None = None
 
     ROW_SET: ClassVar[dict[str, Row]] = ROWS
     VIEW_SET: ClassVar[dict[str, MemoryView]] = VIEWS
@@ -1058,12 +1063,13 @@ class R3Round(R2Round):
         return TOOL_SENTENCE[row.kind]
 
     def prompt(self, row: Row, qid: str) -> str:
-        template = QUICK_PROMPT if self.stop == QUICK_STOP else PROMPT
+        template = PROMPT_B if self.prompt_variant == "b" else QUICK_PROMPT if self.stop == QUICK_STOP else PROMPT
         return template.format(as_of=AS_OF, tool=self.tool_sentence(row), question=self.questions[qid]["text"])
 
     @property
     def wcat_root(self) -> Path:
-        return self.stores / "wcat-b" / "store"
+        # A stage may point wcat-b at another copy of its store (the prompt pilot: the store as shipped, 3.10.29).
+        return self.wcat_store or self.stores / "wcat-b" / "store"
 
     def ceiling_root(self) -> Path:
         return self.stores / "ceiling" / "archive"

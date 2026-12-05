@@ -207,7 +207,12 @@ prompt:
   template: "{as_of}\n\n{tool}\n\n{question}\n\nAnswer briefly and name the source: who wrote or said it, when and where. If you did not find it, say so."
   rule: the as-of line, the task and one tool line; no search procedure (runbook section 1). The same for every row.
   hard_stop_message: "The memory call limit is reached (30). Answer from what you have already found."
-  # QUICK (coordinator, 2026-12-05, logged before any judging): `stage --mode quick`, its own run folder
+  # Prompt pilot B (owner, 2026-12-05, dev only): `stage --prompt b`, the as-of line, the tool line and the question.
+  prompt_b:
+    template: "{as_of}\n\n{tool}\n\n{question}"
+    template_md5: 80364e94789e878fcfd85da82fb9d662
+    prompt_hash: ba85d187730438f96b111018e41b7ad231e778b3f8ec142472ae25cbca25f4bf
+  # QUICK (held by the owner, 2026-12-05: code kept, nothing runs) (coordinator, 2026-12-05, logged before any judging): `stage --mode quick`, its own run folder
   # (batch-1-quick), the same items, judge and key-latest. The live stop is at 5 counted memory calls with the same
   # message saying 5, and the prompt adds one line for every row, after the tool line.
   quick:
@@ -317,6 +322,10 @@ judges:
   # stale, even when it cites a record that states the older value. md5 0fce1ce57312a4500dba8148f1fc8f71. Was
   # d880b61b… (dev pilot), then 06d21efd… (16:45, never used to judge).
   text_sha256: c97e7e7085ddce7f0199117953fd36c99abd2b3a69361b4b2f2c99a211d7c4c4
+  # Prompt pilot (owner, 2026-12-05, dev only, before any pilot session): `stage --judge-mode value` judges the value
+  # only, for prompt B, which does not ask for a source. The same text but the `answers` line. md5
+  # d27c92252d342ccb6c3b874b7fb72f1b.
+  text_value_sha256: f28409e3b83ec3bf2f0ca7fa9211b785d9d606b779414a21574b11d3979a66f1
   claude: >-
     Claude Code headless (claude -p, model haiku), no tools. Was opus; changed 2026-12-05 by the owner's Claude limit
     ruling (relayed by the lead), before any judge call (memory_r3_judge.MODELS)

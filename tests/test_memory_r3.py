@@ -977,6 +977,24 @@ def describe_dry_stage():
         assert "limit is reached (5)" in (quick_round.SHIM_DIR / "rg").read_text()
         assert r3.prompt_hash(True) != r3.prompt_hash()
         agent.prompts.clear()
+        judged_with: list[bool] = []
+
+        def value_judge(sheets: list[dict[str, Any]], into: Path, value_only: bool = False) -> Any:
+            judged_with.append(value_only)
+            return fake_judge(sheets, into)
+
+        monkeypatch.setattr(round_py.judge3, "judge_all", value_judge)
+        plain = round_py.argparse.Namespace(**{**vars(args), "name": "b", "prompt": "b", "judge_mode": "value"})
+        assert round_py.stage(plain, agent) == 0
+        assert judged_with == [True]
+        assert all("name the source" not in p and "You can make" not in p for p in agent.prompts)
+        assert json.loads((r3.RUNS / "1x" / "dev" / "b" / "tables.json").read_text())["mode"]["judge"] == "value"
+        assert round_py.judge3.frozen_text(round_py.judge3.VALUE_TEXT, key="text_value_sha256")
+        assert "Judge the value only" in round_py.judge3.VALUE_TEXT.read_text()
+        monkeypatch.setenv("WCATBENCH_R3_WCAT_STORE", str(world["corpus"].parent / "shipped"))
+        assert round_py.round_of(plain, agent).wcat_root == world["corpus"].parent / "shipped"
+        monkeypatch.delenv("WCATBENCH_R3_WCAT_STORE")
+        agent.prompts.clear()
         unjudged = round_py.argparse.Namespace(**{**vars(args), "name": "unjudged", "no_judge": True})
         assert round_py.stage(unjudged, agent, lambda *_: pytest.fail("judged under --no-judge")) == 0
         assert not (r3.RUNS / "1x" / "dev" / "unjudged" / "sheets.json").exists()

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import functools
 import hashlib
 import json
 import os
@@ -117,6 +118,8 @@ def round_of(args: argparse.Namespace, agent_: Any = None, run: Path | None = No
         # half on a quota refusal and logs it.
         workers=int(os.environ.get("WCATBENCH_R3_WORKERS", "5")),
         stop=r3.QUICK_STOP if getattr(args, "mode", "deep") == "quick" else r3.GUARD,
+        prompt_variant=getattr(args, "prompt", "a") or "a",
+        wcat_store=Path(store) if (store := os.environ.get("WCATBENCH_R3_WCAT_STORE")) else None,
     )
 
 
@@ -349,7 +352,8 @@ def stage(args: argparse.Namespace, agent_: Any = None, judge: Any = None) -> in
     sheets, mapping = joint_sheets(bank, results, questions, f"{args.set}-{args.name}")
     (folder / "sheets.json").write_text(json.dumps(sheets, ensure_ascii=False, indent=1))
     (folder / "blind-map.json").write_text(json.dumps(mapping, ensure_ascii=False, indent=1))
-    raw = (judge or judge3.judge_all)(sheets, folder / "verdicts")
+    value_only = getattr(args, "judge_mode", "full") == "value"
+    raw = (judge or functools.partial(judge3.judge_all, value_only=value_only))(sheets, folder / "verdicts")
     verdicts = {
         name: {
             (mapping[v["question"]][v["letter"]], v["question"]): v
@@ -373,7 +377,13 @@ def stage(args: argparse.Namespace, agent_: Any = None, judge: Any = None) -> in
         "skills": r3.skill_problems(results),
         "metrics": report3.session_metrics(results, rows),
         "width": {"workers": round_.workers, "backoffs": list(getattr(round_, "backoffs", []))},
-        "mode": {"stop": round_.stop, "prompt_sha256": r3.prompt_hash(round_.stop == r3.QUICK_STOP)},
+        "mode": {
+            "stop": round_.stop,
+            "prompt": round_.prompt_variant,
+            "prompt_sha256": r3.prompt_hash(round_.stop == r3.QUICK_STOP, round_.prompt_variant),
+            "judge": "value" if value_only else "full",
+            "wcat_store": str(round_.wcat_root),
+        },
         "keys": {
             "version": getattr(args, "keys", "") or "pre-registered",
             **{n: hashlib.md5((round_.dataset / n).read_bytes()).hexdigest() for n in ("key.json", "keys.json")},  # noqa: S324  # nosec B324
@@ -479,6 +489,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--name", default="pilot", help="stage: the run's folder name")
     parser.add_argument("--no-judge", action="store_true", help="stage: run the sessions, stop before the judges")
     parser.add_argument("--keys", default="", help="stage: a later key version of the set, `latest` (KEYS-LATEST)")
+    parser.add_argument("--prompt", choices=("a", "b"), default="a", help="stage: b = no answer-form line (pilot)")
+    parser.add_argument(
+        "--judge-mode", choices=("full", "value"), default="full", help="stage: value = the value only (pilot)"
+    )
     parser.add_argument(
         "--mode", choices=("deep", "quick"), default="deep", help="stage: quick stops at 5 memory calls (QUICK)"
     )

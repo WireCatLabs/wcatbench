@@ -20,6 +20,7 @@ from wcatbench.core.errors import PermanentError
 from wcatbench.pipeline import memory_r2_judge as judge
 
 JUDGE_TEXT = Path(__file__).resolve().parents[3] / "configs" / "judges" / "memory-r3.md"
+VALUE_TEXT = JUDGE_TEXT.with_name("memory-r3-value.md")
 LONDON = ZoneInfo("Europe/London")
 NO_DATA = "no data"
 # IDEA-28: wrong-but-on-topic answers planted on every sheet; the report gives each judge's pass rate on them.
@@ -153,9 +154,9 @@ MODELS = {"claude": "haiku"}
 CONFIG = JUDGE_TEXT.parents[1] / "rounds" / "memory-r3.yml"
 
 
-def frozen_text(text: Path = JUDGE_TEXT, config: Path = CONFIG) -> str:
+def frozen_text(text: Path = JUDGE_TEXT, config: Path = CONFIG, key: str = "text_sha256") -> str:
     """The judge text's sha256, or an error when it differs from the one the round config froze (Checklist C)."""
-    found = re.search(r"^  text_sha256: ([0-9a-f]{64})$", config.read_text(), re.MULTILINE)
+    found = re.search(rf"^  {key}: ([0-9a-f]{{64}})$", config.read_text(), re.MULTILINE)
     want = found.group(1) if found else None
     have = hashlib.sha256(text.read_bytes()).hexdigest()
     if not want or have != want:
@@ -163,6 +164,8 @@ def frozen_text(text: Path = JUDGE_TEXT, config: Path = CONFIG) -> str:
     return have
 
 
-def judge_all(sheets: list[dict[str, Any]], into: Path) -> dict[str, list[dict[str, Any]]]:
-    frozen_text()
-    return judge.judge_all(sheets, into, judge_text=JUDGE_TEXT, models=MODELS)
+def judge_all(sheets: list[dict[str, Any]], into: Path, value_only: bool = False) -> dict[str, list[dict[str, Any]]]:
+    """`value_only`: the prompt pilot's judge text, for answers the agent was not asked to source."""
+    text = VALUE_TEXT if value_only else JUDGE_TEXT
+    frozen_text(text, key="text_value_sha256" if value_only else "text_sha256")
+    return judge.judge_all(sheets, into, judge_text=text, models=MODELS)
