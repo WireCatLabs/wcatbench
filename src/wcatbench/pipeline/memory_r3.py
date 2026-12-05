@@ -370,9 +370,18 @@ def small_native(native: Path, into: Path, record_ids: set[str]) -> list[dict[st
     """Hard-link precisely the native import inputs used by a representative load into its isolated build folder."""
     if into.exists():
         shutil.rmtree(into)
-    entries = [entry for entry in imports_of(native) if set(entry.get("records") or []) & record_ids]
-    # Sync entries carry no records but finish imports selected above.
-    entries += [entry for entry in imports_of(native) if entry.get("command") == ["files", "sync"] and entries]
+    every = imports_of(native)
+    used = [entry for entry in every if set(entry.get("records") or []) & record_ids]
+    accounts = {entry.get("account") for entry in used}
+    # Entries with no records still matter: setup creates the profile an import names ("no profile named tg"
+    # otherwise), and `files sync` finishes a folder import. Kept for the accounts used, in the export's order.
+    entries = [
+        entry
+        for entry in every
+        if entry in used
+        or (not entry.get("records") and entry.get("account") in accounts)
+        or (entry.get("command") == ["files", "sync"] and bool(used))
+    ]
     for entry in entries:
         path = entry.get("path")
         if not path:

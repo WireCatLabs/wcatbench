@@ -242,9 +242,13 @@ class R3WcatBuild:
                 code, reply, seconds = self.run(native, [cli, profile, "conversations", "rebuild"])
                 if not code or "timed-out" not in json.dumps(reply) or runs == EMBED_RUNS:
                     break
-            if code:
+            # tg 2026-12-05: the rebuild completes, then exits 9 because handles stay open ("finished, but … stayed
+            # open — exiting anyway"). The work is done; the step keeps the message so the build record shows it.
+            lingering = code and str(reply.get("error") or "").startswith(f"{cli}: finished, but")
+            if code and not lingering:
                 raise PermanentError(f"{cli} {profile} conversations rebuild exited {code}: {json.dumps(reply)[:300]}")
-            out.append({"step": f"{cli} {profile} conversations rebuild", "runs": runs, "last_seconds": seconds})
+            step = {"step": f"{cli} {profile} conversations rebuild", "runs": runs, "last_seconds": seconds}
+            out.append(step | ({"known": str(reply.get("error"))[:200]} if lingering else {}))
         commands = [["tg", p, "conversations", "embed", "--timeout", "30m"] for cli, p in chats if cli == "tg"]
         commands.append(["sync", "--timeout", "30m"])
         for command in commands:
