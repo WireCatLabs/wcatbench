@@ -238,6 +238,9 @@ rows:
     skill: volcengine/OpenViking ov-resources at v0.5.6
     ranked: true, if its timed pilot build extrapolates to at most 3 hours at 1x (see `openviking_build`)
   memory-bank-src:
+    # Coordinator gate small-mem0-bank (2026-12-05): the bank keeps navigation and leaves facts in raw/, so the row
+    # is named for both, and its store-check and coverage read the bank plus raw/.
+    label: Memory Bank with retained sources
     memory: >-
       Memory Bank (dapi/memory-bank e1b428d), curated by one Codex session from the native files under its
       brownfield protocol (English prompt), mounted read-only as memory-bank/ with the same native files read-only
