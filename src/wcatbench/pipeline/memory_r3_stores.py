@@ -37,7 +37,6 @@ from loguru import logger
 from wcatbench.core.errors import PermanentError
 from wcatbench.core.jail import INSIDE_HOME, Jail
 from wcatbench.datasets.memory_r3 import runner
-from wcatbench.datasets.memory_r3.questions import data as data_
 from wcatbench.datasets.memory_r3.questions import text as text_
 from wcatbench.pipeline import memory_r2 as r2
 from wcatbench.pipeline import memory_r2_stored as stored_
@@ -437,6 +436,39 @@ def mem0_memories(user: str, account: str) -> list[dict[str, Any]]:
         store.close()
 
 
+MEM0_EXPORT = "export.jsonl"
+
+
+def mem0_finished(folder: Path, user: str) -> dict[str, Any]:
+    """The build record of a finished Mem0 store, or an error: a store with any add still pending, or built for
+    another user, is never read as if it were whole (review FIND-3)."""
+    path = folder / "build.json"
+    if not path.exists():
+        raise PermanentError(f"no Mem0 build record at {path}: build the store first")
+    built: dict[str, Any] = json.loads(path.read_text())
+    if built.get("user") != user:
+        raise PermanentError(f"{path} is for Mem0 user {built.get('user')}, not {user}")
+    if not built.get("complete"):
+        raise PermanentError(f"the Mem0 store at {folder} is not finished: {built.get('states')}")
+    return built
+
+
+def mem0_export(folder: Path, user: str, account: str) -> list[dict[str, Any]]:
+    """Every memory, listed once after the build and kept in `folder/export.jsonl`: the store no longer changes, and
+    each list page is one of the month's 10,000 retrievals (review FIND-8). Later stages read the file."""
+    mem0_finished(folder, user)
+    path = folder / MEM0_EXPORT
+    if path.exists():
+        lines = path.read_text().splitlines()
+        head = json.loads(lines[0])
+        if head.get("user") == user:
+            return [json.loads(line) for line in lines[1:]]
+    memories = mem0_memories(user, account)
+    head = {"user": user, "memories": len(memories), "at": datetime.now(UTC).isoformat()}
+    path.write_text("".join(json.dumps(x, ensure_ascii=False, default=str) + "\n" for x in [head, *memories]))
+    return memories
+
+
 def windowed(request: Callable[[int, dict[str, Any]], dict[str, Any]], user: str) -> list[dict[str, Any]]:
     """Mem0's offset pages repeat and skip memories that share one created_at across a page boundary (lead,
     reviews/mem0-missing-records.md). So: created_at windows split until each fits one page, distinct ids, and a
@@ -475,6 +507,8 @@ class Held:
 
     exported: setup_.Exported
     units_kept: set[str] | None = None
+    # An extraction store's memories by the add (`rid`) they came from: coverage is matched per evidence unit.
+    by_unit: dict[str, list[str]] | None = None
 
 
 def exporters(round_: Any, user_of: Callable[[str], tuple[str, str]]) -> dict[str, Callable[[], Held]]:
@@ -482,11 +516,16 @@ def exporters(round_: Any, user_of: Callable[[str], tuple[str, str]]) -> dict[st
     row's user and the keyring account of its organisation."""
 
     def mem0(row: str) -> Held:
-        memories = mem0_memories(*user_of(row))
-        kept = {str((m.get("metadata") or {}).get("rid") or "") for m in memories}
+        user, account = user_of(row)
+        memories = mem0_export(round_.stores / row, user, account)
+        by_unit: dict[str, list[str]] = {}
+        for memory in memories:
+            rid = str((memory.get("metadata") or {}).get("rid") or "")
+            by_unit.setdefault(rid, []).append(str(memory.get("memory") or ""))
         return Held(
             setup_.Exported([str(m.get("memory") or "") for m in memories], "memories through its list call"),
-            kept - {""},
+            set(by_unit) - {""},
+            by_unit if row == "mem0-default" else None,
         )
 
     def openviking() -> Held:
@@ -704,7 +743,8 @@ def sg_store(
     corpus = {str(r["id"]): r for r in corpus_rows}
     texts = setup_.corpus_texts(corpus_rows)
     plan = widened(load_plan(dataset))
-    found_needles = setup_.needles(plan, {rid: setup_.normalise(readable(r)) for rid, r in corpus.items()})
+    rendered = {rid: setup_.normalise(readable(r)) for rid, r in corpus.items()}
+    found_needles = setup_.needles(plan, rendered)
     left_out = unchecked(found_needles, plan, corpus)
     characters = sum(len(t) for t in texts.values())
     unit_of = unit_ids(corpus_rows)
@@ -719,6 +759,9 @@ def sg_store(
             except Exception as error:  # noqa: BLE001  # an unreadable store fails its gate, it does not crash
                 why = f"{type(error).__name__}: {error}"[:300]
         result = setup_.judge_store(row, found_needles, held.exported if held else None, characters, config, why)
+        if held is not None and held.by_unit is not None:
+            per_unit = unit_coverage(found_needles, plan, rendered, unit_of, held.by_unit)
+            result = rescored(result, per_unit, config)
         records = record_coverage(held, corpus, plan, unit_of) if held else {"ok": False, "missing": [], "method": why}
         search = (searches or {}).get(row)
         if search is None and held is not None and held.units_kept is None:
@@ -821,22 +864,9 @@ def widened(plan: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
 
 
 def readable(record: dict[str, Any]) -> str:
-    """What a contestant can read of a record: subject, text and the fields its native file carries (a payment's
-    amount, a task's comments, a call's length, an event's start). Same as r3-checks' data.answer_text: switch to
-    that import once feat/memory-r3-checks is merged."""
-    meta = record.get("metadata") or {}
-    kind = record.get("kind")
-    extra = ""
-    if kind == "payment":
-        extra = " ".join(str(x) for x in (meta.get("counterparty"), meta.get("amount")) if x)
-    elif kind == "call" and meta.get("duration_s") is not None:
-        extra = str(meta["duration_s"])
-    elif kind == "task" and meta.get("comments"):
-        extra = "\n".join(str(c.get("text") or "") for c in meta["comments"] if isinstance(c, dict))
-    elif kind == "calendar" and record.get("timestamp"):
-        start = datetime.fromisoformat(record["timestamp"]).astimezone(data_.LONDON)
-        extra = f"{start:%Y-%m-%d} {start:%H:%M}"
-    return " ".join(str(x) for x in (meta.get("subject") or "", record.get("text") or "", extra) if x)
+    """What a contestant can read of a record: the same rendering every text-fed row gets (header, text and the
+    native file's fields, memory_r3.context_text), so the checker never looks for a value a row was not sent."""
+    return r3.context_text(record) if record else ""
 
 
 def unchecked(
@@ -857,6 +887,69 @@ def unchecked(
             reason = "no evidence record writes the value in any known form (a reply that only confirms it: 'Paid.')"
         reasons[reason] = reasons.get(reason, 0) + 1
     return reasons
+
+
+def unit_coverage(
+    found: list[setup_.Needle],
+    plan: dict[str, dict[str, Any]],
+    records: dict[str, str],
+    unit_of: dict[str, str],
+    by_unit: dict[str, list[str]],
+) -> list[dict[str, Any]]:
+    """Coverage for an extraction store (coordinator amendment, 2026-12-05, review FIND-2): each key is matched only
+    against the memories of its own evidence units (their `rid`), with every form of each component, not only the
+    forms the record spells literally, and no anchor. Mem0 rewrites "18:30" as "6:30" and splits a note into several
+    memories; a store-wide match of short forms ("55", "6:30") would hit unrelated memories instead. Every component
+    must still be held. `records` is the normalised rendering by record id, used to keep the same checkable
+    components as the store-wide needles."""
+    rows = []
+    for needle in found:
+        hits: list[bool] = []
+        if needle.checkable:
+            slot = plan[needle.id]
+            evidence = [str(r) for r in slot.get("evidence") or []]
+            units = {unit_of[r] for r in evidence if r in unit_of}
+            text = setup_.normalise(" \n ".join(m for u in sorted(units) for m in by_unit.get(u, [])))
+            if needle.components:
+                groups = [list(slot["value_forms"])] if slot.get("value_forms") else []
+                groups = groups or [list(c.get("forms") or []) for c in slot.get("components") or [] if c.get("forms")]
+                held_by = [records.get(r, "") for r in evidence]
+                for group in groups:
+                    forms = [setup_.Form.of(f) for f in group]
+                    if any(f.spots(r) for f in forms for r in held_by):
+                        hits.append(any(f.spots(text) for f in forms))
+            else:
+                hits = needle.held([text])
+        rows.append(
+            {
+                "id": needle.id,
+                "type": needle.type,
+                "components": len(hits),
+                "unchecked_components": needle.dropped,
+                "checkable": needle.checkable,
+                "hit": all(hits) and bool(hits),
+            }
+        )
+    return rows
+
+
+def rescored(result: dict[str, Any], per_key: list[dict[str, Any]], config: setup_.GateConfig) -> dict[str, Any]:
+    """judge_store's result with its coverage gate taken from `per_key` (the per-unit match)."""
+    checkable = [k for k in per_key if k["checkable"]]
+    hits = sum(k["hit"] for k in checkable)
+    share = hits / len(checkable) if checkable else 0.0
+    gate = {
+        "ok": bool(checkable) and share >= config.coverage_min,
+        "detail": f"{hits} of {len(checkable)} answerable keys stored ({share:.0%}, bar {config.coverage_min:.0%}), "
+        "matched per evidence unit",
+    }
+    reason = config.waiver(result["row"], "coverage")
+    if not gate["ok"] and reason:
+        gate |= {"ok": True, "waived": reason}
+    result["gates"]["coverage"] = gate
+    result |= {"hits": hits, "share": round(share, 3), "per_key": per_key}
+    result["passed"] = all(g["ok"] for g in result["gates"].values())
+    return result
 
 
 def unit_ids(corpus: list[dict[str, Any]]) -> dict[str, str]:

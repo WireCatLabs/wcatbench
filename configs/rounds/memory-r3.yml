@@ -136,10 +136,39 @@ amendments:
     what: >-
       The Mem0 1x extraction build's cap is 55 USD, up from 40: the realism rewrite (data/v3-rw) makes chats longer
       and the pilot projected 44 to 51 USD. Before the build, the cost is projected again on the corpus being built
-      (the pilot's $ per character); over 55 the build does not start. During it, the key's spend is read before
-      every 100 adds and the build stops before the committed spend (the larger of the spend read and the estimate
-      of the adds sent) plus the next batch would pass 55 (rivals.SpendGuard, spend-guard.csv in the store folder).
-      It builds under the store's own user (mem0_user), never a pilot user. 10x still needs the owner's approval.
+      (the pilot's $ per character); over 55 the build does not start. During it, adds go in batches of 100 and the
+      next batch is sent only after Mem0 has processed the one before (review FIND-4), so the key's spend read
+      before it is real; the build stops before that spend plus the next batch's estimate would pass 55
+      (rivals.SpendGuard, spend-guard.csv). The spend at the start is kept in spend-start.json in the store folder,
+      so a resumed build counts from the same start. It builds under the store's own user (mem0_user), never a pilot
+      user. 10x still needs the owner's approval.
+  - id: AM-4
+    date: 2026-12-05
+    ruling: the coordinator, 2026-12-05 (Mem0 integration review, FIND-1)
+    what: >-
+      Every rival gets the same full rendering of each record that wcat and the coverage checker see: the header,
+      the text, and the record's own fields (a payment's amount and counterparty, a call's length, a task's title,
+      status, assignee and comments, an event's place, people and length, a document's or note's title, an
+      attachment's title). One function renders it (memory_r3.context_text), used by the Mem0 adds, the gate-key
+      context, the OpenViking files and SG-store's checker. Before this, the uploads dropped those fields.
+  - id: AM-5
+    date: 2026-12-05
+    ruling: the coordinator, 2026-12-05
+    what: >-
+      The answering agent may use `mem0 search --filter`, so Mem0 is used at its best like the other rows. The relay
+      pins the store's user inside every filter ({"AND": [{"user_id": <user>}, <the agent's filter>]}), because
+      mem0-cli sends a filter that holds AND or OR without merging MEM0_USER_ID in. `--user-id` and the other
+      scope and connection flags stay refused. The CLI is mem0-cli 0.2.13 from PyPI, reinstalled under
+      tools/r3/mem0-cli after round 2's copy in /var/tmp was removed (review FIND-7).
+  - id: AM-6
+    date: 2026-12-05
+    ruling: the coordinator, 2026-12-05 (Mem0 integration review, FIND-2)
+    what: >-
+      SG-store's coverage on an extraction store (mem0-default) matches each key only against the memories of its
+      own evidence units (their rid), with every written form of the value (dates, times, amounts, counts), and no
+      anchor word: Mem0 rewrites "18:30" as "6:30" and splits a note into several memories. Every component must
+      be held, and the 0.9 bar stays. On the DeepSeek pilot's saved memories this scores 9 of 10 (store-wide match:
+      6 of 10).
 
 contestant:
   wcat:
@@ -188,9 +217,11 @@ rows:
       ships.
   mem0-default:
     memory: >-
-      Mem0 hosted, free plan, at its documented default: extraction on (infer=True), Mem0's own model (a fresh
-      organisation with no BYOK key and no custom instructions), one add per v3 unit (split at 30 messages) in date
-      order, each message role `user` with a header (date, place, author), the unit's date as `timestamp`.
+      Mem0 hosted, extraction on (infer=True), on deepseek/deepseek-v4.1-flash via OpenRouter with the owner's key
+      (AM-2; reported as "mem0 (DeepSeek V4.1 Flash via OpenRouter, BYOK)"), no custom instructions, one add per v3
+      unit (split at 30 messages) in date order, each message role `user` in the shared rendering (AM-4), the
+      unit's date as `timestamp`. Built to completion (every add SUCCEEDED or FAILED, build.json `complete`);
+      sessions and SG-store refuse an unfinished store.
     skill: mem0ai/mem0 skills/mem0-cli at cae3d8c, through mem0-cli behind the relay (round 2 AM-3, AM-6)
     ranked: true (primary rival)
     gate: SG-store first; on a fail it is reported as "did not pass SG-store" and mem0-raw runs
@@ -378,10 +409,17 @@ mem0_budget:
     are over 10,000 (documents and transcripts). No chunking is planned; if an add is refused for size, the build
     log shows it and the unit is split by record (an amendment).
   reads_1x: >-
-    SG-store about 73 per stage that runs it (3 oracle searches plus the windowed export: 70 list calls at 2,400
-    memories, measured on a fake with the archive's date spread, tests/test_memory_r3.py); 4 stages (pilot, dev,
-    batch 1, batch 2) about 290. Pilot about 10, dev about 290 (70 x 4.1), held-out about 860 (210 x 4.1). About
-    1,450 reads in all; batch 1's held-out sessions alone are about 580.
+    Re-planned 2026-12-05 (Mem0 integration review, FIND-8): the DeepSeek pilot made 5 memories per add, so a 1x
+    store holds about 17,000 memories, not 2,400. One windowed export is then about 350 list calls. The store does
+    not change after the build, so it is exported once into export.jsonl in the store folder and every SG-store
+    stage reads that file (memory_r3_stores.mem0_export). Sessions: pilot about 10, dev about 290 (70 x 4.1),
+    held-out about 860 (210 x 4.1); worst case 2,800 if every session hits the 10-call limit. About 1,500 reads in
+    all, about 3,200 at worst. The account had used 3,523 of its 10,000 this month (reset 2027-01-02). The build
+    reads each batch's events back only to its send time, because whether event-feed reads count as retrievals is
+    not known; the owner reads the dashboard's retrieval count once before the build.
+  reads_10x: >-
+    10x does not fit this month on top of 1x (review FIND-8): about 68,000 memories, so about 1,400 list calls per
+    export plus its sessions. It waits for the reset on 2027-01-02 and for the owner's approval.
   verdict: >-
     With a BYOM key the plan gives 50,000 adds and 10,000 reads a month (mem0.ai/pricing, read 2026-12-04). One org
     holds everything: 1x and 10x adds (16,575) and about 1,450 reads at 1x, about 2,900 with 10x's stages. No read

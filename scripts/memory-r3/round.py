@@ -131,7 +131,7 @@ def start_relay(round_: r3.R3Round, rows: list[str]) -> None:
     for row in rows:
         kind = r3.ROWS[row].kind
         if kind == "mem0":
-            tools["mem0"] = rivals.mem0_relay(round_.dataset, row)
+            tools["mem0"] = rivals.mem0_relay(round_.dataset, row, round_.stores / row)
         if kind == "openviking":
             tools["ov"] = viking.relay_tool(rivals.openviking_root(round_.size))
     if len({r for r in rows if r3.ROWS[r].kind == "mem0"}) > 1:
@@ -387,12 +387,7 @@ def main(argv: list[str] | None = None) -> int:
         for row in rows_of(args):
             build = rivals.mem0_build(round_.dataset, round_.stores / row, row)
             if r3.ROWS[row].kind == "mem0" and build.infer:
-                rivals.cost_gate(COST_PILOT, args.size)
-                units = r3.units(archive_.load(round_.dataset))
-                per_char = rivals.build_preflight(COST_PILOT, round_.dataset, units)
-                build.guard = rivals.SpendGuard(
-                    rivals.COST_LIMIT_USD, per_char, round_.stores / row / rivals.SPEND_GUARD_LOG
-                )
+                rivals.prepare_paid_build(build, args.size, COST_PILOT)
             print(json.dumps(build.build(), indent=1)[:2000])
     elif args.step == "openviking-pilot":
         print(json.dumps(rivals.openviking_pilot(round_of(args).dataset, args.size), indent=1)[:2000])

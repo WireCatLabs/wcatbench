@@ -8,6 +8,7 @@ publication; nothing here configures them.
 from __future__ import annotations
 
 import csv
+import dataclasses
 import hashlib
 import json
 import os
@@ -15,7 +16,7 @@ import random
 import re
 import time
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -50,37 +51,48 @@ def mem0_user(dataset: Path, row: str) -> str:
     return f"r3-{corpus.parent.name}-{digest}{r3.MEM0_USER_SUFFIX[row]}"
 
 
+SPEND_START = "spend-start.json"
+
+
 class SpendGuard:
-    """The paid build's brake. Before each batch: committed = the larger of the key's spend since the start and the
-    pilot's $ per character times the characters sent (Mem0 extracts after the add returns, so the read lags); the
-    batch goes only if committed plus its own estimate stays at or under the cap. Every check is a row in
-    SPEND_GUARD_LOG."""
+    """The paid build's brake (review FIND-4). The build sends a batch only after the one before it is processed, so
+    the key's spend read before a batch is real: committed = that spend since the build's start plus the pilot's $
+    per character for any add still unprocessed; the batch goes only if committed plus its own estimate stays at or
+    under the cap. The start is written once into the store folder, so a resumed build keeps counting from it. Every
+    check is a row in SPEND_GUARD_LOG."""
 
     def __init__(
         self,
         cap: float,
         usd_per_char: float,
-        log: Path,
+        folder: Path,
         read: Callable[[], float] | None = None,
         poll: float | None = None,
     ) -> None:
-        self.cap, self.usd_per_char, self.log = cap, usd_per_char, log
+        self.cap, self.usd_per_char = cap, usd_per_char
+        self.log = folder / SPEND_GUARD_LOG
         self.read = read or openrouter_usage
-        self.start = settled_usage(self.read, poll)
-        self.sent_chars = 0
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / SPEND_START
+        if path.exists():
+            self.start = float(json.loads(path.read_text())["usage"])
+        else:
+            self.start = settled_usage(self.read, poll)
+            path.write_text(json.dumps({"usage": self.start, "at": datetime.now(UTC).isoformat()}))
         self.spent = 0.0
 
-    def check(self, batch: list[dict[str, Any]]) -> None:
+    def check(self, batch: list[dict[str, Any]], unprocessed_chars: int = 0) -> None:
         self.spent = self.read() - self.start
-        committed = max(self.spent, self.sent_chars * self.usd_per_char)
+        pending = unprocessed_chars * self.usd_per_char
+        committed = self.spent + pending
         nxt = sum(add_chars(u) for u in batch) * self.usd_per_char
         go = committed + nxt <= self.cap
         new = not self.log.exists()
         with self.log.open("a", newline="") as handle:
             writer = csv.writer(handle)
             if new:
-                writer.writerow(["time", "spent_usd", "estimate_sent_usd", "next_batch_usd", "cap_usd", "go"])
-            row = [f"{self.spent:.4f}", f"{self.sent_chars * self.usd_per_char:.4f}", f"{nxt:.4f}", self.cap, go]
+                writer.writerow(["time", "spent_usd", "unprocessed_usd", "next_batch_usd", "cap_usd", "go"])
+            row = [f"{self.spent:.4f}", f"{pending:.4f}", f"{nxt:.4f}", self.cap, go]
             writer.writerow([datetime.now(UTC).isoformat(), *row])
         logger.info(
             "Mem0 spend guard: spent {:.2f}, committed {:.2f}, next {:.2f}, cap {}",
@@ -95,8 +107,34 @@ class SpendGuard:
                 f"{committed:.2f} committed + {nxt:.2f} next ({self.log})"
             )
 
-    def sent(self, batch: list[dict[str, Any]]) -> None:
-        self.sent_chars += sum(add_chars(u) for u in batch)
+
+# The round-3 store (AM-2): the owner's new org and its default project, which the key must open (review FIND-6).
+MEM0_ORG = "org_9E15I518PlGgp5o5bKcC2ZNQQajnJq1Vo9ltSql6"
+MEM0_PROJECT = "proj_Q9UTUgWILzOEI4vy0sNfNt1nPIMGwEzEUWj1xTWc"
+# The final corpus a paid build may read: the rewrite's export, frozen by its READY.json.
+FINAL_DATA = Path(os.environ.get("WCATBENCH_R3_FINAL_DATA", str(r3.ROOT / "data" / "v3-rw")))
+
+
+def mem0_target(dataset: Path, size: str, ping: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+    """What a paid build must be built from and into, or an error: the final corpus (its md5 equal to READY.json's)
+    and the round's org and project (one /v1/ping/)."""
+    corpus = (dataset / "corpus.jsonl").resolve()
+    final = (FINAL_DATA / "corpus" / size / "corpus.jsonl").resolve()
+    if corpus != final:
+        raise PermanentError(f"the Mem0 build reads {corpus}, not the final corpus {final}")
+    ready = final.parent / "READY.json"
+    if not ready.exists():
+        raise PermanentError(f"{ready} is missing: the final corpus is not frozen")
+    data = corpus.read_bytes()
+    md5 = hashlib.md5(data, usedforsecurity=False).hexdigest()
+    frozen = (json.loads(ready.read_text()).get("md5") or {}).get(f"corpus/{size}/corpus.jsonl")
+    if md5 != frozen:
+        raise PermanentError(f"{corpus} has md5 {md5}, READY.json froze {frozen}")
+    found = ping()
+    where = {"org_id": found.get("org_id"), "project_id": found.get("project_id")}
+    if where != {"org_id": MEM0_ORG, "project_id": MEM0_PROJECT}:
+        raise PermanentError(f"the Mem0 key opens {where}, not org {MEM0_ORG} project {MEM0_PROJECT}")
+    return {"corpus": str(corpus), "md5": md5, "sha256": hashlib.sha256(data).hexdigest()} | where
 
 
 def build_preflight(root: Path, dataset: Path, units: list[dict[str, Any]], cap: float | None = None) -> float:
@@ -117,58 +155,158 @@ def build_preflight(root: Path, dataset: Path, units: list[dict[str, Any]], cap:
     return float(per_char)
 
 
+# Mem0 processes one account's adds one after another, about 7 s each (pilot, review FIND-3): a 1x build takes
+# hours. The feed is read every MEM0_POLL seconds and progress logged every MEM0_LOG_EVERY.
+MEM0_POLL = 300.0
+MEM0_LOG_EVERY = 600.0
+MEM0_ABSENT_GRACE = 1800.0
+# A batch's events are read back to its send time less this, for a clock difference with Mem0's.
+MEM0_CLOCK_SLACK = timedelta(minutes=10)
+# A failed add is sent again this many times; failures past MEM0_FAIL_SHARE, or any on a key, credit or quota
+# (round 2's LIMIT_FAILURE), stop the build.
+MEM0_RETRIES = 2
+MEM0_FAIL_SHARE = 0.02
+OWNER = "owner.json"
+FINAL = ("done", "failed")
+
+
 class R3Mem0Build(mem0_.Mem0Build):
-    """Round 2's build, then one more send of the adds Mem0's event feed shows failed or never listed. Success
-    comes from the feed, never from listing memories: the list repeats and skips memories (lead, 2026-12-04,
-    reviews/mem0-missing-records.md), so "list, then re-add what is missing" would re-add stored units."""
+    """The round-3 build (review FIND-3 to FIND-6, FIND-10). In batches of SPEND_STEP: the brake, the batch, then a
+    wait until every add of it is SUCCEEDED or FAILED, with no deadline. What is sent comes from Mem0's event feed,
+    never from status.csv alone: a resume sends only the units the feed does not show (a crash mid-batch never
+    sends an accepted add twice). Failed adds go again up to MEM0_RETRIES times. build.json says `complete` only
+    when no add is pending; SG-store and sessions refuse anything else (stores_.mem0_finished)."""
 
     guard: SpendGuard | None = None
+    target: dict[str, Any] | None = None
+    poll: float = MEM0_POLL
 
-    def send(self, store: Mem0Store, todo: list[dict[str, Any]]) -> int:
-        if self.guard is None:
-            return super().send(store, todo)
-        failed = 0
-        for start in range(0, len(todo), SPEND_STEP):
-            batch = todo[start : start + SPEND_STEP]
-            self.guard.check(batch)
-            failed += super().send(store, batch)
-            self.guard.sent(batch)
-        return failed
+    def states(self, store: Mem0Store, ids: set[str], since: datetime | None = None) -> dict[str, str]:
+        """From the event feed, newest first. `since` stops the walk at a batch's own send time: a full walk of a 1x
+        build is about 35 pages, twice, and whether feed reads count as retrievals is not known (review FIND-8)."""
+        full = store.started
+        if since is not None and full is not None:
+            store.started = max(full, since)
+        try:
+            held = slow(store.held)
+        finally:
+            store.started = full
+        return {i: held[i].value if i in held else "absent" for i in ids}
 
-    def settle(self, store: Mem0Store, ids: set[str], wait: int = 1800) -> dict[str, str]:
-        """An extraction build stops at the first FAILED add: in round 2 every one failed (out of credits), and a
-        build must never carry on as if raw storage were extraction (owner, 2026-12-04)."""
-        states = super().settle(store, ids, wait)
-        if self.infer and any(s == "failed" for s in states.values()):
-            failed = sum(s == "failed" for s in states.values())
-            raise PermanentError(
-                f"Mem0 extraction FAILED for {failed} adds; the build stops: {self.failures(store)[:2]}"
-            )
-        return states
+    def settle(
+        self, store: Mem0Store, ids: set[str], wait: int | None = None, since: datetime | None = None
+    ) -> dict[str, str]:
+        """Until every add is done or failed; `wait` only for a bounded check (tests)."""
+        deadline = None if wait is None else time.monotonic() + wait
+        logged = began = time.monotonic()
+        while True:
+            states = self.states(store, ids, since)
+            pending = [i for i, s in states.items() if s not in FINAL]
+            if not pending or (deadline is not None and time.monotonic() > deadline):
+                return states
+            # An add the feed still does not list after the grace was lost on the way: the retry pass sends it.
+            if all(states[i] == "absent" for i in pending) and time.monotonic() - began > MEM0_ABSENT_GRACE:
+                return states
+            if time.monotonic() - logged >= MEM0_LOG_EVERY:
+                logger.info("Mem0 processing: {} of {} still pending", len(pending), len(ids))
+                logged = time.monotonic()
+            time.sleep(self.poll)
+
+    def owned(self) -> None:
+        """status.csv and the guard's start belong to one user and corpus: another one refuses this folder."""
+        corpus = (self.dataset / "corpus.jsonl").resolve()
+        mine = {"user": self.user, "corpus_sha256": hashlib.sha256(corpus.read_bytes()).hexdigest()}
+        path = self.folder / OWNER
+        if path.exists() and json.loads(path.read_text()) != mine:
+            raise PermanentError(f"{self.folder} belongs to {json.loads(path.read_text())}, not {mine}")
+        path.write_text(json.dumps(mine))
+
+    def stop_on_limits(self, store: Mem0Store, failed: set[str], total: int) -> None:
+        if not failed:
+            return
+        why = self.failures(store)
+        if any(mem0_.LIMIT_FAILURE.search(w) for w in why):
+            raise PermanentError(f"a Mem0 add failed on a key, credit or quota; the build stops: {why[0][:300]}")
+        if len(failed) > MEM0_FAIL_SHARE * total:
+            raise PermanentError(f"{len(failed)} of {total} Mem0 adds failed; the build stops: {why[:2]}")
 
     def build(self, pilot_only: bool = False, limit: int = 0) -> dict[str, Any]:
-        result = super().build(pilot_only, limit)
-        if pilot_only:
-            return result
+        self.folder.mkdir(parents=True, exist_ok=True)
+        self.owned()
+        units = self.units_of(archive.load(self.dataset))[: limit or None]
+        (self.folder / "units.json").write_text(json.dumps([{k: u[k] for k in ("id", "records")} for u in units]))
+        by_id = {u["id"]: u for u in units}
+        ids = set(by_id)
+        started = time.monotonic()
         store = self.store()
         try:
-            accepted = {i for i, s in self.status().items() if s == "sent"}
-            states = self.settle(store, accepted, wait=0)
-            again = [
-                u
-                for u in json.loads((self.folder / "units.json").read_text())
-                if states.get(u["id"]) in ("failed", "absent")
-            ]
-            if again:
-                by_id = {u["id"]: u for u in self.units_of(archive.load(self.dataset))}
-                self.send(store, [by_id[u["id"]] for u in again])
-                final = self.settle(store, {u["id"] for u in again})
-                result["re_added"] = {s: sum(v == s for v in final.values()) for s in set(final.values())}
-                result["memories"] = store.describe().get("memories")
-                (self.folder / "build.json").write_text(json.dumps(result, ensure_ascii=False, indent=1))
+            states = self.states(store, ids)
+            # Adds an earlier run left in flight finish first, so the brake reads their spend.
+            self.settle(store, {i for i, s in states.items() if s not in FINAL and s != "absent"})
+            todo = [u for u in units if states[u["id"]] == "absent"]
+            failed = {i for i, s in states.items() if s == "failed"}
+            for start in range(0, len(todo), SPEND_STEP):
+                batch = todo[start : start + SPEND_STEP]
+                if self.guard:
+                    self.guard.check(batch)
+                since = datetime.now(UTC) - MEM0_CLOCK_SLACK
+                self.send(store, batch)
+                done = self.settle(store, {u["id"] for u in batch if self.status().get(u["id"]) == "sent"}, since=since)
+                failed |= {i for i, s in done.items() if s == "failed"}
+                self.stop_on_limits(store, failed, len(units))
+            retried = 0
+            for _ in range(MEM0_RETRIES):
+                states = self.states(store, ids)
+                again = [by_id[i] for i in sorted(ids) if states[i] in ("failed", "absent")]
+                if not again:
+                    break
+                if self.guard:
+                    self.guard.check(again)
+                retried += len(again)
+                since = datetime.now(UTC) - MEM0_CLOCK_SLACK
+                self.send(store, again)
+                self.settle(store, {u["id"] for u in again if self.status().get(u["id"]) == "sent"}, since=since)
+            final = self.states(store, ids)
+            counts = {s: sum(v == s for v in final.values()) for s in sorted(set(final.values()))}
+            result: dict[str, Any] = {
+                "user": self.user,
+                "infer": self.infer,
+                "units": len(units),
+                "states": counts,
+                "failed": sorted(i for i, s in final.items() if s != "done"),
+                "retried": retried,
+                "complete": all(s in FINAL for s in final.values())
+                and counts.get("failed", 0) + counts.get("absent", 0) <= MEM0_FAIL_SHARE * len(units),
+                "memories": store.describe().get("memories"),
+                "target": self.target,
+                "spent_usd": round(self.guard.read() - self.guard.start, 4) if self.guard else None,
+                "seconds": round(time.monotonic() - started),
+            }
         finally:
             store.close()
+        (self.folder / "build.json").write_text(json.dumps(result, ensure_ascii=False, indent=1))
+        if not result["complete"]:
+            raise PermanentError(f"the Mem0 build did not finish: {counts} ({self.folder / 'build.json'})")
         return result
+
+
+def prepare_paid_build(build: R3Mem0Build, size: str, root: Path) -> None:
+    """Before an extraction build's first add, in this order: the cost choice cleared the size, the corpus is the
+    final one and the key opens the round's project, the projection on this corpus is under the cap; then the brake
+    with its start kept in the store folder."""
+    cost_gate(root, size)
+
+    def ping() -> dict[str, Any]:
+        store = build.store()
+        try:
+            found: dict[str, Any] = store.api.request("GET", "/v1/ping/")
+            return found
+        finally:
+            store.close()
+
+    build.target = mem0_target(build.dataset, size, ping)
+    per_char = build_preflight(root, build.dataset, build.units_of(archive.load(build.dataset)))
+    build.guard = SpendGuard(COST_LIMIT_USD, per_char, build.folder)
 
 
 def mem0_build(dataset: Path, folder: Path, row: str) -> R3Mem0Build:
@@ -182,8 +320,55 @@ def mem0_build(dataset: Path, folder: Path, row: str) -> R3Mem0Build:
     )
 
 
-def mem0_relay(dataset: Path, row: str) -> Tool:
-    return mem0_.relay_tool(mem0_user(dataset, row), MEM0_ACCOUNT)
+# mem0-cli 0.2.13 (PyPI; the pinned skill's mem0_tested_versions), reinstalled outside /var/tmp after round 2's copy
+# there was removed (review FIND-7).
+MEM0_CLI_VERSION = "0.2.13"
+MEM0_CLI = Path(os.environ.get("WCATBENCH_R3_MEM0_CLI", str(r3.ROOT / "tools" / "r3" / "mem0-cli" / "bin" / "mem0")))
+
+
+def pin_filter(user: str) -> Callable[[str, list[str]], list[str]]:
+    """`--filter` is allowed (coordinator, 2026-12-05: Mem0 at its best, like the other rows), with the user pinned:
+    mem0-cli sends a filter holding AND or OR as it is, without merging MEM0_USER_ID in (the skill's command
+    reference), so every filter goes out as {"AND": [{"user_id": <the store's user>}, <the agent's filter>]}."""
+
+    def rewrite(verb: str, argv: list[str]) -> list[str]:
+        out, n = [], 0
+        while n < len(argv):
+            word = argv[n]
+            if word == "--filter" or word.startswith("--filter="):
+                if "=" in word:
+                    raw = word.split("=", 1)[1]
+                elif n + 1 < len(argv):
+                    raw, n = argv[n + 1], n + 1
+                else:
+                    raise ValueError("--filter needs a JSON object")
+                try:
+                    given = json.loads(raw)
+                except json.JSONDecodeError as error:
+                    raise ValueError(f"--filter is not JSON: {error}") from error
+                if not isinstance(given, dict):
+                    raise ValueError("--filter must be a JSON object")
+                out += ["--filter", json.dumps({"AND": [{"user_id": user}, given]})]
+            else:
+                out.append(word)
+            n += 1
+        return out
+
+    return rewrite
+
+
+def mem0_relay(dataset: Path, row: str, folder: Path | None = None) -> Tool:
+    """The agent's `mem0` for a finished store: round 2's relay on the reinstalled CLI, `--filter` allowed and
+    pinned to the store's user."""
+    user = mem0_user(dataset, row)
+    if folder is not None:
+        stores_.mem0_finished(folder, user)
+    if not MEM0_CLI.exists():
+        raise PermanentError(f"mem0-cli is not installed at {MEM0_CLI}")
+    tool = mem0_.relay_tool(user, MEM0_ACCOUNT)
+    return dataclasses.replace(
+        tool, argv=(str(MEM0_CLI),), forbidden=tool.forbidden - {"--filter"}, rewrite=pin_filter(user)
+    )
 
 
 def mem0_search(dataset: Path, row: str) -> Callable[[str], str]:
@@ -686,14 +871,29 @@ def extraction_check(
 def memory_coverage(
     plan: dict[str, dict[str, Any]], units: list[dict[str, Any]], dataset: Path, memories: list[dict[str, Any]]
 ) -> dict[str, Any]:
-    """SG-store's coverage, limited to the keys whose evidence the sampled adds carried, against the memories."""
+    """SG-store's coverage as it runs on an extraction store (per evidence unit, stores_.unit_coverage), limited to
+    the keys whose evidence the sampled adds carried. Also the store-wide match, for comparison."""
     records = {r for u in units for r in u["records"]}
-    corpus = {str(r["id"]): r for r in archive.load(dataset)}
+    loaded = archive.load(dataset)
+    corpus = {str(r["id"]): r for r in loaded}
     mine = {q: s for q, s in stores_.widened(plan).items() if set(s.get("evidence") or []) & records}
-    found = setup_.needles(mine, {rid: setup_.normalise(stores_.readable(r)) for rid, r in corpus.items()})
-    rows = setup_.coverage(found, setup_.Exported([str(m.get("memory") or "") for m in memories], "memories"))
+    rendered = {rid: setup_.normalise(stores_.readable(r)) for rid, r in corpus.items()}
+    found = setup_.needles(mine, rendered)
+    by_unit: dict[str, list[str]] = {}
+    for memory in memories:
+        by_unit.setdefault(str((memory.get("metadata") or {}).get("rid") or ""), []).append(
+            str(memory.get("memory") or "")
+        )
+    rows = stores_.unit_coverage(found, mine, rendered, stores_.unit_ids(loaded), by_unit)
+    wide = setup_.coverage(found, setup_.Exported([str(m.get("memory") or "") for m in memories], "memories"))
     checkable = [r for r in rows if r["checkable"]]
-    return {"keys": len(rows), "checkable": len(checkable), "stored": sum(r["hit"] for r in checkable)}
+    return {
+        "keys": len(rows),
+        "checkable": len(checkable),
+        "stored": sum(r["hit"] for r in checkable),
+        "missed": sorted(r["id"] for r in checkable if not r["hit"]),
+        "stored_store_wide": sum(r["hit"] for r in wide if r["checkable"]),
+    }
 
 
 def cost_smoke(

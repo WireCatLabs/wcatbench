@@ -104,7 +104,7 @@ ROWS = {
     "ceiling": Row("ceiling", "archive", ranked=False),
     "gate-key": Row("gate-key", "key", ranked=False),
     "gate-none": Row("gate-none", "none", ranked=False),
-    # Mem0 hosted at its documented default: extraction on, Mem0's own model (a fresh org, no BYOK key).
+    # Mem0 hosted, extraction on, DeepSeek V4.1 Flash via OpenRouter on the owner's key (config AM-2).
     "mem0-default": Row("mem0-default", "mem0", skill=True),
     # Only if mem0-default fails SG-store: raw storage, labelled "Mem0 storing raw messages", never the primary.
     "mem0-raw": Row("mem0-raw", "mem0", skill=True),
@@ -247,7 +247,8 @@ def dataset_view(corpus: Path, questions: Path, into: Path) -> Path:
 
 def header(record: dict[str, Any]) -> str:
     """What a user's export would show beside the text: when (London time), where, who; mail adds subject and To."""
-    when = datetime.fromisoformat(record["timestamp"]).astimezone(LONDON).strftime("%Y-%m-%d %H:%M")
+    stamp = record.get("timestamp")
+    when = datetime.fromisoformat(stamp).astimezone(LONDON).strftime("%Y-%m-%d %H:%M") if stamp else ""
     meta = record.get("metadata") or {}
     kind, sub = record["kind"], record.get("sub") or ""
     where = str(record.get("source") or "")
@@ -261,8 +262,59 @@ def header(record: dict[str, Any]) -> str:
     return f"{when} · {label} · {who}" if who else f"{when} · {label}"
 
 
+def duration(seconds: Any) -> str:
+    total = int(seconds or 0)
+    return f"{total // 60} min {total % 60} s ({total} s)"
+
+
+def fields(record: dict[str, Any]) -> list[str]:
+    """The fields a record's native file carries beside its text (a payment's amount, a call's length, a task's
+    status and comments, a title, an event's place and people), as lines. Every text-fed row and the coverage checker
+    read them through `context_text` (coordinator amendment, 2026-12-05: one rendering for every row)."""
+    meta = record.get("metadata") or {}
+    kind = record.get("kind")
+    out: list[str] = []
+    if kind == "payment":
+        towards = "from" if meta.get("direction") == "in" else "to"
+        out.append(
+            f"Payment {towards} {meta.get('counterparty') or ''}: {meta.get('amount')} {meta.get('currency') or ''}"
+        )
+        out.append(
+            f"Reference: {meta.get('reference') or ''} · type: {meta.get('payment_type') or meta.get('type') or ''}"
+        )
+    elif kind == "call":
+        way = {"in": "Incoming", "out": "Outgoing"}.get(str(meta.get("direction")), "Missed")
+        out.append(f"{way} call with {meta.get('counterparty') or ''}, duration {duration(meta.get('duration_s'))}")
+    elif kind == "task":
+        out.append(f"Task: {meta.get('title') or ''} · status: {meta.get('status') or ''}")
+        out.append(f"Assignee: {meta.get('assignee') or ''}")
+        out += [
+            f"Comment by {c.get('author') or ''} ({c.get('time') or ''}): {c.get('text') or ''}"
+            for c in meta.get("comments") or []
+            if isinstance(c, dict)
+        ]
+    elif kind == "calendar":
+        out.append(
+            f"Event: {meta.get('title') or ''} · {meta.get('duration_min')} min · status: {meta.get('status') or ''}"
+        )
+        out.append(f"Location: {meta.get('location') or ''}")
+        out.append(f"Attendees: {', '.join(map(str, meta.get('attendees') or []))}")
+        if meta.get("rrule"):
+            out.append(f"Repeats: {meta['rrule']}")
+    elif kind == "document":
+        out.append(f"Document: {meta.get('title') or ''} ({meta.get('filename') or ''})")
+    elif kind == "note":
+        out.append(f"Note: {meta.get('title') or ''} · tags: {', '.join(map(str, meta.get('tags') or []))}")
+    elif kind == "transcript":
+        people = ", ".join(map(str, meta.get("participants") or []))
+        out.append(f"Meeting: {meta.get('title') or ''} · {duration(meta.get('duration_s'))} · participants: {people}")
+    elif kind == "mail" and meta.get("attachment_title"):
+        out.append(f"Attachment: {meta['attachment_title']}\n{meta.get('attachment_text') or ''}")
+    return [line for line in out if line.strip()]
+
+
 def context_text(record: dict[str, Any]) -> str:
-    return f"{header(record)}\n{record['text']}"
+    return "\n".join([header(record), str(record.get("text") or ""), *fields(record)])
 
 
 def key_context(dataset: Path, question: str) -> str:

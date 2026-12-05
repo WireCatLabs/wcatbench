@@ -14,6 +14,7 @@ import socketserver
 import subprocess  # nosec B404
 import tempfile
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -60,6 +61,9 @@ class Tool:
     # Flags refused on one verb only, where the same short flag means something harmless on another
     # (`hindsight memory reflect -s <path>` reads a host file; on `memory list`, `-s` is the offset).
     verb_forbidden: dict[str, frozenset[str]] = field(default_factory=dict)
+    # Changes an allowed command before it runs (memory-r3's Mem0 tool pins the user inside `--filter`); a ValueError
+    # refuses it with its message.
+    rewrite: Callable[[str, list[str]], list[str]] | None = None
 
 
 HELP = frozenset({"-h", "--help", "-V", "--version"})
@@ -161,6 +165,11 @@ class Relay:
         if verb.startswith("refused:"):
             why = verb.removeprefix("refused: ")
             return {"code": 2, "stdout": "", "stderr": f"{name} {why}: this benchmark allows only reading memory\n"}
+        if tool.rewrite is not None and verb != "help":
+            try:
+                argv = tool.rewrite(verb, argv)
+            except ValueError as error:
+                return {"code": 2, "stdout": "", "stderr": f"{name}: {error}\n"}
         try:
             done = subprocess.run(  # noqa: S603  # nosec B603
                 [*tool.argv, *argv],

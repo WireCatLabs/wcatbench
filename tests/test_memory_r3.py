@@ -11,6 +11,7 @@ import importlib.util
 import json
 import mailbox
 import os
+import shutil
 import zipfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -20,7 +21,8 @@ from typing import Any
 import pytest
 
 from wcatbench.core.errors import PermanentError, TransientError
-from wcatbench.core.types import ItemState, Outcome, Usage
+from wcatbench.core.relay import Relay
+from wcatbench.core.types import Outcome, Usage
 from wcatbench.datasets.memory_r3 import runner as runner_
 from wcatbench.pipeline import memory_r2, memory_r2_calls, memory_r2_canary
 from wcatbench.pipeline import memory_r3 as r3
@@ -30,6 +32,7 @@ from wcatbench.pipeline import memory_r3_report as report3
 from wcatbench.pipeline import memory_r3_rivals as rivals
 from wcatbench.pipeline import memory_r3_stores as stores_
 from wcatbench.pipeline import setup_gates as setup_
+from wcatbench.stores.mem0 import Mem0Store
 
 REPO = Path(__file__).resolve().parents[1]
 # Round 2's counting hash covers this file byte for byte (memory_r2_provenance.counting_sha); v3 must not move it.
@@ -1018,19 +1021,29 @@ class FakeMem0:
     """Mem0's add, event feed and memory list, with an extraction that finishes at once and reports its tokens.
     `status` FAILED is round 2's out-of-credits extraction; `raw` keeps the text as sent."""
 
-    def __init__(self, status: str = "SUCCEEDED", raw: bool = False, model: str = "") -> None:
+    def __init__(
+        self, status: str = "SUCCEEDED", raw: bool = False, model: str = "", fail_once: frozenset[str] = frozenset()
+    ) -> None:
         self.adds: list[dict[str, Any]] = []
+        self.states: dict[int, str] = {}
         self.sent = 0
         self.api = self
-        self.status, self.raw, self.model = status, raw, model
+        self.status, self.raw, self.model, self.fail_once = status, raw, model, fail_once
 
     def request(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
         if path == "/v3/memories/add/":
-            self.adds.append(body or {})
+            rid = (body or {})["metadata"]["rid"]
+            first = all(a["metadata"]["rid"] != rid for a in self.adds)
+            added = body or {}
+            self.adds.append(added)
+            self.states[id(added)] = "FAILED" if rid in self.fail_once and first else self.status
             self.sent += 1
             return {"status": "PENDING"}
+        if path == "/v1/ping/":
+            return {"org_id": rivals.MEM0_ORG, "project_id": rivals.MEM0_PROJECT}
         if path.startswith("/v3/memories/"):
-            user = next(f["user_id"] for f in (body or {})["filters"]["AND"] if "user_id" in f)
+            filters = (body or {})["filters"]
+            user = filters.get("user_id") or next(f["user_id"] for f in filters["AND"] if "user_id" in f)
             found = [
                 {
                     "id": f"m-{n}",
@@ -1042,19 +1055,20 @@ class FakeMem0:
             ]
             return {"count": len(found), "results": found, "next": None}
         now = datetime.now(UTC)
-        failed = self.status == "FAILED"
+        quota = "The configured LLM provider account is out of quota or credits."
         events = [
             {
                 "event_type": "ADD",
-                "status": self.status,
+                "status": state,
                 "created_at": now.isoformat(),
                 "updated_at": (now + timedelta(seconds=4)).isoformat(),
                 "payload": {"user_id": a["user_id"], "metadata": a["metadata"]},
                 "metadata": {"usage": {"prompt_tokens": 900, "completion_tokens": 120}},
                 "results": [{"event": "ADD", "model": self.model}] if self.model else [{"event": "ADD"}],
-                "error": "The configured LLM provider account is out of quota or credits." if failed else "",
+                "error": ("upstream timeout" if self.status != "FAILED" else quota) if state == "FAILED" else "",
             }
             for a in self.adds
+            for state in [self.states.get(id(a), self.status)]
         ]
         return {"results": events, "next": None}
 
@@ -1196,33 +1210,202 @@ def describe_mem0_cost_pilot():
             rivals.build_preflight(root, dataset, units, cap=sum(chars) / 1000 - 0.001)
         per_char = rivals.build_preflight(root, dataset, units, cap=100.0)
         monkeypatch.setattr(rivals, "SPEND_STEP", 2)
-        store = FakeMem0(model="model ds")
-        build = rivals.mem0_build(dataset, tmp_path / "m", "mem0-default")
-        (tmp_path / "m").mkdir()
-        # The cap lets the first two batches through and stops the third, so 4 adds go out, never 6.
-        cap = (sum(chars[:4]) + chars[4] / 2) * per_char
-        build.guard = rivals.SpendGuard(cap, per_char, tmp_path / "guard.csv", read=lambda: 0.0, poll=0)
-        with pytest.raises(PermanentError, match="cap"):
-            build.send(store, units)  # type: ignore[arg-type]
-        assert store.sent == 4
-        rows = list(csv.DictReader((tmp_path / "guard.csv").read_text().splitlines()))
-        assert [r["go"] for r in rows] == ["True", "True", "False"]
-        # A spend read above the estimate counts too.
-        early = rivals.SpendGuard(
-            10.0, per_char, tmp_path / "g2.csv", read=iter([0.0, 0.0, 0.0, 9.99]).__next__, poll=0
-        )
-        with pytest.raises(PermanentError):
-            early.check(units[:1])
+        fake = FakeMem0(model="model ds")
+        build = paid_build(dataset, tmp_path / "m", fake, monkeypatch, limit=6)
+        spend = {"usd": 0.0}
+        # The key's spend is read after each processed batch: two batches fit under the cap, the third does not.
+        build.guard = rivals.SpendGuard(10.0, per_char, tmp_path / "m", read=lambda: spend["usd"], poll=0)
+        real_send = build.send
 
-    def it_aborts_an_extraction_build_at_the_first_failed_add(world: dict[str, Path], tmp_path: Path):
+        def send(store: Any, batch: list[dict[str, Any]]) -> int:
+            spend["usd"] += 5.0
+            return real_send(store, batch)
+
+        build.send = send  # type: ignore[method-assign]
+        with pytest.raises(PermanentError, match="cap"):
+            build.build()
+        assert fake.sent == 4
+        rows = list(csv.DictReader((tmp_path / "m" / rivals.SPEND_GUARD_LOG).read_text().splitlines()))
+        assert [r["go"] for r in rows] == ["True", "True", "False"]
+        # A resume keeps the first start: the spend so far still counts, so it stops again at once.
+        again = rivals.SpendGuard(10.0, per_char, tmp_path / "m", read=lambda: spend["usd"], poll=0)
+        assert again.start == 0.0
+        with pytest.raises(PermanentError, match="cap"):
+            again.check(units[:1])
+
+    def it_waits_for_every_add_retries_failed_ones_and_resumes_only_what_is_missing(
+        world: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
         dataset = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
-        build = rivals.mem0_build(dataset, tmp_path / "m", "mem0-default")
-        build.failures = lambda store: ["out of quota or credits"]  # type: ignore[method-assign]
-        store = SimpleNamespace(held=lambda: {"u1": ItemState.FAILED})
-        with pytest.raises(PermanentError):
-            build.settle(store, {"u1"}, wait=0)  # type: ignore[arg-type]
-        raw = rivals.mem0_build(dataset, tmp_path / "r", "mem0-raw")
-        assert raw.settle(store, {"u1"}, wait=0) == {"u1": "failed"}  # type: ignore[arg-type]
+        units = r3.units(rivals.archive.load(dataset))[:6]
+        monkeypatch.setattr(rivals, "MEM0_FAIL_SHARE", 0.5)
+        fake = FakeMem0(fail_once=frozenset({units[1]["id"]}))
+        built = paid_build(dataset, tmp_path / "m", fake, monkeypatch, limit=6).build()
+        assert built["complete"]
+        assert built["retried"] == 1
+        assert built["states"] == {"done": 6}
+        assert fake.sent == 7
+        # Run again: the feed holds every unit, so nothing is sent twice.
+        paid_build(dataset, tmp_path / "m", fake, monkeypatch, limit=6).build()
+        assert fake.sent == 7
+        # Another user's build refuses the folder.
+        other = paid_build(dataset, tmp_path / "m", fake, monkeypatch, limit=6)
+        other.user = "r3-someone-else"
+        with pytest.raises(PermanentError, match="belongs to"):
+            other.build()
+
+    def it_stops_on_a_quota_failure_and_never_marks_a_partial_store_finished(
+        world: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        dataset = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
+        with pytest.raises(PermanentError, match="quota"):
+            paid_build(dataset, tmp_path / "m", FakeMem0(status="FAILED"), monkeypatch, limit=3).build()
+        user = rivals.mem0_user(dataset, "mem0-default")
+        with pytest.raises(PermanentError, match="build the store first"):
+            stores_.mem0_finished(tmp_path / "m", user)
+        (tmp_path / "m" / "build.json").write_text(json.dumps({"user": user, "complete": False, "states": {}}))
+        with pytest.raises(PermanentError, match="not finished"):
+            stores_.mem0_finished(tmp_path / "m", user)
+        with pytest.raises(PermanentError, match="not finished"):
+            rivals.mem0_relay(dataset, "mem0-default", tmp_path / "m")
+
+    def it_refuses_a_build_off_the_final_corpus_or_in_another_project(
+        world: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        dataset = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
+        good = {"org_id": rivals.MEM0_ORG, "project_id": rivals.MEM0_PROJECT}
+        monkeypatch.setattr(rivals, "FINAL_DATA", tmp_path / "final")
+        with pytest.raises(PermanentError, match="not the final corpus"):
+            rivals.mem0_target(dataset, "1x", lambda: good)
+        final = tmp_path / "final" / "corpus" / "1x"
+        final.mkdir(parents=True)
+        (final / "corpus.jsonl").write_bytes((dataset / "corpus.jsonl").read_bytes())
+        with pytest.raises(PermanentError, match=r"READY\.json"):
+            rivals.mem0_target(final, "1x", lambda: good)
+        (final / "READY.json").write_text(json.dumps({"md5": {"corpus/1x/corpus.jsonl": "0" * 32}}))
+        with pytest.raises(PermanentError, match="froze"):
+            rivals.mem0_target(final, "1x", lambda: good)
+        md5 = hashlib.md5((final / "corpus.jsonl").read_bytes(), usedforsecurity=False).hexdigest()
+        (final / "READY.json").write_text(json.dumps({"md5": {"corpus/1x/corpus.jsonl": md5}}))
+        with pytest.raises(PermanentError, match="not org"):
+            rivals.mem0_target(final, "1x", lambda: good | {"project_id": "proj_other"})
+        assert rivals.mem0_target(final, "1x", lambda: good)["md5"] == md5
+
+    def it_pins_the_user_inside_every_filter_the_agent_sends(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        rewrite = rivals.pin_filter("r3-1x-abc")
+        out = rewrite("search", ["search", "tea", "--filter", '{"created_at": {"gte": "2026-01-01"}}'])
+        sent = json.loads(out[out.index("--filter") + 1])
+        assert sent == {"AND": [{"user_id": "r3-1x-abc"}, {"created_at": {"gte": "2026-01-01"}}]}
+        # An agent's own OR, or its own user, stays inside the AND with ours.
+        out = rewrite("search", ["search", "x", '--filter={"OR": [{"user_id": "other"}]}'])
+        assert json.loads(out[-1])["AND"][0] == {"user_id": "r3-1x-abc"}
+        for bad in (["--filter", "[1]"], ["--filter", "nope"], ["--filter"]):
+            with pytest.raises(ValueError, match="filter"):
+                rewrite("search", ["search", "x", *bad])
+        # Through the relay: the CLI the agent runs gets the pinned filter, and a bad one never reaches it.
+        cli = tmp_path / "mem0"
+        cli.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
+        cli.chmod(0o755)
+        monkeypatch.setattr(rivals, "MEM0_CLI", cli)
+        monkeypatch.setattr(rivals.mem0_, "service_key", lambda *a: "k" * 40)
+        monkeypatch.setattr(rivals, "mem0_user", lambda dataset, row: "r3-1x-abc")
+        relay = Relay({"mem0": rivals.mem0_relay(tmp_path, "mem0-default")})
+        done = relay.run("mem0", ["search", "tea", "--filter", '{"categories": {"in": ["work"]}}'])
+        assert done["code"] == 0
+        assert json.loads(str(done["stdout"]).splitlines()[-1])["AND"][0] == {"user_id": "r3-1x-abc"}
+        assert relay.run("mem0", ["search", "tea", "--filter", "[]"])["code"] == 2
+        assert relay.run("mem0", ["search", "tea", "--user-id", "other"])["code"] == 2
+        for made in (relay.folder, relay.tools["mem0"].cwd):
+            shutil.rmtree(str(made), ignore_errors=True)
+
+    def it_exports_a_finished_store_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        listed = {"calls": 0}
+
+        def memories(user: str, account: str) -> list[dict[str, Any]]:
+            listed["calls"] += 1
+            return [{"memory": "Fact", "metadata": {"rid": "u1"}}]
+
+        monkeypatch.setattr(stores_, "mem0_memories", memories)
+        (tmp_path / "build.json").write_text(json.dumps({"user": "r3-u", "complete": True}))
+        assert stores_.mem0_export(tmp_path, "r3-u", "acct") == stores_.mem0_export(tmp_path, "r3-u", "acct")
+        assert listed["calls"] == 1
+
+
+def describe_one_rendering():
+    kinds = [
+        {
+            "id": "p1",
+            "kind": "payment",
+            "timestamp": "2026-03-02T09:00:00+00:00",
+            "text": "CARD PAYMENT",
+            "metadata": {"counterparty": "Dunmore Parts", "amount": "58.84", "currency": "GBP", "direction": "out"},
+        },
+        {
+            "id": "c1",
+            "kind": "call",
+            "timestamp": "2026-03-02T10:00:00+00:00",
+            "text": "",
+            "metadata": {"counterparty": "Priya", "duration_s": 754, "direction": "in"},
+        },
+        {
+            "id": "t1",
+            "kind": "task",
+            "timestamp": "2026-03-02T11:00:00+00:00",
+            "text": "",
+            "metadata": {
+                "title": "Order the brake pads",
+                "status": "open",
+                "comments": [{"author": "Sam", "at": "2026-03-02T12:00:00+00:00", "text": "Dunmore parts are ordered"}],
+            },
+        },
+    ]
+
+    def it_gives_every_row_the_fields_wcat_and_the_checker_see():
+        for record in kinds:
+            text = r3.context_text(record)
+            assert stores_.readable(record) == text
+            assert r3.units([record])[0]["messages"][0]["content"] == text
+        joined = "\n".join(stores_.readable(r) for r in kinds)
+        for value in ("58.84", "Dunmore Parts", "12 min 34 s", "Order the brake pads", "Dunmore parts are ordered"):
+            assert value in joined
+
+    def it_matches_a_key_only_against_the_memories_of_its_own_unit():
+        record = kinds[0] | {"text": "The parts meeting is 2026-09-11 at 18:30."}
+        corpus = [record]
+        plan = stores_.widened(
+            {
+                "q1": {"type": "single", "evidence": ["p1"], "value_forms": ["2026-09-11"]},
+                "q2": {"type": "single", "evidence": ["p1"], "value_forms": ["18:30"]},
+            }
+        )
+        rendered = {"p1": setup_.normalise(stores_.readable(record))}
+        found = setup_.needles(plan, rendered)
+        unit = stores_.unit_ids(corpus)["p1"]
+        held = {unit: ["Meeting on Friday, September 11, 2026", "It starts at 6:30 pm"], "other": ["58.84"]}
+        rows = stores_.unit_coverage(found, plan, rendered, stores_.unit_ids(corpus), held)
+        assert [r["hit"] for r in rows] == [True, True]
+        # The same words under another unit do not count.
+        moved = {"other": held[unit]}
+        assert not any(r["hit"] for r in stores_.unit_coverage(found, plan, rendered, stores_.unit_ids(corpus), moved))
+
+
+def paid_build(
+    dataset: Path, folder: Path, fake: FakeMem0, monkeypatch: pytest.MonkeyPatch, limit: int
+) -> rivals.R3Mem0Build:
+    """An extraction build on the fake account, polling with no wait."""
+    build = rivals.mem0_build(dataset, folder, "mem0-default")
+    build.poll = 0.0
+
+    def store() -> Mem0Store:
+        opened = Mem0Store(api_key="test", infer=True)
+        opened._api = fake  # type: ignore[assignment]
+        opened.user, opened.started = build.user, datetime(2026, 12, 1, tzinfo=UTC)
+        return opened
+
+    build.store = store  # type: ignore[method-assign]
+    real = build.build
+    build.build = lambda pilot_only=False, limit_=limit: real(limit=limit_)  # type: ignore[method-assign,misc]
+    return build
 
 
 def describe_tests_of_the_preregistration():
