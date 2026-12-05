@@ -397,6 +397,11 @@ def stage(args: argparse.Namespace, agent_: Any = None, judge: Any = None) -> in
             "prompt_sha256": r3.prompt_hash(round_.stop == r3.QUICK_STOP, round_.prompt_variant),
             "judge": "value" if value_only else "full",
             "wcat_store": str(round_.wcat_root),
+            "tool_lines_sha256": {
+                row: hashlib.sha256(round_.tool_sentence(r3.ROWS[row]).encode()).hexdigest()
+                for row in rows
+                if r3.ROWS[row].kind not in ("idk",)
+            },
         },
         "label": getattr(args, "label", "") or "",
         "keys": {

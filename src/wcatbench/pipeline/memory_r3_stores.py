@@ -22,6 +22,7 @@ import os
 import random
 import re
 import shutil
+import sqlite3
 import subprocess  # nosec B404
 import time
 import zipfile
@@ -585,7 +586,27 @@ def exporters(round_: Any, user_of: Callable[[str], tuple[str, str]]) -> dict[st
         "mem0-default": lambda: mem0("mem0-default"),
         "mem0-raw": lambda: mem0("mem0-raw"),
         "openviking-b": openviking,
+        "qmd-md": lambda: Held(
+            setup_.Exported(
+                [
+                    str(row[0])
+                    for row in sqlite_rows(
+                        r3.qmd_session_store(round_.stores) / "index.sqlite",
+                        "SELECT c.doc FROM documents d JOIN content c ON c.hash = d.hash WHERE d.active = 1",
+                    )
+                ],
+                "qmd's indexed documents (its content table), as its sessions see them",
+            )
+        ),
     }
+
+
+def sqlite_rows(database: Path, sql: str) -> list[tuple[Any, ...]]:
+    db = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
+    try:
+        return list(db.execute(sql))
+    finally:
+        db.close()
 
 
 # C1: records.

@@ -45,7 +45,9 @@ def stop_message(stop: int) -> str:
 
 
 STOP_MESSAGE = stop_message(GUARD)
-R3_MEMORY_CLIS = MEMORY_CLIS | {"slk", "zm", "wcat-slk", "wcat-zm"}
+# qmd and basic-memory joined with the extra rivals (lead, 2026-12-05). Round 2's static parser does not know them; a
+# call's count then rests on the shim's execs (Call.memory takes the larger of the two).
+R3_MEMORY_CLIS = MEMORY_CLIS | {"slk", "zm", "wcat-slk", "wcat-zm", "qmd", "basic-memory"}
 R3_GUIDE_READERS = READERS | SHELLS
 
 # CALLS-1, batch-1 (2026-12-05): bash 5.1+ sends a small heredoc through a pipe, and round 2's shim reads stdin only

@@ -113,6 +113,21 @@ TOOL_SENTENCE = {
     ),
 }
 
+# Rows added after B's hash was recorded (extra rivals, lead 2026-12-05): their tool lines live apart, so
+# prompt_hash, which hashes TOOL_SENTENCE, stays as recorded; each new line is recorded with its own hash.
+MORE_TOOL_SENTENCE = {
+    "qmd": f"My {KINDS_LIST} are in QMD (command `qmd`).",
+}
+
+# qmd 2.9.0 as shipped (feat/r3-more-rivals 6ae4db3 built the store): its CLI and its own skill, the index and the
+# GGUF models it pulled. Sessions see a copy of the index whose collection points inside the jail (qmd_session_store).
+QMD_PREFIX = TOOLS / "r3-more" / "qmd-2.9.0"
+QMD_MODELS = TOOLS / "r3-more" / "qmd-cache"
+QMD_SKILL = QMD_PREFIX / "node_modules" / "@tobilu" / "qmd" / "skills" / "qmd"
+QMD_INSIDE = "/opt/qmd"
+QMD_STORE_INSIDE = "/opt/qmd-store"
+QMD_CACHE_INSIDE = "/opt/qmd-cache"
+
 ROWS = {
     "wcat-b": Row("wcat-b", "wcat", skill=True),
     "ceiling": Row("ceiling", "archive", ranked=False),
@@ -130,6 +145,7 @@ ROWS = {
     # answers "I don't know" without a session.
     "empty-store": Row("empty-store", "wcat", skill=True, ranked=False),
     "trivial-idk": Row("trivial-idk", "idk", ranked=False),
+    "qmd-md": Row("qmd-md", "qmd", skill=True),
 }
 IDK_ANSWER = "I don't know."
 MEM0_USER_SUFFIX = {"mem0-default": "-default", "mem0-raw": "-raw"}
@@ -143,6 +159,7 @@ VIEWS = {
     "idk": r2.VIEWS["none"],
     "mem0": MemoryView(roots=(RELAY_INSIDE, *SPILL, *SCRATCH)),
     "openviking": MemoryView(roots=(RELAY_INSIDE, *SPILL, *SCRATCH)),
+    "qmd": MemoryView(roots=(QMD_STORE_INSIDE, *SPILL, *SCRATCH)),
     "memory-bank-src": MemoryView(
         roots=(BANK_INSIDE, RAW_INSIDE, "/work/AGENTS.md", *SPILL, *SCRATCH),
         relative=("memory-bank", "raw", "AGENTS.md"),
@@ -225,6 +242,40 @@ def tree_digest(root: Path) -> str:
         info = path.stat()
         digest.update(f"{path.relative_to(root)}|{info.st_size}|{int(info.st_mtime)}\n".encode())
     return digest.hexdigest()
+
+
+def qmd_session_store(stores: Path) -> Path:
+    """The qmd store as sessions see it, made once beside the built one (which stays untouched): its raw files hard
+    linked, a copy of the index taken through sqlite's backup, and the collection path in the index and in qmd's
+    config moved to the jail's mount point. qmd's search and get read the index (checked 2026-12-05, raw absent)."""
+    source = stores / "qmd-md"
+    into = stores / "qmd-md-session"
+    stamp = into / "session.json"
+    current = {"source": str(source), "index_mtime": int((source / "index.sqlite").stat().st_mtime)}
+    if stamp.exists() and json.loads(stamp.read_text()) == current:
+        return into
+    if into.exists():
+        raise PermanentError(f"{into} was made from another qmd build: move it aside and run again")
+    shutil.copytree(source / "raw", into / "raw", copy_function=os.link)
+    built = sqlite3.connect(f"file:{source / 'index.sqlite'}?mode=ro", uri=True)
+    copy = sqlite3.connect(into / "index.sqlite")
+    try:
+        built.backup(copy)
+        old = [str(row[0]) for row in copy.execute("SELECT path FROM store_collections")]
+        copy.execute("UPDATE store_collections SET path = ?", (f"{QMD_STORE_INSIDE}/raw",))
+        copy.commit()
+        copy.execute("PRAGMA journal_mode=DELETE")
+    finally:
+        copy.close()
+        built.close()
+    config = source / "home" / ".config" / "qmd" / "index.yml"
+    (into / "home" / ".config" / "qmd").mkdir(parents=True)
+    text = config.read_text()
+    for path in old:
+        text = text.replace(path, f"{QMD_STORE_INSIDE}/raw")
+    (into / "home" / ".config" / "qmd" / "index.yml").write_text(text)
+    stamp.write_text(json.dumps(current, indent=1))
+    return into
 
 
 def native_digest(root: Path) -> str:
@@ -1074,6 +1125,7 @@ class R3Round(R2Round):
             "node": "/opt/node/bin/node",
             "mem0": f"{RELAY_INSIDE}/mem0",
             "ov": f"{RELAY_INSIDE}/ov",
+            "qmd": f"{QMD_INSIDE}/node_modules/.bin/qmd",
         }
         if not (PYX / "bin" / "python3").exists():
             raise PermanentError(f"no python venv at {PYX}: run `round.py tools` first (the ceiling needs it)")
@@ -1082,7 +1134,7 @@ class R3Round(R2Round):
         write_executable(self.SHIM_DIR / "hermes", r2.HERMES_LAUNCHER)
 
     def tool_sentence(self, row: Row) -> str:
-        return TOOL_SENTENCE[row.kind]
+        return TOOL_SENTENCE.get(row.kind) or MORE_TOOL_SENTENCE[row.kind]
 
     def prompt(self, row: Row, qid: str) -> str:
         template = PROMPT_B if self.prompt_variant == "b" else QUICK_PROMPT if self.stop == QUICK_STOP else PROMPT
@@ -1137,6 +1189,24 @@ class R3Round(R2Round):
         tools = super().tools(row, trial)
         if row.name == "empty-store":
             tools = dataclasses.replace(tools, overlays=((self.empty_store(), r2.DB_INSIDE),))
+        if row.kind == "qmd":
+            # Overlays, like wcat's database: each session's writes (qmd's llm_cache, node-llama-cpp's lock files)
+            # vanish with it, so no session sees another's query expansions.
+            tools = dataclasses.replace(
+                tools,
+                read_only_at=(*tools.read_only_at, (QMD_PREFIX, QMD_INSIDE), r2.NODE_MOUNT),
+                overlays=((qmd_session_store(self.stores), QMD_STORE_INSIDE), (QMD_MODELS, QMD_CACHE_INSIDE)),
+                env=tools.env
+                | {
+                    "PATH": f"{r2.SHIM_INSIDE}:/opt/node/bin:/usr/local/bin:/usr/bin:/bin",
+                    "XDG_CONFIG_HOME": f"{QMD_STORE_INSIDE}/home/.config",
+                    "XDG_CACHE_HOME": QMD_CACHE_INSIDE,
+                    "INDEX_PATH": f"{QMD_STORE_INSIDE}/index.sqlite",
+                    "ORT_DISABLE_TELEMETRY": "1",
+                    "HF_HUB_DISABLE_TELEMETRY": "1",
+                    "NO_COLOR": "1",
+                },
+            )
         return tools
 
     def home(self, row: Row, trial: Path) -> Path:
@@ -1150,6 +1220,9 @@ class R3Round(R2Round):
         if row.skill and row.kind in ("mem0", "openviking"):
             source = r2.RIVAL_SKILLS[row.kind]
             shutil.copytree(source, home / ".agents" / "skills" / source.name)
+        if row.skill and row.kind == "qmd":
+            # qmd's own skill, as its package ships it (its metadata says 2.3.0 inside the 2.9.0 package).
+            shutil.copytree(QMD_SKILL, home / ".agents" / "skills" / "qmd")
         return home
 
     def build(self) -> dict[str, Any]:

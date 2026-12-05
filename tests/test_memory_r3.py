@@ -349,6 +349,54 @@ def describe_secondary_tables():
         named = {"claude": {("r", qid): {"verdict": "correct"}}, "gpt": {("r", qid): {"verdict": "correct"}}}
         assert report3.run_outcome(named, ("r", qid)) is True
 
+    def it_runs_qmd_as_shipped_over_a_session_copy_of_its_index(
+        world: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        prefix = tmp_path / "qmd-2.9.0"
+        skill = prefix / "node_modules" / "@tobilu" / "qmd" / "skills" / "qmd"
+        (skill / "references").mkdir(parents=True)
+        (skill / "SKILL.md").write_text("---\nname: qmd\n---\n")
+        monkeypatch.setattr(r3, "QMD_PREFIX", prefix)
+        monkeypatch.setattr(r3, "QMD_SKILL", skill)
+        monkeypatch.setattr(r3, "QMD_MODELS", tmp_path / "qmd-cache")
+        view = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
+        round_ = r3.R3Round(dataset=view, size="1x", agent=None, run=tmp_path / "run")
+        built = round_.stores / "qmd-md"
+        (built / "raw").mkdir(parents=True)
+        (built / "raw" / "u1.md").write_text("unit")
+        (built / "home" / ".config" / "qmd").mkdir(parents=True)
+        (built / "home" / ".config" / "qmd" / "index.yml").write_text(f"collections:\n  a:\n    path: {built}/raw\n")
+        db = sqlite3.connect(built / "index.sqlite")
+        db.execute("CREATE TABLE store_collections (name TEXT, path TEXT)")
+        db.execute("INSERT INTO store_collections VALUES ('a', ?)", (str(built / "raw"),))
+        db.commit()
+        db.close()
+        row = r3.ROWS["qmd-md"]
+        tools = round_.tools(row, tmp_path / "run" / "trials" / "qmd-md" / "q1")
+        session = round_.stores / "qmd-md-session"
+        assert (session / "raw" / "u1.md").stat().st_nlink == 2
+        copy = sqlite3.connect(session / "index.sqlite")
+        assert copy.execute("SELECT path FROM store_collections").fetchall() == [("/opt/qmd-store/raw",)]
+        copy.close()
+        assert "/opt/qmd-store/raw" in (session / "home" / ".config" / "qmd" / "index.yml").read_text()
+        assert sqlite3.connect(built / "index.sqlite").execute("SELECT path FROM store_collections").fetchone() == (
+            str(built / "raw"),
+        )
+        assert (session, "/opt/qmd-store") in tools.overlays
+        assert (prefix, "/opt/qmd") in tools.read_only_at
+        assert tools.env["INDEX_PATH"] == "/opt/qmd-store/index.sqlite"
+        assert tools.env["ORT_DISABLE_TELEMETRY"] == "1"
+        assert "/opt/node/bin" in tools.env["PATH"]
+        assert (
+            tmp_path / "run" / "trials" / "qmd-md" / "q1" / "home" / ".agents" / "skills" / "qmd" / "SKILL.md"
+        ).exists()
+        assert (
+            round_.tool_sentence(row)
+            == "My chats, mail, calls, calendar, documents, notes, payments and tasks are in QMD (command `qmd`)."
+        )
+        assert "qmd" in r3.install_shims(tmp_path / "shims", "/opt/x", {})
+        assert r3.prompt_hash(variant="b") == "ba85d187730438f96b111018e41b7ad231e778b3f8ec142472ae25cbca25f4bf"
+
     def it_gives_the_empty_store_row_wcat_bs_home_over_a_store_with_no_database(world: dict[str, Path], tmp_path: Path):
         view = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
         round_ = r3.R3Round(dataset=view, size="1x", agent=None)
