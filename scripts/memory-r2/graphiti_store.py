@@ -43,8 +43,9 @@ from redislite.async_falkordb_client import AsyncFalkorDB
 PROXY = os.environ.get("GRAPHITI_LLM_BASE_URL", "http://127.0.0.1:8317/v1")
 KEY_FILE = Path("/home/leemour/.config/cliproxyapi/api-key")
 EMBEDDINGS = os.environ.get("GRAPHITI_EMBEDDINGS_URL", "http://127.0.0.1:11535/v1")
-EMBEDDING_MODEL = "bge-m3"
-EMBEDDING_DIM = 1024
+# Round 3 names its own embedder (an English corpus; bge-m3 is no longer pulled on this machine); round 2 keeps these.
+EMBEDDING_MODEL = os.environ.get("GRAPHITI_EMBEDDING_MODEL", "bge-m3")
+EMBEDDING_DIM = int(os.environ.get("GRAPHITI_EMBEDDING_DIM", "1024"))
 GROUP = "me"
 CHUNK = 10
 # The Codex window is shared with Hindsight, Hermes sessions and the wcat re-measure, which has priority (2026-12-03):
@@ -218,10 +219,13 @@ async def episode(store: Path, uuid: str) -> dict:
     }
 
 
+# `units` names the episodes (one per unit, named by the unit id) each item came from, so coverage can count a value
+# only inside its own evidence records; round 2 reads `text` alone.
 EXPORT = (
-    "MATCH (n:Episodic) RETURN n.content AS text",
-    "MATCH ()-[e:RELATES_TO]->() RETURN e.fact AS text",
-    "MATCH (n:Entity) RETURN n.name + ': ' + coalesce(n.summary, '') AS text",
+    "MATCH (n:Episodic) RETURN n.content AS text, [n.name] AS units",
+    "MATCH ()-[e:RELATES_TO]->() RETURN e.fact AS text, e.episodes AS episodes",
+    "MATCH (n:Entity) OPTIONAL MATCH (ep:Episodic)-[:MENTIONS]->(n) "
+    "RETURN n.name + ': ' + coalesce(n.summary, '') AS text, collect(ep.name) AS units",
 )
 
 
@@ -230,12 +234,16 @@ async def export(store: Path) -> int:
     g = graph(store, "none")
     # FalkorDB keeps one graph per group id; the default database is empty.
     driver = g.driver.clone(database=GROUP)
+    named, _, _ = await driver.execute_query("MATCH (n:Episodic) RETURN n.uuid AS uuid, n.name AS name")
+    unit_of = {record["uuid"]: record["name"] for record in named}
     count = 0
     for query in EXPORT:
         records, _, _ = await driver.execute_query(query)
         for record in records:
             if record.get("text"):
-                print(json.dumps({"text": record["text"]}, ensure_ascii=False))
+                units = record.get("units") or [unit_of.get(uuid) for uuid in record.get("episodes") or []]
+                line = {"text": record["text"], "units": [unit for unit in units if unit]}
+                print(json.dumps(line, ensure_ascii=False))
                 count += 1
     await g.close()
     return count
