@@ -129,8 +129,10 @@ async def build(store: Path, units_file: Path, model: str, limit: int) -> dict:
     await g.build_indices_and_constraints()
     started = time.monotonic()
     todo = [u for u in units if u["id"] not in done]
+    # A header is written once: a run paused before its first chunk leaves a header and no rows.
+    new = not status.exists() or not status.read_text().strip()
     with status.open("a") as handle:
-        if not rows:
+        if new:
             handle.write("id,status,detail,time\n")
         stopped = None
         for n in range(0, len(todo), CHUNK):

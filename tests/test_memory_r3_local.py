@@ -62,6 +62,10 @@ def test_the_folder_is_written_once_and_refused_for_other_units(tmp_path: Path) 
     assert r3.tree_digest(source) == stamp
     with pytest.raises(PermanentError, match="other units"):
         local_.units_folder(source, units[:1], "md5")
+    name, _ = local_.unit_markdown(units[0])
+    (source / name).write_text("edited\n")
+    with pytest.raises(PermanentError, match="files differ"):
+        local_.units_folder(source, units, "md5")
 
 
 def test_copy_view_is_an_own_copy(tmp_path: Path) -> None:

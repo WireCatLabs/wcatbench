@@ -37,6 +37,9 @@ VIEW = "raw"
 STEPS = "steps.csv"
 UNITS_MD = "units-md"
 MANIFEST = "manifest.json"
+# Review r3-more-small-md FIND-2: one queued event per Python tool's build; whether it is sent is not verified. Named,
+# not blocked, because this corpus is synthetic; it blocks any run on real data until switched off.
+ONNX_TELEMETRY = "ONNX Runtime keeps a Microsoft telemetry queue in HOME/.cache/Microsoft (synthetic data only)"
 FEED = (
     "a Markdown copy of the per-unit text Mem0 gets: one .md per v3 unit, memory_r3.units' messages joined by a blank "
     "line under a frontmatter of the unit's date, kind, source and authors (coordinator, 2026-12-05)"
@@ -71,8 +74,10 @@ def run(tool: LocalTool, root: Path, *argv: str, timeout: int = 12 * 3600) -> st
     done = subprocess.run(  # noqa: S603  # nosec B603
         list(argv), env=tool.env(root), cwd=root, capture_output=True, text=True, timeout=timeout, check=False
     )
-    # Progress bars redraw with carriage returns; the log keeps the last state of each line.
-    tail = "\n".join(line.rsplit("\r", 1)[-1] for line in (done.stdout + done.stderr).splitlines())
+    # Progress bars redraw with carriage returns and pushed the tool's own summary out of the kept tail (review
+    # r3-more-small-md FIND-4): keep the last state of each line and drop the bars.
+    lines = (line.rsplit("\r", 1)[-1] for line in (done.stdout + done.stderr).splitlines())
+    tail = "\n".join(line for line in lines if "%|" not in line)
     with (root / "build.log").open("a") as log:
         log.write(f"$ {' '.join(argv)}\n{tail[-20000:]}\nexit {done.returncode}\n")
     seconds = round(time.monotonic() - started, 1)
@@ -116,8 +121,12 @@ def units_folder(into: Path, units: list[dict[str, Any]], corpus_md5: str) -> Pa
     manifest = into.parent / f"{into.name}.{MANIFEST}"
     if into.exists() and manifest.exists():
         saved = json.loads(manifest.read_text())
-        if saved.get("stamp") == stamp:
+        on_disk = {str(p.relative_to(into)) for p in into.rglob("*") if p.is_file()}
+        same = on_disk == set(files) and all((into / name).read_text() == text for name, text in files.items())
+        if saved.get("stamp") == stamp and same:
             return into
+        if saved.get("stamp") == stamp:
+            raise PermanentError(f"{into}: files differ from what the units render; remove it and its manifest")
         raise PermanentError(f"{into} was written from other units: remove it and {manifest} after its stores")
     partial = into.parent / f"{into.name}.partial"
     if partial.exists():
@@ -280,6 +289,7 @@ BM_TOOL = LocalTool(
         "auto_update": "false (no update download during a run)",
         "default_project": f"{BM_PROJECT} (the copy; `main` stays empty)",
         "semantic_embedding_model": "bge-small-en-v1.5 (default)",
+        "onnx_telemetry": ONNX_TELEMETRY,
     },
     env=bm_env,
     build=bm_build,
@@ -292,17 +302,26 @@ MP_HOME = TOOLS / "mempalace-3.12.0"
 MEMPALACE = MP_HOME / "venv" / "bin" / "mempalace"
 
 
+# Chroma keeps its ONNX MiniLM under ~/.cache/chroma, so each store's HOME downloaded it again (79 MB, 95% of the small
+# store's size; review r3-more-small-md FIND-1). One shared copy, linked into every store's HOME.
+MP_CHROMA = TOOLS / "mp-chroma"
+
+
 def mp_env(root: Path) -> dict[str, str]:
     return base_env(root) | {
         "PATH": f"{MEMPALACE.parent}:/usr/bin:/bin",
-        "HF_HOME": str(TOOLS / "mp-hf"),
+        # The machine has no CUDA; an explicit CPU keeps MemPalace from probing for one.
         "MEMPALACE_EMBEDDING_DEVICE": "cpu",
         "ANONYMIZED_TELEMETRY": "False",
     }
 
 
 def mp_build(root: Path, view: Path) -> dict[str, Any]:
-    (root / "home").mkdir(parents=True, exist_ok=True)
+    cache = root / "home" / ".cache"
+    cache.mkdir(parents=True, exist_ok=True)
+    MP_CHROMA.mkdir(parents=True, exist_ok=True)
+    if not (cache / "chroma").exists():
+        (cache / "chroma").symlink_to(MP_CHROMA, target_is_directory=True)
     if not (view / "mempalace.yaml").exists():
         run(MP_TOOL, root, str(MEMPALACE), "init", str(view), "--yes", "--no-llm")
     # A second mine skips files already filed, so a rerun resumes.
@@ -317,9 +336,15 @@ def mp_export(root: Path, view: Path) -> dict[str, str]:
     if not palaces:
         raise FileNotFoundError(f"no chroma.sqlite3 under {root / 'home'}")
     out: dict[str, list[str]] = {}
+    # Drawers hold the text; closets are index lines pointing at drawers (review r3-more-small-md FIND-7).
+    drawers_only = (
+        "SELECT m.id, m.key, m.string_value FROM embedding_metadata m JOIN embeddings e ON e.id = m.id "
+        "JOIN segments s ON s.id = e.segment_id JOIN collections c ON c.id = s.collection "
+        "WHERE c.name = 'mempalace_drawers'"
+    )
     for palace in palaces:
         drawers: dict[int, dict[str, str]] = {}
-        for rowid, key, value in read_rows(palace, "SELECT id, key, string_value FROM embedding_metadata"):
+        for rowid, key, value in read_rows(palace, drawers_only):
             drawers.setdefault(rowid, {})[str(key)] = str(value or "")
         for meta in drawers.values():
             source = meta.get("source_file") or meta.get("source") or ""
@@ -339,8 +364,9 @@ MP_TOOL = LocalTool(
     settings={
         "feed": FEED,
         "llm": "off (--no-llm): its init refinement needs a local Ollama model or an API key; neither is set up",
-        "embedding_model": "minilm (default)",
+        "embedding_model": "minilm (default), one shared copy of Chroma's ONNX model (tools/r3-more/mp-chroma)",
         "mode": "projects (default)",
+        "onnx_telemetry": ONNX_TELEMETRY,
     },
     env=mp_env,
     build=mp_build,
@@ -416,9 +442,13 @@ def build(round_: Any, name: str, small: bool) -> dict[str, Any]:
         "units_indexed": indexed,
         "indexed_characters": sum(len(text) for text in held.values()),
         "seconds": seconds,
+        # The store itself: not the fed copy and not model caches (rglob does not follow the shared model link).
         "disk_bytes": sum(
-            p.stat().st_size for p in root.rglob("*") if p.is_file() and p.relative_to(root).parts[0] != VIEW
+            p.stat().st_size
+            for p in root.rglob("*")
+            if p.is_file() and p.relative_to(root).parts[0] != VIEW and ".cache" not in p.relative_to(root).parts
         ),
+        "env": {key: value for key, value in tool.env(root).items() if key not in ("PATH", "HOME")},
         "at": datetime.now(UTC).isoformat(),
         "corpus": corpus["corpus"],
         "corpus_md5": corpus["md5"],

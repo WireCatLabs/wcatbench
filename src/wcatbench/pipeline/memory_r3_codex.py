@@ -177,6 +177,7 @@ GRAPHITI_MODEL = os.environ.get("WCATBENCH_R3_GRAPHITI_MODEL", "gpt-6-luna")
 GRAPHITI_EMBEDDINGS = os.environ.get("WCATBENCH_R3_GRAPHITI_EMBEDDINGS_URL", "http://127.0.0.1:11535/v1")
 GRAPHITI_EMBEDDING = os.environ.get("WCATBENCH_R3_GRAPHITI_EMBEDDING", "qwen3-embedding:0.6b")
 GRAPHITI_DIM = os.environ.get("WCATBENCH_R3_GRAPHITI_EMBEDDING_DIM", "1024")
+GRAPHITI_PAUSE = r3.ROOT / "rivals" / "PAUSE-graphiti-r3"
 GRAPHITI_SETTINGS = {
     "llm": f"{GRAPHITI_MODEL} (Graphiti's default) through the owner's CLIProxyAPI on the Codex subscription",
     "client": "OpenAIClient (Responses API, strict schemas; round 2 AM-18)",
@@ -203,6 +204,8 @@ def graphiti_env(root: Path) -> dict[str, str]:
         "GRAPHITI_EMBEDDINGS_URL": GRAPHITI_EMBEDDINGS,
         "GRAPHITI_EMBEDDING_MODEL": GRAPHITI_EMBEDDING,
         "GRAPHITI_EMBEDDING_DIM": GRAPHITI_DIM,
+        # Round 2's pause file (rivals/PAUSE-graphiti, night-only, another agent's) stopped the first v3 small load.
+        "GRAPHITI_PAUSE_FILE": str(GRAPHITI_PAUSE),
     }
 
 
