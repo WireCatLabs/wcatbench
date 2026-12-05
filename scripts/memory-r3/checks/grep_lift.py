@@ -114,7 +114,7 @@ class ValueForms:
         return None
 
 
-def structural(data: Round, evidence: set[str], copies: set[str], rules: dict[str, Any]) -> tuple[Any, list[str]]:
+def structural(data: Round, evidence: set[str], copies: set[str], rules: dict[str, Any]) -> tuple[Any, list[str], int]:
     """Owner amendment 2026-12-05: the shortcuts a search can use cheaply. A kind, sender, chat, payee type, calendar
     title form, mail template or word n-gram of a script-written record is a tell when (nearly) only evidence carries
     it, measured per record against every other record of its kind, untagged noise included."""
@@ -136,7 +136,7 @@ def structural(data: Round, evidence: set[str], copies: set[str], rules: dict[st
     ev_sizes = Counter(group_of(r) for r in rows if r["id"] in evidence)
     sizes["all kinds"], ev_sizes["all kinds"] = len(rows), sum(ev_sizes.values())
     sealed = heldout_ids(data)
-    tested, open_rows, problems = 0, [], []
+    tested, failures, open_rows, problems = 0, 0, [], []
     for (group, feature, value), ids in carriers.items():
         if len(ids) < rules["min_hits"]:
             continue
@@ -161,17 +161,22 @@ def structural(data: Round, evidence: set[str], copies: set[str], rules: dict[st
         if not hidden:
             open_rows.append(row)
         if share >= rules["structural_share"] and row["lift"] > rules["max_lift"] and len(arcs) >= rules["min_arcs"]:
-            problems.append(
-                f"{feature} {value!r} in {group}: {len(ev)}/{len(ids)} records are evidence, lift {row['lift']}, "
-                f"{len(arcs)} arcs" + (f" [sealed: {' '.join(hidden)}]" if hidden else "")
-            )
+            failures += 1
+            counts = f"{len(ev)}/{len(ids)} records are evidence, lift {row['lift']}, {len(arcs)} arcs"
+            if hidden:
+                # The open line keeps kind, feature and counts; the value may quote held-out text, so it goes to
+                # sealed/checks with the record ids (write() moves any line naming a held-out id).
+                problems.append(f"{feature} (value sealed) in {group}: {counts}")
+                problems.append(f"{feature} {value!r} in {group}: {counts} [sealed: {' '.join(hidden)}]")
+            else:
+                problems.append(f"{feature} {value!r} in {group}: {counts}")
     open_rows.sort(key=lambda r: (-r["share"], -r["records"]))
     value = {
         "compare": "evidence records against every other record of the kind, untagged noise included",
         "features tested": tested,
         "top 20 by evidence share, rows without held-out evidence (reported)": open_rows[:20],
     }
-    return value, problems
+    return value, problems, failures
 
 
 def features(record: dict[str, Any], people: set[str], name_words: set[str]) -> list[tuple[str, str]]:
@@ -409,7 +414,7 @@ def gv3(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
         "ngrams": f"top {rules['ngram_top']} cells by lift, gated when binomial p < {rules['ngram_alpha']} / n",
         "pooled": f"each pattern across strata, same lift and arcs, binomial p < {rules['pooled_alpha']} / patterns",
     }
-    structural_value, structural_problems = structural(data, evidence, copies, rules)
+    structural_value, structural_problems, structural_failures = structural(data, evidence, copies, rules)
     value = {"structural": structural_value, "tagged lift": value}
     threshold["structural"] = (
         f"evidence share >= {rules['structural_share']}, lift > {rules['max_lift']}, >= {rules['min_hits']} records, "
@@ -419,7 +424,7 @@ def gv3(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
     every = structural_problems + problems
     out = result("GV-3", not every, threshold, value, len(strata.rows), every, report)
     return write(
-        data, out | {"problem_counts_by_rule": {"structural": len(structural_problems), "tagged lift": len(problems)}}
+        data, out | {"problem_counts_by_rule": {"structural": structural_failures, "tagged lift": len(problems)}}
     )
 
 
