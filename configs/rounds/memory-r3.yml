@@ -323,9 +323,9 @@ judges:
   # d880b61b… (dev pilot), then 06d21efd… (16:45, never used to judge).
   text_sha256: c97e7e7085ddce7f0199117953fd36c99abd2b3a69361b4b2f2c99a211d7c4c4
   # Prompt pilot (owner, 2026-12-05, dev only, before any pilot session): `stage --judge-mode value` judges the value
-  # only, for prompt B, which does not ask for a source. The same text but the `answers` line. md5
-  # d27c92252d342ccb6c3b874b7fb72f1b.
-  text_value_sha256: f28409e3b83ec3bf2f0ca7fa9211b785d9d606b779414a21574b11d3979a66f1
+  # only, the same for prompts A and B (B does not ask for a source). The same text but the `answers` line. md5
+  # f0a805409998125d66ae20b238f9f90e.
+  text_value_sha256: fc678baa9bdeb9934f480bd1a15846c181a2b953d9c26d0cdc31908b86f97c43
   claude: >-
     Claude Code headless (claude -p, model haiku), no tools. Was opus; changed 2026-12-05 by the owner's Claude limit
     ruling (relayed by the lead), before any judge call (memory_r3_judge.MODELS)
