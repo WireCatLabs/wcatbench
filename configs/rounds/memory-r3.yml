@@ -206,7 +206,7 @@ prompt:
   as_of_line: "Today is Monday 30 November 2026."
   template: "{as_of}\n\n{tool}\n\n{question}\n\nAnswer briefly and name the source: who wrote or said it, when and where. If you did not find it, say so."
   rule: the as-of line, the task and one tool line; no search procedure (runbook section 1). The same for every row.
-  hard_stop_message: "The memory call limit is reached (10). Answer from what you have already found."
+  hard_stop_message: "The memory call limit is reached (30). Answer from what you have already found."
 
 rows:
   wcat-b:
@@ -288,6 +288,10 @@ budget:
     memory_r3_calls: slk and zm are memory CLIs (shims log and stop them), and a guide-only read is orientation
   free_orientation: 4
   hard_stop: 10
+  # CALLS-1 (coordinator, 2026-12-05, before batch-1): the budget of 10 is scored from the transcript count for every
+  # row (memory_r3_count); the shim's live stop is a uniform runaway guard at 30. Reason: the dev pilot showed the
+  # shim undercounts reads by a script on stdin (10 and 4 shim calls against 17 and 11 in the transcript).
+  live_guard: 30
   relay_refusal: counts 0 (HAR-8), as the shim's own stop refusal does
   big_output: >-
     A memory call whose output the model received is over 3,000 o200k tokens counts ceil(tokens / 3,000); an

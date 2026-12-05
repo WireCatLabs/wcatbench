@@ -18,7 +18,6 @@ from typing import Any
 from wcatbench.pipeline.memory_r2_calls import (
     FREE_ORIENTATION,
     GUIDE_ARG,
-    HARD_STOP,
     HELP_WORDS,
     MEMORY_CLIS,
     READERS,
@@ -34,7 +33,12 @@ from wcatbench.pipeline.memory_r2_calls import (
     write_executable,
 )
 
-STOP_MESSAGE = "The memory call limit is reached (10). Answer from what you have already found."
+# CALLS-1 (coordinator, 2026-12-05): the shim's live stop is a runaway guard at 30 counted calls for every row. The
+# dev pilot showed the shim misses reads done by a script on stdin (`python3 - <<PY`): it saw 10 and 4 calls where the
+# transcript holds 17 and 11, so a stop at 10 cut only the rows whose calls it sees. The budget of 10 is scored from
+# the transcript count (memory_r3_count), the same for every row.
+GUARD = 30
+STOP_MESSAGE = f"The memory call limit is reached ({GUARD}). Answer from what you have already found."
 R3_MEMORY_CLIS = MEMORY_CLIS | {"slk", "zm", "wcat-slk", "wcat-zm"}
 R3_GUIDE_READERS = READERS | SHELLS
 
@@ -47,7 +51,7 @@ def shim_text(name: str, real: str) -> str:
         recursive=sorted(RECURSIVE),
         script_runners=sorted(SCRIPT_RUNNERS),
         help_words=sorted(HELP_WORDS),
-        hard_stop=HARD_STOP,
+        hard_stop=GUARD,
         free=FREE_ORIENTATION,
         guide_readers=sorted(R3_GUIDE_READERS),
         guide_arg=GUIDE_ARG,

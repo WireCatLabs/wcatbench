@@ -562,8 +562,18 @@ def describe_counts():
         assert {"slk", "zm", "wcat-slk", "wcat"} <= set(names)
         text = (tmp_path / "slk").read_text()
         assert calls3.STOP_MESSAGE in text
+        assert "HARD_STOP = 30" in text
+        assert "(30)" in calls3.STOP_MESSAGE
         assert "'slk'" in text
         assert "'awk'" in text
+
+    def it_scores_the_budget_from_the_transcript_where_the_shim_misses_a_stdin_script():
+        # CALLS-1: `python3 - <<PY` reading memory files is free to the shim but a counted call in the transcript.
+        round_py = round_script()
+        result = {"calls": {"memory": 4, "over_stop": False}, "r3": {"memory": 11, "orientation": 0}}
+        scored = round_py.v3_calls(result)
+        assert scored["calls"]["memory"] == 11
+        assert scored["calls"]["over_stop"] is True
 
     def it_counts_a_guide_read_by_any_reader_as_orientation_without_pages(tmp_path: Path):
         view = r3.VIEWS["memory-bank-src"]
