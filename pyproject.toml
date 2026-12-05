@@ -101,7 +101,9 @@ dev = [
     "pytest-mock>=3.15",
     "pytest-sugar>=1.1",
     "pytest-xdist>=3.8",
+    "python-dateutil>=4.0.0",
     "ruff>=0.15.0",
+    "types-python-dateutil>=2.9.0.20261122",
 ]
 
 [tool.uv]

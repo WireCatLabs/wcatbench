@@ -126,6 +126,7 @@ def internal_ids(data: Round) -> set[str]:
 
 
 T2_EXEMPT = frozenset({"copy_of"})
+T2_SKIP_FILES = frozenset({"imports.json"})
 TOKEN = re.compile(r"[A-Za-z0-9_-]{4,}")
 PART = re.compile(r"[A-Za-z0-9]{4,}")
 
@@ -158,6 +159,10 @@ def t2(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
         for path in native.rglob("*"):
             files += 1
             rel = str(path.relative_to(native))
+            # imports.json is wcat-b's import manifest. The harness view (memory_r3.link_view, feat/memory-r3-harness)
+            # leaves it out of what the ceiling and memory-bank-src mount, and its own test guards that.
+            if rel in T2_SKIP_FILES:
+                continue
             if MARKER.search(rel) or tokens(rel) & ids:
                 problems.append(f"native path {rel}: generator id in the name")
             # The ceiling row mounts native/<size> whole, so every text file there is visible.

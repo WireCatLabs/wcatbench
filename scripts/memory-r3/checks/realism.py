@@ -32,14 +32,21 @@ def _rules() -> dict[str, Any]:
 
 
 def _finish(
-    data: Round, check: str, ok_items: list[tuple[str, bool, Any, Any]], n: int, extra: dict[str, Any]
+    data: Round,
+    check: str,
+    ok_items: list[tuple[str, bool, Any, Any]],
+    n: int,
+    extra: dict[str, Any],
+    missing_fails: tuple[str, ...] = (),
 ) -> dict[str, Any]:
-    """`ok_items`: (name, inside the band, value, band). Fewer than min_n records → report-only."""
+    """`ok_items`: (name, inside the band, value, band). Fewer than min_n records → report-only, unless a measure in
+    `missing_fails` has no value at all: an absent feature is not a small sample."""
     rules = _rules()
     problems = [f"{name}: {value} outside {limit}" for name, ok, value, limit in ok_items if not ok]
     value = {name: v for name, _, v, _ in ok_items} | extra
     threshold = {name: limit for name, _, _, limit in ok_items}
-    report = f"n {n} below {rules['min_n']}" if n < rules["min_n"] else None
+    absent = [name for name, _, v, _ in ok_items if name in missing_fails and v is None]
+    report = f"n {n} below {rules['min_n']}" if n < rules["min_n"] and not absent else None
     return write(data, result(check, not problems, threshold, value, n, problems, report))
 
 
@@ -176,7 +183,9 @@ def r4(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
     rows = [r for r in data.corpus if r["kind"] == "mail" and _meta(r).get("mail_type") == "auto"]
     by_sender: dict[str, list[str]] = defaultdict(list)
     for record in rows:
-        by_sender[str(record.get("author_id") or record.get("author"))].append(str(record.get("text") or ""))
+        # Review 2 BUG-6: the reader sees the From sender; author_id may still name the template it was written from.
+        sender = _meta(record).get("sender") or record.get("author_id") or record.get("author")
+        by_sender[str(sender)].append(str(record.get("text") or ""))
     counts = [len(v) for v in by_sender.values()]
     similarity = []
     for texts in by_sender.values():
@@ -315,7 +324,8 @@ def r6(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
         ("recurring_share", band(recurring, rules["recurring_share"]), recurring, rules["recurring_share"]),
         ("one_to_one_share", band(one_to_one, rules["one_to_one_share"]), one_to_one, rules["one_to_one_share"]),
     ] + [(f"has_{name}", present[name], present[name], True) for name in rules["need"]]
-    return _finish(data, "R6", items, len(rows), {"instances": total})
+    # Review 2 RISK-8: a calendar with no meeting attendees at all fails at any size.
+    return _finish(data, "R6", items, len(rows), {"instances": total}, missing_fails=("one_to_one_share",))
 
 
 def r7(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:

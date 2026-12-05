@@ -1,15 +1,18 @@
 """Render a writer's Markdown into the office formats people keep: .docx, .xlsx, text-layer .pdf and .pptx.
 
 Each renderer keeps every word of the source (headings, paragraphs, list items, table cells), so I1 can compare the
-text a store extracts with the source. Created and modified times are the record's time, as the file's mtime is.
+text a store extracts with the source. `render` then sets the properties a person's Office would leave: the author as
+author and last editor, created = the first version's time and modified = this version's (both in true UTC), Office
+as the application, real word and paragraph counts, and zip entries dated 1980-01-01 as Word and Excel write them.
 """
 
 from __future__ import annotations
 
 import io
 import re
+import zipfile
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 INLINE = [
@@ -19,6 +22,7 @@ INLINE = [
     (re.compile(r"`([^`]+)`"), r"\1"),
 ]
 RULE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
+OFFICE_PDF = "Microsoft Word for Microsoft 365"
 BULLET = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
 
 
@@ -87,7 +91,7 @@ def docx(markdown: str, title: str, author: str, when: datetime) -> bytes:
 
     document = Document()
     props = document.core_properties
-    props.title, props.author, props.last_modified_by = title, author, author
+    props.title, props.author, props.last_modified_by, props.comments = title, author, author, ""
     props.created = props.modified = when.replace(tzinfo=None)
     for block in blocks(markdown):
         if block.kind == "h":
@@ -181,8 +185,15 @@ def pdf(markdown: str, title: str, author: str, when: datetime) -> bytes:
         else:
             story.append(Paragraph(esc(block.text), styles["BodyText"]))
     buffer = io.BytesIO()
-    document = SimpleDocTemplate(buffer, pagesize=A4, title=title, author=author, creator="Microsoft Word")
-    document.build(story or [Paragraph(" ", styles["BodyText"])])
+    document = SimpleDocTemplate(
+        buffer, pagesize=A4, title=title, author=author, subject="", creator=OFFICE_PDF, producer=OFFICE_PDF
+    )
+    stamp = pdf_date(when)
+
+    def dated(canvas: Any, _doc: Any) -> None:
+        canvas.setDateFormatter(lambda *_: stamp)
+
+    document.build(story or [Paragraph(" ", styles["BodyText"])], onFirstPage=dated, onLaterPages=dated)
     return buffer.getvalue()
 
 
@@ -192,8 +203,9 @@ def pptx(markdown: str, title: str, author: str, when: datetime) -> bytes:
     from pptx.util import Inches
 
     deck = Presentation()
-    deck.core_properties.title, deck.core_properties.author = title, author
-    deck.core_properties.created = deck.core_properties.modified = when.replace(tzinfo=None)
+    props = deck.core_properties
+    props.title, props.author, props.last_modified_by, props.comments = title, author, author, ""
+    props.created = props.modified = when.replace(tzinfo=None)
     slides: list[tuple[str, list[Block]]] = []
     for block in blocks(markdown):
         if block.kind == "h" or not slides:
@@ -224,6 +236,79 @@ def pptx(markdown: str, title: str, author: str, when: datetime) -> bytes:
 
 
 RENDERERS = {"docx": docx, "xlsx": xlsx, "pdf": pdf, "pptx": pptx}
+APPLICATION = {"docx": "Microsoft Office Word", "xlsx": "Microsoft Excel", "pptx": "Microsoft Office PowerPoint"}
+OFFICE_EPOCH = (1980, 1, 1, 0, 0, 0)
+
+
+def w3c(when: datetime) -> str:
+    return when.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def set_element(xml: str, tag: str, value: str) -> str:
+    """Replace an element's text (or an empty `<tag/>`); a missing element is left missing, as its writer had it."""
+    pattern = re.compile(rf"<{tag}(\s[^>]*)?/>|<{tag}(\s[^>]*)?>[^<]*</{tag}>")
+    return pattern.sub(lambda m: f"<{tag}{m.group(1) or m.group(2) or ''}>{value}</{tag}>", xml, count=1)
+
+
+def office_properties(
+    data: bytes, fmt: str, markdown: str, author: str, created: datetime, modified: datetime
+) -> bytes:
+    found = blocks(markdown)
+    text = " ".join(b.text if b.kind != "table" else " ".join(" ".join(r) for r in b.rows or []) for b in found)
+    words = len(text.split())
+    counts = {
+        "Words": str(words),
+        "Characters": str(len(text.replace(" ", ""))),
+        "CharactersWithSpaces": str(len(text)),
+        "Paragraphs": str(len(found)),
+        "Lines": str(max(1, len(text) // 80 + len(found))),
+        "Pages": str(max(1, words // 450 + 1)),
+        "Slides": str(sum(1 for b in found if b.kind == "h") or 1),
+        "TotalTime": str(5 + words // 40),
+    }
+    core = {"dc:creator": author, "cp:lastModifiedBy": author}
+    stamps = {"dcterms:created": w3c(created), "dcterms:modified": w3c(modified)}
+    source = zipfile.ZipFile(io.BytesIO(data))
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as out:
+        for info in source.infolist():
+            body = source.read(info.filename)
+            if info.filename == "docProps/core.xml":
+                xml = body.decode()
+                for tag, value in core.items():
+                    xml = set_element(xml, tag, value)
+                for tag, value in stamps.items():
+                    xml = set_element(xml, tag, value)
+                body = xml.encode()
+            elif info.filename == "docProps/app.xml":
+                xml = set_element(body.decode(), "Application", APPLICATION[fmt])
+                xml = set_element(xml, "AppVersion", "16.0000")
+                for tag, value in counts.items():
+                    if fmt != "xlsx":
+                        xml = set_element(xml, tag, value)
+                body = xml.encode()
+            entry = zipfile.ZipInfo(info.filename, date_time=OFFICE_EPOCH)
+            entry.compress_type = zipfile.ZIP_DEFLATED
+            out.writestr(entry, body)
+    return buffer.getvalue()
+
+
+def pdf_date(when: datetime) -> str:
+    minutes = int((when.utcoffset() or timedelta(0)).total_seconds() // 60)
+    return f"D:{when:%Y%m%d%H%M%S}{'+' if minutes >= 0 else '-'}{abs(minutes) // 60:02d}'{abs(minutes) % 60:02d}'"
+
+
+def render(
+    fmt: str, markdown: str, title: str, author: str, modified: datetime, created: datetime | None = None
+) -> bytes:
+    """A file as its author's Office saves it; `created` is the first version's time in a version chain."""
+    created = created or modified
+    data = RENDERERS[fmt](markdown, title, author, modified)
+    if fmt == "pdf":
+        # One PDFDate serves both keys in reportlab; the stamps have one length, so the xref offsets hold.
+        old, new = f"/CreationDate ({pdf_date(modified)})".encode(), f"/CreationDate ({pdf_date(created)})".encode()
+        return data.replace(old, new, 1)
+    return office_properties(data, fmt, markdown, author, created, modified)
 
 
 def words_of(text: str) -> list[str]:

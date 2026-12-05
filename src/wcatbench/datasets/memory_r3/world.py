@@ -6,10 +6,12 @@ time window (so the age marginals of §6.3 hold by construction). `validate` che
 
 from __future__ import annotations
 
+import hashlib
 import json
 import random
 import re
 from collections import Counter
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from pathlib import Path
@@ -86,7 +88,7 @@ SYSTEM = (
 PERSONA = """The owner ("owner") is {name}, {age}, head of customer operations at a ~180-person B2B software company
 in the UK (support, onboarding, customer success; she has team leads reporting to her). She lives in a town near a
 mid-sized English city (invent both), has two children ({kids}), shares custody with her former partner ({ex}), and
-sits on the committee of her local running club. Work: work Gmail (Google Workspace), the company Slack, Google Drive,
+sits on the committee of her local running club. Work: work Gmail, the company Slack, Google Drive,
 Zoom, a work calendar and a task tracker. Private: WhatsApp (family, school parents, running club, friends,
 tradespeople), personal Gmail, Telegram for a hobby community (trail running and gadgets) and news channels, a family
 calendar, a notes vault (Obsidian) and a bank current account plus a credit card. Time span: 2024-12-01 to
@@ -480,6 +482,13 @@ def plan(out: Path, model: str, ledger: llm.Ledger, seed: int = SEED) -> dict[st
 
     with ThreadPoolExecutor(max_workers=ARC_CALLS) as pool_:
         arc_parts = list(pool_.map(one, range(ARC_CALLS)))
+    given = given_names(merged_people, pool)
+    rename = surname_sub(
+        surname_map(merged_people, pool, given, seed), given, json.dumps([orgs, merged_people, arc_parts])
+    )
+    orgs, merged_people, projects, arc_parts = (
+        renamed(part, rename) for part in (orgs, merged_people, projects, arc_parts)
+    )
     world = merge(drawn, orgs, merged_people, projects, arc_parts, slots_all, seed)
     save(out / "world.json", json.dumps(world, indent=2, ensure_ascii=False))
     return world
@@ -570,6 +579,8 @@ def merge(
     """world.json: people with accounts per source, containers with members (DMs added here), arcs, subjects and the
     value ranges the A4 check reads."""
     draw = rng("accounts", seed)
+    pool = name_pool.load() if name_pool.NAMES.exists() else {"first": [], "last": [], "surnames": []}
+    pool |= {"first_set": set(pool["first"]), "last_set": set(pool["last"])}
     employer = orgs["employer"]
     org_by_id = {o["id"]: o for o in [employer, *orgs["orgs"]]}
     for org in org_by_id.values():
@@ -601,7 +612,9 @@ def merge(
                 "personal": f"{slug(first)}{slug(last)}{draw.randint(10, 89)}@mailbox.example",
             }
         else:
-            if "work_mail" in sources:
+            # Work people are invited to meetings (RISK-8), so each has a work address even if no mail of theirs is
+            # in the corpus; this takes no draw, so every other account keeps its value.
+            if "work_mail" in sources or person.get("relation") in WORK_RELATIONS:
                 domain = (org or employer)["domain"]
                 accounts["email"]["work"] = f"{slug(first)}.{slug(last)}@{domain}.example"
             if "personal_mail" in sources:
@@ -666,12 +679,13 @@ def merge(
                         "id": sub["id"],
                         "key": sub["id"],
                         "name": sub["name"],
-                        "aliases": sub.get("aliases", []),
+                        "aliases": subject_aliases(sub["name"], sub.get("aliases") or []),
                         "arc": arc["id"],
                     }
                 )
             for n, fact in enumerate(arc.get("facts") or []):
                 fact = normalise_plan(dict(fact, plan=f"{arc['id']}-p{n + 1}", arc=arc["id"]))
+                fact["choices"] = [pool_surname(c, pool) for c in fact.get("choices") or []] or fact.get("choices")
                 fact_plans.append(fact)
                 if fact.get("type") in ("money", "count") and isinstance(fact.get("range"), list):
                     value_ranges[f"{fact['subject']}.{fact['attribute']}"] = fact["range"]
@@ -731,6 +745,17 @@ def merge(
     }
 
 
+def subject_aliases(name: str, aliases: list[str]) -> list[str]:
+    """A one-word alias ("the trip", "the route", "marshals") names half the matters in the world, so A1 found it in
+    other subjects' records; only longer aliases stay. A subject left with none gets its name in the other form, with
+    or without "the"."""
+    kept = [a for a in aliases if len(re.sub(r"^the ", "", a, flags=re.IGNORECASE).split()) > 1]
+    if kept:
+        return kept
+    bare = re.sub(r"^the ", "", name, flags=re.IGNORECASE)
+    return [bare if bare != name else f"the {name}"]
+
+
 def normalise_plan(fact: dict[str, Any]) -> dict[str, Any]:
     """Kinds outside the §4.4 buckets are dropped (the ledger then picks one by domain); a money or count range that
     starts at 0 starts at 1, so no price is drawn as £0."""
@@ -744,6 +769,95 @@ def normalise_plan(fact: dict[str, Any]) -> dict[str, Any]:
         if isinstance(low, int | float) and isinstance(high, int | float) and low <= 0 < high:
             fact["range"] = [1, high]
     return fact
+
+
+FULL_NAME = re.compile(r"([A-Z][a-z]+) ([A-Z][A-Za-z'-]+)")
+
+
+def pool_surname(value: Any, pool: dict[str, Any]) -> Any:
+    """An arc writer's candidate name ("Hannah Pryce") must come from the name pool like the roster (PII-1): a
+    surname outside the pool is swapped for a pool surname picked by a hash of the old one, so reruns agree."""
+    match = FULL_NAME.fullmatch(value) if isinstance(value, str) else None
+    if not match or match.group(1) not in pool["first_set"] or match.group(2) in pool["last_set"]:
+        return value
+    index = int(hashlib.sha256(match.group(2).encode()).hexdigest(), 16) % 2500
+    return f"{match.group(1)} {pool['surnames'][index]['name']}"
+
+
+# The persona is British but the roster was drawn from the US Census list (Resendiz, Guidry, Stjohn). ASK-1 first kept
+# ~30 % Census surnames for a mixed UK town; the second pilot review (RISK-3) found 11 % of people still read as US
+# (Yarbrough, Boudreaux, Zepeda), so every surname off the ONS list is remapped. The owner's family name stays: it is
+# the persona's name in every brief, and Drummond is a British name anyway.
+HONORIFICS = {"Mr", "Mrs", "Ms", "Miss", "Dr", "Mx"}
+WORK_RELATIONS = {"report", "colleague", "manager", "executive", "client", "supplier"}
+
+
+def given_names(people: list[dict[str, Any]], pool: dict[str, Any]) -> set[str]:
+    """Words that may stand for a person's given name: pool first names, roster first names and alias words."""
+    words = set(pool.get("first") or [])
+    for person in people:
+        words.add(person["name"].split(" ", 1)[0])
+        words.update(w for alias in person.get("aliases") or [] for w in str(alias).split())
+    return words
+
+
+def surname_map(people: list[dict[str, Any]], pool: dict[str, Any], given: set[str], seed: int) -> dict[str, str]:
+    """Old surname -> new one, decided per surname (so people who share a surname still share one) by a hash of the
+    seed and the surname, so reruns agree. A surname already on the UK list stays, and so does the owner's. A new
+    surname is not a given name, not any other surname in the world, and makes no famous full name for anyone who
+    carries it."""
+    british = list(pool.get("surnames_uk") or [])
+    if not british:
+        return {}
+    firsts: dict[str, list[str]] = {}
+    for person in people:
+        first, last = person["name"].split(" ", 1)
+        firsts.setdefault(last, []).append(first)
+    uk = set(british)
+    famous = famous_names()
+    owner = {p["name"].split(" ", 1)[1] for p in people if p["id"] == "owner"}
+    taken = {s for s in firsts if s in uk or s in owner}
+    mapping = {}
+    for old in sorted(set(firsts) - taken):
+        for new in sorted(british, key=lambda n: hashlib.sha256(f"{seed}:{old}:{n}".encode()).hexdigest()):
+            if new in taken or new in given or any(f"{f} {new}".lower() in famous for f in firsts[old]):
+                continue
+            mapping[old] = new
+            taken.add(new)
+            break
+        else:
+            raise ValueError(f"no free UK surname for {old}")
+    return mapping
+
+
+def surname_sub(mapping: dict[str, str], given: set[str], text: str = "") -> Callable[[str], str]:
+    """Whole-word replacement of old surnames in free text, all in one pass so A->B and B->C never chain. A surname
+    that is also a given name or an English word ("Carter Benedict", "Her mum", "French and German") is replaced
+    only after a given name or a title, or before "family"; any other surname is replaced wherever it stands."""
+    if not mapping:
+        return lambda s: s
+    bare = {o for o in mapping if o not in given and not re.search(rf"\b{re.escape(o.lower())}\b", text)}
+    olds = "|".join(re.escape(o) for o in sorted(mapping, key=len, reverse=True))
+    pattern = re.compile(rf"\b(?:(?P<pre>[A-Z][A-Za-z'-]*) )?(?P<old>{olds})\b(?P<post> family)?")
+
+    def one(m: re.Match[str]) -> str:
+        pre, old, post = m["pre"], m["old"], m["post"]
+        if old in bare or pre in given or pre in HONORIFICS or post:
+            return f"{pre + ' ' if pre else ''}{mapping[old]}{post or ''}"
+        return m.group(0)
+
+    return lambda s: pattern.sub(one, s)
+
+
+def renamed(data: Any, rename: Callable[[str], str]) -> Any:
+    """A copy with every string value renamed; keys stay."""
+    if isinstance(data, str):
+        return rename(data)
+    if isinstance(data, list):
+        return [renamed(v, rename) for v in data]
+    if isinstance(data, dict):
+        return {k: renamed(v, rename) for k, v in data.items()}
+    return data
 
 
 def people_by(people: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:

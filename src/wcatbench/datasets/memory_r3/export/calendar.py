@@ -8,11 +8,13 @@ difference, never a fix in the file.
 
 from __future__ import annotations
 
+import hashlib
 from collections import defaultdict
 from datetime import UTC, timedelta
 from typing import Any
 
 from wcatbench.datasets.memory_r3.export.common import (
+    EXPORTED_AT,
     Entry,
     Inputs,
     World,
@@ -101,7 +103,31 @@ def end_of(record: dict[str, Any], all_day: bool) -> str:
     return (start + timedelta(seconds=seconds)).isoformat()
 
 
-def vevent(record: dict[str, Any], world: World, prefer: str, created: str) -> list[str]:
+def created_times(records: list[dict[str, Any]]) -> dict[str, tuple[str, str]]:
+    """Record id → (CREATED, LAST-MODIFIED). A series and its overrides share the CREATED Google gave the series,
+    2 to 23 days before its first start (fixed by the UID, so the same at every size) and before the export. An
+    override or a cancellation was edited later, before its instance."""
+    first: dict[str, str] = {}
+    for record in records:
+        uid = str(native(record)["uid"])
+        first[uid] = min(first.get(uid, record["timestamp"]), record["timestamp"])
+    out = {}
+    for record in records:
+        nat = native(record)
+        uid = str(nat["uid"])
+        seed = int(hashlib.sha256(uid.encode()).hexdigest()[:8], 16)
+        given = nat.get("created")
+        made = at(str(given)) if given else at(first[uid]) - timedelta(days=2 + seed % 22, minutes=seed % 600)
+        made = min(made, EXPORTED_AT - timedelta(days=1))
+        edited = made
+        if nat.get("recurrence_id") or str(pick(record, "status") or "").upper() == "CANCELLED":
+            later = made + timedelta(hours=1 + seed % 70)
+            edited = max(made, min(later, at(record["timestamp"]) - timedelta(hours=1), EXPORTED_AT))
+        out[record["id"]] = (made.isoformat(), edited.isoformat())
+    return out
+
+
+def vevent(record: dict[str, Any], world: World, prefer: str, created: str, modified: str | None = None) -> list[str]:
     nat, info = native(record), meta(record)
     all_day = bool(pick(record, "all_day"))
     summary, description = split_text(record)
@@ -114,7 +140,7 @@ def vevent(record: dict[str, Any], world: World, prefer: str, created: str) -> l
     if info.get("rrule") and not nat.get("recurrence_id"):
         lines.append(f"RRULE:{str(info['rrule']).removeprefix('RRULE:')}")
         lines += [f"EXDATE{stamp(day, all_day)}" for day in nat.get("exdate") or []]
-    lines.append(f"DTSTAMP:{utc(created)}")
+    lines.append(f"DTSTAMP:{utc(EXPORTED_AT.isoformat())}")
     organizer = world.address(str(nat.get("organizer") or "owner"), prefer)
     lines.append(f"ORGANIZER;CN={world.name(organizer)}:mailto:{organizer}")
     lines.append(f"UID:{nat['uid']}")
@@ -129,7 +155,7 @@ def vevent(record: dict[str, Any], world: World, prefer: str, created: str) -> l
     lines += [
         f"CREATED:{utc(created)}",
         f"DESCRIPTION:{escape(description)}",
-        f"LAST-MODIFIED:{utc(record['timestamp'] if record['timestamp'] < created else created)}",
+        f"LAST-MODIFIED:{utc(modified or created)}",
         f"LOCATION:{escape(str(info.get('location') or ''))}",
         f"SEQUENCE:{int(nat.get('sequence') or 0)}",
         f"STATUS:{str(pick(record, 'status') or 'CONFIRMED').upper()}",
@@ -160,9 +186,10 @@ def build(inputs: Inputs) -> list[Entry]:
             "X-WR-TIMEZONE:Europe/London",
             *VTIMEZONE,
         ]
+        made = created_times(records)
         for record in records:
-            created = str(native(record).get("created") or record["timestamp"])
-            lines += vevent(record, inputs.world, "work" if sub == "work" else "personal", created)
+            created, modified = made[record["id"]]
+            lines += vevent(record, inputs.world, "work" if sub == "work" else "personal", created, modified)
         lines.append("END:VCALENDAR")
         path = write_text(
             inputs.out / "calendar" / f"{file_safe(calendar)}.ics", "\r\n".join(fold(x) for x in lines) + "\r\n", newest

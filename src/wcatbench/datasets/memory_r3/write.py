@@ -21,13 +21,16 @@ from pathlib import Path
 from typing import Any
 
 from wcatbench.datasets.archive_round import llm
-from wcatbench.datasets.memory_r3 import disk_ok, sealed_dir, write_sealed
+from wcatbench.datasets.memory_r3 import disk_ok, sealed_dir, textcheck, write_sealed
 from wcatbench.datasets.memory_r3 import queue as wq
+from wcatbench.datasets.memory_r3 import senders as senders_mod
 from wcatbench.datasets.memory_r3 import world as world_mod
 
 BATCH_TOKENS = 6500
 FAMILY_MAX_UNITS = {"message": 8, "mail": 5, "calendar": 20, "document": 3, "transcript": 2, "note": 8, "task": 14}
 FACT_ROLES = ("states", "answers", "corrects", "contradicts")
+# Text read at the moment it is sent: relative dates ("tomorrow") resolve from the record's own time.
+LIVE_KINDS = ("message", "mail", "transcript")
 
 STYLE = """You write records of one fictional British person's archive (work and private life, 2024-2026) as test
 data for a search benchmark. Everything is invented but must read like the real thing: British English, as real
@@ -36,16 +39,42 @@ people write it, each person in their own voice (given as a voice card). Rules:
   postcodes, card, account or sort-code numbers: a script adds those where needed. No real brands, shops, apps,
   banks, public bodies, celebrities or public figures.
 - No Markdown bold, italics or highlighting on any value or name.
-- Each slot has a target length in characters: stay within about 40 % of it. Short slots are short (a reaction like
-  "ok", "ta", "haha yes" is fine).
-- A slot may carry facts. Roles: states = say the value plainly, often in passing; asks = ask about it without
-  giving the value; answers = give the value in reply; corrects = correct an earlier value to this one; confirms =
-  refer back to it or confirm it ("done", "the one Priya sent"), the value may or may not be repeated; implies = make
-  it follow without saying it outright; contradicts = state this other value as if sure; background = mention this
-  everyday thing. With states, answers, corrects and contradicts, write the value as given at least once in that
-  slot. Never put a fact's value in a slot that does not carry it.
+- Each slot has a target length in characters: stay within about 40 % of it. Short slots are short (in a chat, a
+  reaction like "ok", "ta", "haha yes" is fine). A slot that carries a fact may run up to twice its target, so the
+  fact sits in a real sentence.
+- A slot may carry facts. Roles: states = say the value, often in passing; asks = ask about it without giving the
+  value; answers = give the value in reply; corrects = correct an earlier value to this one; confirms = refer back to
+  it or confirm it ("done", "the one Priya sent"), the value may or may not be repeated; implies = make it follow
+  without saying it outright; contradicts = state this other value as if sure; background = an everyday thing
+  mentioned in passing, with its value. With states, answers, corrects and contradicts, the value appears at least
+  once in that slot, in one of the forms offered for it. Never put a fact's value in a slot that does not carry it.
+- Weave each fact into the conversation in the voice of that chat or thread: give it a reason, a reaction or a
+  follow-up, and let the turns around it lead up to it or answer it (a question before, an "ah good" or a next step
+  after). A fact slot is never just the value on its own line, and never a value with nothing around it that says
+  why it is being said here.
+- Dates as people write them: pick from the forms offered for the slot ("the 21st", "21/10", "Tue 21st", "Tuesday",
+  "tomorrow"), the one this person in this chat would use. Never write a date as weekday + day + month + year or as
+  day + month + year in messages, mail or transcripts. Times the same way ("half 8", "8:30", "20:30" in a rota).
+- Background facts are everyday detail said as plainly as any other: the value in one of the forms offered ("£800",
+  "the 21st", "half 8", "12 of us"), stated, not hedged (no "about", "around", "roughly", "mid-"), woven in like a
+  key fact, never a value line on its own. The text after "background:" describes the fact; it is not wording.
+- A fact slot sounds like the slots around it: no extra emphasis, no "yes", "paid" or "confirmed" unless that chat
+  would really say it. Confirmations vary: "done", "sorted", "that's in", "booked", "all good", a thumbs-up word, or
+  just the next step. A "say it like" hint gives the gist only: use your own words and never its opening.
+- Every slot reads like real chat or mail, facts or not. People drop in times, small counts, prices and short dates
+  all the time ("the 8:12", "2 flat whites", "page 40", "the 47", "Thu", "the 14th"). A slot marked "aside: number"
+  carries one such throwaway detail about something unrelated to any fact; a slot marked "aside: slip" makes and
+  fixes a small slip about such a thing ("Thursday, I meant", "wrong chat, ignore", "actually it's the other one").
+  These invented details are never a value from "Do not mention" and never restate a fact of the unit.
 - "Do not mention" lists things this unit must not state (they are decided elsewhere).
 - Write only the record itself. Never comment on the task, the facts, versions, these rules or the archive.
+- Never self-correct, doubt or change a fact value you were given (no "actually it's the 27th, I'd copied the earlier
+  one" after stating it); only a corrects slot changes a value. Slips are only about invented throwaway details.
+- No labels on a fact: never open with "Correction:", "Update:", "Confirmed:", "Quick correction" or "FYI". People
+  correct in passing, each in their own way: "they've moved it to the 14th", "hang on, it's the 14th", "make that
+  the 14th", "oh wait, I had that wrong", "turns out it's the 14th", "scrap Tuesday", "my brain, the other one", "no,
+  Thursday". No two corrections or slips in a batch open the same way, at most one opens with "sorry" or "ignore",
+  and the old value need not be named.
 """
 
 FORMAT = {
@@ -61,21 +90,36 @@ and its text (an invoice, a letter, a booking, a short report; 300-1200 characte
 "subject", "messages": [{"slot", "text", "attachment_title", "attachment_text"}]}]} (empty strings when no
 attachment).""",
     "calendar": """Calendar events. For each slot give a title (keep a given title), a location (a room, a place
-name, or "Zoom") and a description (often empty, or one or two lines: agenda, what to bring). Reply JSON: {"units":
+name, or "Zoom") and a description: often empty, or one or two lines of invite text (an agenda point, "dial-in in
+the invite", the room, what to bring); never a chat line, a correction or a note to someone. Reply JSON: {"units":
 [{"unit", "events": [{"slot", "title", "location", "description"}]}]}.""",
-    "document": """Documents as Markdown. Write the whole text in the given format's spirit: xlsx = a title line then
-mostly pipe tables (several sheets as "## Sheet name" sections with a table each); pptx = "# " per slide with bullets;
-docx and pdf = a titled document with headings, paragraphs and some lists or a table; md = working notes. The title
+    "document": """Documents as Markdown, written as a person's working file: the author and the purpose are given,
+and the file serves that purpose (a quote comparison, a rota, a checklist for the move, a plan for a meeting). Write
+in the given format's spirit: xlsx = a title line then mostly pipe tables (several sheets as "## Sheet name" sections
+with a table each); pptx = "# " per slide with short bullets; docx and pdf = a titled document with headings, short
+paragraphs, lists and a table where one helps; md = working notes. Prefer lists, fragments, tables and short lines;
+a working file may be unfinished (a TODO, an empty cell, "tbc", a line that trails off). Table cells hold the value
+only ("£1,280", "Tue 21/10", "Priya"), never the row label again. A value sits where a working file keeps it: a
+table row with real columns (item | supplier | cost | due), a checklist item, a running note; never a lone "Label:
+value" line. Never talk about the file itself: no "this
+document", "this draft", "version one sets", "(v4)" or "as of this revision". No reflective or motivational lines
+("Clarity is not coldness"), no closing summary. Dates in short forms ("21 Oct", "21/10/25", "Tue 21st"). The title
 is the file name without extension (how people name files: "Q3 support staffing plan", "Kitchen quotes
 comparison"), with no version label (the script adds those). Reply JSON: {"units": [{"unit", "title", "text"}]}.""",
     "transcript": """Transcripts made by speech recognition, for a Zoom call or a recorded phone call: one turn per
 line of speech, speaker by name. Write it as recognition output, not as clean prose: mostly lower case, little
-punctuation, fillers (um, uh, like, you know, sort of), false starts, people cutting in ("--"), a few misheard words,
-small talk at the start and end, side topics. Reply JSON: {"units": [{"unit", "title", "turns": [{"speaker",
-"text"}]}]}; speaker is the person's full name.""",
-    "note": """Personal notes in an Obsidian vault, as Markdown: lists, half-sentences, checkboxes, [[links]] to
-people or matters by name, sometimes a heading. A daily note is a log of that day. Reply JSON: {"units": [{"unit",
-"title", "text", "tags": [...]}]}.""",
+punctuation, fillers (um, uh, like, you know, sort of, I mean: at least three in every 100 words), false starts and
+restarts ("we could-- no we should"), repeated words, people cutting in ("--"), a few misheard words, short turns
+mixed with long ones. No emoji, no "lol" or "haha" (laughter is not transcribed), no smileys. Open the way people
+do at that hour: a greeting that fits the start time ("morning" only before noon, "afternoon" after), someone
+joining late, small talk, or straight into it; never a mic check like "can you hear me" unless something really is
+wrong with the line. At most one or two people greet, then straight in; not everyone says hello in turn. Small
+talk at the end, side topics. Reply JSON: {"units": [{"unit", "title", "turns":
+[{"speaker", "text"}]}]}; speaker is the person's full name.""",
+    "note": """Personal notes in an Obsidian vault, as Markdown, written by the owner for the owner: lists,
+half-sentences, checkboxes, [[links]] to people or matters by name, sometimes a heading, abbreviations, an
+unfinished line. No essays, no reflective or motivational lines, no talk about the note itself. A daily note is a
+log of that day. Reply JSON: {"units": [{"unit", "title", "text", "tags": [...]}]}.""",
     "task": """Tasks in a work tracker: a short title, a description (what and why, acceptance points, links to
 other work by name) and one text per listed comment, written by that comment's author. Reply JSON: {"units":
 [{"unit", "title", "description", "comments": [{"index", "text"}]}]}.""",
@@ -125,7 +169,7 @@ class Context:
         self.containers = {c["id"]: c for c in self.world["containers"]}
         self.subjects = {s["id"]: s for s in self.world["subjects"]}
         self.arcs = {a["id"]: a for a in self.world["arcs"]}
-        self.senders = {s["id"]: s for s in self.world["mail_senders"]}
+        self.senders = senders_mod.all_senders(self.world)
         self.by_unit = {u["unit"]: u for u in self.units}
 
     def name(self, pid: str) -> str:
@@ -135,13 +179,16 @@ class Context:
             return pid[4:]
         return pid
 
-    def voice(self, pid: str) -> str:
+    def voice(self, pid: str, spoken: bool = False) -> str:
         person = self.people.get(pid)
         if not person:
             return ""
         voice = person.get("voice") or {}
         bits = [str(person.get("role") or person.get("relation") or "")]
-        if voice:
+        if voice and spoken:
+            # Typing traits (emoji, typos, bursts) put emoji into transcripts (RISK-2); speech keeps only the tone.
+            bits.append(str(voice.get("tone", "")))
+        elif voice:
             bits.append(
                 f"writes {voice.get('len', 'medium')}, typos {voice.get('typos', 0)}/2, emoji "
                 f"{voice.get('emoji', 0)}/2, bursts {voice.get('bursts', 0)}/2; {voice.get('tone', '')}"
@@ -155,20 +202,34 @@ class Context:
             return str(self.subjects[sid]["name"])
         return self.name(sid)
 
-    def fact_line(self, entry: dict[str, Any]) -> str:
+    def fact_line(self, entry: dict[str, Any], at: str | None = None, fixed: bool = False, exact: bool = False) -> str:
+        """`at` is the slot's own time, so dates can be offered as "tomorrow" or "Tuesday"; `fixed` text (documents,
+        tasks, calendar, notes) is read long after it is written and gets dated forms only; `exact` gives one form."""
         fact = self.facts[entry["fact"]]
         if entry["role"] == "background":
-            return f"background: {fact['value']['v']}"
+            if fact["value"]["type"] == "text":
+                return f"background: {fact['about']}"
+            forms = spoken_forms(fact["value"], self, at, fixed, background=True)
+            return f"background: {fact['about']} (say it as one of: {' / '.join(forms)})"
         hint = ""
-        for st in fact["statements"]:
-            if st.get("wording_hint") and st["role"] == entry["role"]:
+        # G4 hints for these roles open with "Sorry"/"Ignore" (18 of 38) or say "paid"/"yes" (38 of 69), and the
+        # writer copies them: GV-1's style family read evidence off those words (review 2, BUG-5, DEBT-1).
+        hinted = [] if entry["role"] in ("corrects", "confirms") else fact["statements"]
+        for st in hinted:
+            # Hints written before the loose forms existed may carry a full-form date; the writer would copy it.
+            if st.get("wording_hint") and st["role"] == entry["role"] and not textcheck.full_dates(st["wording_hint"]):
                 hint = f' (say it like: "{st["wording_hint"]}")'
                 break
         value = fact["value"]
         if "item" in entry and isinstance(value["v"], list):
             shown = self.name(str(value["v"][entry["item"]]))
+        elif exact:
+            # Later versions of a chain document are script edits that swap this exact text (assemble.revise).
+            shown, hint = f'"{doc_form(value, self)}" (written exactly so)', ""
+        elif entry["role"] in FACT_ROLES:
+            shown = "one of: " + " / ".join(f'"{f}"' for f in spoken_forms(value, self, at, fixed))
         else:
-            shown = show_value(value, self)
+            shown = brief_value(value, self)
         what = f"{self.subject_name(fact['subject'])} - {fact['attribute'].replace('_', ' ')}"
         return f"{entry['role']}: {what} = {shown}{hint}"
 
@@ -176,7 +237,17 @@ class Context:
         items = []
         for key in spec.get("forbid") or []:
             subject, _, attribute = key.rpartition(".")
-            items.append(f"{self.subject_name(subject)}'s {attribute.replace('_', ' ')}")
+            # Text values are ordinary phrases ("in progress"); naming them keeps the writer from using them (N1).
+            words = sorted(
+                {
+                    str(word)
+                    for f in self.facts.values()
+                    if f["subject"] == subject and f["attribute"] == attribute and f["value"]["type"] == "text"
+                    for word in (f["value"]["v"] if isinstance(f["value"]["v"], list) else [f["value"]["v"]])
+                }
+            )
+            said = f" (avoid the words {', '.join(repr(w) for w in words[:3])})" if words else ""
+            items.append(f"{self.subject_name(subject)}'s {attribute.replace('_', ' ')}{said}")
         return f"Do not mention: {'; '.join(items[:12])}" if items else ""
 
 
@@ -239,9 +310,98 @@ def value_forms(value: dict[str, Any], ctx: Context) -> list[str]:
     return [word]
 
 
-def has_value(text: str, value: dict[str, Any], ctx: Context) -> bool:
+def ordinal(n: int) -> str:
+    suffix = "th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{n}{suffix}"
+
+
+def brief_value(value: dict[str, Any], ctx: Context) -> str:
+    """The value for the writer's own understanding (asks, confirms, implies), without the full-form date."""
+    if value["type"] == "date":
+        day = datetime.fromisoformat(str(value["v"]))
+        return f"{day:%a} {day.day} {day:%b}"
+    return show_value(value, ctx)
+
+
+def relative_day(day: datetime, at: str) -> list[str]:
+    """Only within six days: "next Tuesday" and "Tuesday week" are read differently by different people (BUG-3)."""
+    delta = (day.date() - datetime.fromisoformat(at).date()).days
+    name = f"{day:%A}"
+    if delta == 0:
+        return ["today"]
+    if delta == 1:
+        return ["tomorrow", name]
+    if delta == -1:
+        return ["yesterday", name]
+    return [name] if abs(delta) <= 6 else []
+
+
+def doc_form(value: dict[str, Any], ctx: Context) -> str:
+    if value["type"] == "date":
+        day = datetime.fromisoformat(str(value["v"]))
+        return f"{day.day} {day:%b}"
+    if value["type"] == "time":
+        return str(value["v"])
+    return show_value(value, ctx)
+
+
+def round_nice(x: float) -> int:
+    step = 1 if x < 20 else 5 if x < 100 else 10 if x < 500 else 50 if x < 2000 else 100
+    return int(round(x / step) * step)
+
+
+def spoken_forms(
+    value: dict[str, Any], ctx: Context, at: str | None = None, fixed: bool = False, background: bool = False
+) -> list[str]:
+    """Forms a person uses for a value at the slot's time `at` (BUG-1): never the full-form date. `fixed` text is read
+    long after it is written, so it gets no relative words. Background forms are as concrete as a key's (BUG-5)."""
+    v, kind = value["v"], value["type"]
+    if kind == "date":
+        day = datetime.fromisoformat(str(v))
+        rel = relative_day(day, at) if at and not fixed else []
+        th = ordinal(day.day)
+        if background:
+            # As concrete as a key's forms: vague background ("mid-October", "a handful") left other records with
+            # far fewer digits than evidence, and GV-1's style family read evidence off the digits (0.58 vs 0.37).
+            return [f"the {th}", f"{day.day}/{day.month}", *rel[:1]]
+        # Key statements keep the day number: "tomorrow" alone is a value A1 and the question keys cannot find.
+        return [f"the {th}", f"{day.day}/{day.month}", f"{day:%a} {th}", f"{day.day} {day:%b}"]
+    if kind == "time":
+        hour, minute = (int(x) for x in str(v).split(":"))
+        twelve = hour % 12 or 12
+        nxt = (hour + 1) % 12 or 12
+        said = {0: f"{twelve} o'clock", 15: f"quarter past {twelve}", 30: f"half {twelve}", 45: f"quarter to {nxt}"}
+        on = f"{str(value['weekday'])[:3]} " if value.get("weekday") else ""
+        forms = [f"{on}{twelve}:{minute:02d}", f"{on}{v}"]
+        if minute in said:
+            forms.append(on + said[minute])
+        if minute == 0:
+            forms.append(f"{on}{twelve}{'pm' if hour >= 12 else 'am'}")
+        return list(dict.fromkeys(forms))
+    if kind == "money":
+        amount = float(v)
+        if background:
+            nice = round_nice(amount)
+            return [f"£{nice:,}", show_value(value, ctx)]
+        exact = show_value(value, ctx)
+        return [exact, exact.lstrip("£")]
+    if kind == "count":
+        n = int(v)
+        if background:
+            # No "about n": the word marked background records in GV-1's style family (slack, round 10).
+            return [str(n)]
+        return value_forms(value, ctx)
+    return [show_value(value, ctx)]
+
+
+def has_value(text: str, value: dict[str, Any], ctx: Context, at: str | None = None, fixed: bool = False) -> bool:
     low = text.lower()
-    return any(form.lower() in low for form in value_forms(value, ctx) if form)
+    forms = value_forms(value, ctx)
+    if value["type"] == "date":
+        forms += spoken_forms(value, ctx, at, fixed)
+    if value["type"] == "time":
+        forms += spoken_forms(dict(value, weekday=None), ctx)
+    return any(form.lower() in low for form in forms if form)
 
 
 # ---- G6 prompts --------------------------------------------------------------------------------------------------
@@ -275,6 +435,8 @@ def describe(spec: dict[str, Any], ctx: Context) -> str:
             f"format: {spec.get('format')}, folder: {spec['slots'][0].get('native', {}).get('folder')}, "
             f"target length: about {spec['slots'][0]['len']} characters"
         )
+        purpose = arc["title"] if arc else spec.get("topic") or "the author's own use"
+        lines.append(f"author: {ctx.name(spec['slots'][0]['author'])}; the file is for: {purpose}")
         if spec.get("chain"):
             lines.append(
                 "a working document that will be edited later: write it as it stands today; never mention versions, "
@@ -285,8 +447,9 @@ def describe(spec: dict[str, Any], ctx: Context) -> str:
     if kind == "transcript":
         minutes = spec["slots"][0].get("duration_s", 600) // 60
         lines.append(
-            f"{'Zoom meeting' if spec['sub'] == 'zoom' else 'recorded phone call'}, about {minutes} "
-            f"minutes, target about {spec['slots'][0]['len']} characters in all"
+            f"{'Zoom meeting' if spec['sub'] == 'zoom' else 'recorded phone call'} starting at "
+            f"{spec['slots'][0]['time'][11:16]}, about {minutes} minutes, target about {spec['slots'][0]['len']} "
+            "characters in all"
         )
     if kind == "note":
         lines.append("daily note" if spec.get("daily") else "topic note")
@@ -305,7 +468,7 @@ def describe(spec: dict[str, Any], ctx: Context) -> str:
         | set(spec.get("people") or [])
         | {p for s in spec["slots"] for p in s.get("to", []) + s.get("cc", [])}
     )
-    voices = [ctx.voice(p) for p in people if p in ctx.people]
+    voices = [ctx.voice(p, spoken=kind == "transcript") for p in people if p in ctx.people]
     if voices:
         lines.append("people:\n" + "\n".join(f"  {v}" for v in voices))
     forbid = ctx.forbid_line(spec)
@@ -313,7 +476,8 @@ def describe(spec: dict[str, Any], ctx: Context) -> str:
         lines.append(forbid)
     if kind == "document":
         # One text for the file; later versions are script edits, so their corrected values are not asked for.
-        facts = [ctx.fact_line(f) for s, f in writer_facts(ctx, spec)]
+        at, chain = spec["slots"][0]["time"], bool(spec.get("chain"))
+        facts = [ctx.fact_line(f, at, fixed=True, exact=chain) for s, f in writer_facts(ctx, spec)]
         lines.append("facts in this document: " + (" | ".join(facts) if facts else "none"))
         return "\n".join(lines)
     lines.append("slots:")
@@ -335,7 +499,9 @@ def slot_line(spec: dict[str, Any], slot: dict[str, Any], ctx: Context) -> str:
     head = f"s{slot['slot']} {clock} {ctx.name(slot['author'])}"
     bits = []
     if kind == "message":
-        bits.append(f"{slot.get('len', 40)} chars")
+        size = slot.get("len", 40)
+        keyed = any(f["role"] in FACT_ROLES for f in slot["facts"])
+        bits.append(f"{size}-{max(2 * size, 80)} chars" if keyed and size < 80 else f"{size} chars")
         if slot.get("reply_to_slot") is not None:
             bits.append(("thread reply to" if slot.get("thread") else "reply to") + f" s{slot['reply_to_slot']}")
         if slot.get("media"):
@@ -373,8 +539,27 @@ def slot_line(spec: dict[str, Any], slot: dict[str, Any], ctx: Context) -> str:
         head = f"s{slot['slot']}"
         if slot.get("len"):
             bits.append(f"{slot['len']} chars")
-    facts = [ctx.fact_line(f) for f in slot["facts"]]
+    if kind in ("message", "mail") and (mark := aside(spec, slot)):
+        bits.append(mark)
+    facts = [ctx.fact_line(f, slot["time"], fixed=kind not in LIVE_KINDS) for f in slot["facts"]]
     return head + (f" [{'; '.join(bits)}]" if bits else "") + ("; facts: " + " | ".join(facts) if facts else "")
+
+
+ASIDE_NUMBER, ASIDE_SLIP = 0.4, 0.12
+
+
+def aside(spec: dict[str, Any], slot: dict[str, Any]) -> str:
+    """Fact-free chat and mail had 1 digit in 106 messages and no self-correction, so a digit or "sorry" marked a
+    fact (review 2, BUG-5). A seeded share of them gets a throwaway number or slip; asking the writer for a rate
+    instead gives no stable one. Short slots ("ok", "ha") have no room for either in real chat."""
+    if slot["facts"] or slot.get("bot") or slot.get("forward") or slot.get("len", 40) < 25:
+        return ""
+    if slot.get("media") and not slot.get("caption"):
+        return ""
+    draw = random.Random(f"{spec['unit']}:{slot['slot']}").random()  # noqa: S311  # nosec B311
+    if draw < ASIDE_NUMBER:
+        return "aside: number"
+    return "aside: slip" if draw < ASIDE_NUMBER + ASIDE_SLIP else ""
 
 
 def unit_tokens(spec: dict[str, Any]) -> int:
@@ -418,15 +603,17 @@ def make_g6(ctx: Context, fam: str, specs: list[dict[str, Any]], out: Path) -> w
         prompt,
         schema(fam),
         out / f"{batch_id}.json",
-        lambda reply: check_g6(reply, specs, ctx),
+        functools.partial(check_g6, specs=specs, ctx=ctx),
         {"units": [s["unit"] for s in specs], "family": fam},
     )
 
 
 def check_g6(reply: dict[str, Any], specs: list[dict[str, Any]], ctx: Context) -> str:
-    """Hard problems (missing unit or slot) fail the try; value misses are soft and only logged after the retry."""
+    """Hard problems (missing unit or slot) fail the try. Value misses and text problems (full-form dates, bare value
+    turns, transcript slips) are soft: the batch is retried once, then kept with the problems logged."""
     got = {u.get("unit"): u for u in reply.get("units", [])}
-    hard, soft = [], []
+    hard: list[str] = []
+    soft = text_problems(reply, specs)
     for spec in specs:
         unit = got.get(spec["unit"])
         if unit is None:
@@ -446,13 +633,73 @@ def check_g6(reply: dict[str, Any], specs: list[dict[str, Any]], ctx: Context) -
             for entry in slot["facts"]:
                 if (slot["slot"], entry["fact"]) not in asked:
                     continue
-                if entry["role"] in FACT_ROLES and "item" not in entry:
-                    fact = ctx.facts[entry["fact"]]
-                    if not has_value(text, fact["value"], ctx):
-                        soft.append(f"{spec['unit']} s{slot['slot']} {entry['fact']}")
+                fact = ctx.facts[entry["fact"]]
+                items = fact["value"]["v"]
+                shown = ctx.name(str(items[entry["item"]])) if "item" in entry and isinstance(items, list) else ""
+                if shown and shown.lower() not in text.lower():
+                    # Review 2, f0567: one list item was never said, so the key held a value no record states.
+                    soft.append(f"{spec['unit']} s{slot['slot']} {entry['fact']} item '{shown}' not found")
+                checked = entry["role"] in FACT_ROLES and "item" not in entry
+                live = spec["kind"] not in LIVE_KINDS
+                if checked and not has_value(text, fact["value"], ctx, slot["time"], live):
+                    soft.append(f"{spec['unit']} s{slot['slot']} {entry['fact']} value not found")
     if hard:
         return "; ".join(hard)
-    return "soft: value not found " + ", ".join(soft) if soft else ""
+    return "soft: " + "; ".join(soft) if soft else ""
+
+
+def text_problems(reply: dict[str, Any], specs: list[dict[str, Any]]) -> list[str]:
+    """BUG-1, RISK-2, DEBT-1 on written text. Mail attachments (invoices, letters) may carry a full-form date."""
+    got = {u.get("unit"): u for u in reply.get("units", [])}
+    problems: list[str] = []
+    said: list[str] = []
+    noise: list[str] = []
+    keyed: list[str] = []
+    for spec in specs:
+        unit = got.get(spec["unit"])
+        if unit is None:
+            continue
+        kind = spec["kind"]
+        if kind == "message":
+            for m in unit.get("messages", []):
+                slot = next((s for s in spec["slots"] if s["slot"] == int(m["slot"])), None)
+                if not slot or slot.get("bot"):
+                    continue
+                roles = {f["role"] for f in slot["facts"]}
+                if not roles:
+                    noise.append(str(m["text"]))
+                elif roles & set(FACT_ROLES):
+                    keyed.append(str(m["text"]))
+        if kind in ("message", "mail"):
+            bodies = {int(m["slot"]): str(m["text"]) for m in unit.get("messages", [])}
+            if kind == "mail" and bodies:
+                bodies[min(bodies)] = f"{unit.get('subject', '')}\n{bodies[min(bodies)]}"
+        elif kind == "transcript":
+            bodies = {0: "\n".join(str(t["text"]) for t in unit.get("turns", []))}
+        else:
+            bodies = {}
+        said += bodies.values()
+        slots = {s["slot"]: s for s in spec["slots"]}
+        for n, text in bodies.items():
+            if textcheck.full_dates(text):
+                problems.append(f"{spec['unit']} s{n} full-form date {textcheck.full_dates(text)[0]!r}")
+            slot = slots.get(n)
+            if kind == "message" and slot and bare_fact_slot(slot) and textcheck.only_value(text):
+                problems.append(f"{spec['unit']} s{n} is only a value ({text.strip()!r}); weave it into a sentence")
+        if kind == "transcript":
+            hour = int(spec["slots"][0]["time"][11:13])
+            turns = [str(t["text"]) for t in unit.get("turns", [])]
+            problems += [f"{spec['unit']} {p}" for p in textcheck.transcript_slips(turns, hour)]
+    if textcheck.formulaic_corrections(said) > 1:
+        problems.append("the 'X now, not Y' correction shape is used more than once")
+    if textcheck.bare_noise(noise, keyed):
+        problems.append("no digit in any fact-free message while fact messages have them; follow the asides")
+    return problems
+
+
+def bare_fact_slot(slot: dict[str, Any]) -> bool:
+    """A fact slot that must not be a bare value. An answer to a question may be ("half 8" after "what time?")."""
+    return bool({f["role"] for f in slot["facts"]} & {"states", "corrects", "contradicts", "background"})
 
 
 def slot_texts(spec: dict[str, Any], unit: dict[str, Any]) -> dict[int, str]:
@@ -480,7 +727,9 @@ The owner is {owner}. For each statement below, write a wording hint: how that s
 that place (a message, a mail, a document line, a calendar entry, a payment reference, a transcript line), in their
 own voice, 4-25 words. With the roles states, answers, corrects and contradicts the hint carries the value as given;
 asks, confirms and implies follow the role rules above. Vary the wording: avoid repeating the subject's name in every
-hint, use the aliases, pronouns and context people use.
+hint, use the aliases, pronouns and context people use. Each statement has its own date: write a date value as that
+speaker would on that day ("the 21st", "21/10", "Tue 21st", "tomorrow" when it is; in documents, tasks and calendar
+entries a short dated form like "21 Oct" or "Tue 21st"), never as weekday + day + month + year.
 
 Reply JSON: {{"facts": [{{"fact", "hints": [{{"index", "hint"}}]}}]}} with one hint per statement index.
 
@@ -507,11 +756,15 @@ def g4_batches(ctx: Context, fact_ids: list[str], out: Path) -> list[wq.Batch]:
                 lines.append(
                     f"  fact {fid}: {subject.get('name', fact['subject'])} (also: "
                     f"{', '.join(subject.get('aliases', []))}) - {fact['attribute']} = "
-                    f"{show_value(fact['value'], ctx)} [{fact['status']}]; {fact.get('about', '')}"
+                    f"{brief_value(fact['value'], ctx)} [{fact['status']}]; {fact.get('about', '')}"
                 )
                 for n, st in enumerate(fact["statements"]):
                     unit = ctx.by_unit[st["unit"]]
-                    lines.append(f"    {n}: {st['role']} by {ctx.name(st['speaker'])} in {where(unit, ctx)}")
+                    slot = next((s for s in unit["slots"] if s["slot"] == st["slot"]), unit["slots"][0])
+                    lines.append(
+                        f"    {n}: {st['role']} by {ctx.name(st['speaker'])} in {where(unit, ctx)} on "
+                        f"{slot['time'][:10]} ({datetime.fromisoformat(slot['time']):%a})"
+                    )
         digest = hashlib.sha256(",".join(ids).encode()).hexdigest()[:10]
         bid = f"g4-{digest}"
         sch = {
@@ -550,83 +803,278 @@ def where(unit: dict[str, Any], ctx: Context) -> str:
 def check_g4(reply: dict[str, Any], ids: list[str], ctx: Context) -> str:
     got = {f.get("fact"): f for f in reply.get("facts", [])}
     missing = [f for f in ids if f not in got or len(got[f].get("hints", [])) < len(ctx.facts[f]["statements"])]
-    return f"hints missing for {missing[:8]}" if missing else ""
+    if missing:
+        return f"hints missing for {missing[:8]}"
+    dated = [f for f in ids if any(textcheck.full_dates(str(h.get("hint", ""))) for h in got[f]["hints"])]
+    return f"soft: full-form date in hints for {dated[:8]}" if dated else ""
 
 
 # ---- G5 templates --------------------------------------------------------------------------------------------------
 G5_PROMPT = """You write the fixed templates of automated emails for invented services, as test data. For each sender
 write {low}-{high} templates: the different kinds of mail this sender really sends (order confirmation, shipped,
-receipt, reminder, password reset, weekly digest, policy update, invite, cancellation ...). Each template has a
-subject and a plain-text body in that service's house style: greeting, short blocks, footer with an unsubscribe or
-help line, legal small print where real ones have it; bodies 400-1500 characters; newsletters longer. Mark slots the
-script fills with these placeholders only: {{first_name}}, {{date}}, {{time}}, {{amount}}, {{item}}, {{place}},
-{{ref}}, {{count}}, {{person}}, {{text}}. Every template has at least two placeholders, and across a sender's
-templates use {{item}} plus the ones that fit (a receipt has {{amount}}, a booking {{date}} and {{time}} and
-{{place}}). No real brands, no URLs, no phone numbers, no email addresses. British English.
+receipt, reminder, password reset, weekly digest, policy update, invite, cancellation ...). The first template is
+the sender's everyday mail (most of its mail uses it), never a cancellation. Each template has a subject and a
+plain-text body in that service's house style: greeting, short blocks, footer with an unsubscribe or help line, legal
+small print where real ones have it; bodies 400-1500 characters; newsletters longer. Mark slots the script fills
+with these placeholders only: {{first_name}}, {{date}}, {{date_past}}, {{time}}, {{amount}}, {{item}}, {{place}},
+{{ref}}, {{count}}, {{person}}, {{text}}. Every template has at least two placeholders and {{item}} in most.
+
+Every filled template must read as one true email, so each template carries its own fill lists:
+- "kind": what the mail is, from the list in the schema. A cancellation says something was cancelled.
+- "item": 3-8 things this template names (for a dentist's reminder "check-up", "hygienist appointment"), as they
+  would appear after "your" or "the", without "your"/"the". Bare nouns: never repeat a word the template puts right
+  before {{item}} ("assigned the {{item}}" with item "assigned module" reads "assigned the assigned module"). All
+  items of one template cost about the same, inside its amount range.
+- "text": 3-6 short phrases that fit this template's {{text}} line and its kind: a receipt's status is "payment
+  received", never "shortlist ready"; a confirmation's is "confirmed", never "cancelled". [] if it has no {{text}}.
+- "amount_low", "amount_high": the GBP range of the {{amount}} in this template (a deposit 50-300, a hosting invoice
+  200-4000; a new boiler is never £42). 0 and 0 if it has no {{amount}}.
+- "count_low", "count_high": the plausible range of {{count}} here (a workshop booking 1-4 places, a licence
+  invoice 5-200 seats). 0 and 0 if it has no {{count}}.
+- "carries": the fact keys listed for this sender (below) whose value reads correctly in this template's
+  placeholder: a "cancelled" value only in a cancellation, a status in a status update, a list of items in a details
+  line, a deposit amount in a deposit or invoice mail. Check every example value of a key: a key with "waitlisted"
+  and "confirmed" among its values goes into a status update, not a confirmation. A template has one {{text}}
+  line, so every text key it carries must read right after that line's label ("Club hours: {{text}}" carries
+  club hours, never the weeks attended); give a text key of another meaning its own template. A list never sits
+  after "Status:". [] when none fit or the sender lists none.
+Per sender also a "vocabulary": "item" 6-12 things it names in general, "text" 4-8 notice phrases, "place" 2-6
+invented places it has (a branch, clinic room, venue, depot) or [] if none (a sender with no places never uses
+{{place}}), "amount_low"/"amount_high" its overall charge range (0 and 0 if it never charges).
+
+Placeholders: {{amount}} already includes the pound sign ("£12.99"): never write "£{{amount}}". {{person}} is a full
+name. {{count}} is a bare number: write it only after a label ("Places: {{count}}", "Seats: {{count}}"), never
+before a noun and never "(s)". {{date}} is an upcoming date, after the email was sent (an appointment, a due date, a
+delivery day); {{date_past}} is a date before the email was sent (received on, paid on, reported on, ordered on).
+Never put {{date}} after past-tense wording. Either may or may not name the weekday. {{time}} is a time like 09:30.
+{{text}} sits where a short phrase reads well ("Status: {{text}}", "Note from the team: {{text}}").
+Each template uses only the placeholders that kind of mail would really show. Across one sender's templates, use
+each of {{amount}}, {{date}}, {{time}}, {{count}}, {{person}}, {{text}} and {{item}} at least once (and {{place}} if
+it has places). Senders marked "organisation" must have all eight, and every fact key listed for them in "carries"
+of at least one template that has the key's placeholder (the part after the colon); add a template for a key that
+fits none (a cancellation notice for a "cancelled" value). Never write a listed example value into a template's
+fixed text. Place {{person}} as a named contact ("Your contact: {{person}}") and {{count}} as a labelled quantity.
+No real brands, no URLs, no phone numbers, no email addresses. British English.
 
 Senders:
 {senders}
 
-Reply JSON: {{"senders": [{{"sender", "templates": [{{"kind", "subject", "body"}}]}}]}}.
+Reply JSON: {{"senders": [{{"sender", "vocabulary": {{"item", "text", "place", "amount_low", "amount_high"}},
+"templates": [{{"kind", "subject", "body", "item", "text", "amount_low", "amount_high", "count_low", "count_high",
+"carries"}}]}}]}}.
 """
-PLACEHOLDERS = ("first_name", "date", "time", "amount", "item", "place", "ref", "count", "person", "text")
+PLACEHOLDERS = ("first_name", "date", "date_past", "time", "amount", "item", "place", "ref", "count", "person", "text")
+NEEDED = ("amount", "date", "time", "count", "person", "text", "item")
+KINDS = (
+    "confirmation",
+    "reminder",
+    "receipt",
+    "invoice",
+    "statement",
+    "cancellation",
+    "change",
+    "status_update",
+    "dispatch",
+    "invitation",
+    "digest",
+    "alert",
+    "account",
+    "policy",
+    "other",
+)
+
+
+def sender_keys(ctx: Context) -> dict[str, dict[str, list[str]]]:
+    """Sender id -> fact key ("attribute:placeholder") -> up to three example values its automated mail carries, so
+    G5 writes a template whose wording fits each (BUG-4: "Status: cancelled" in a confirmation)."""
+    from wcatbench.datasets.memory_r3.assemble import key_slot
+
+    out: dict[str, dict[str, list[str]]] = defaultdict(dict)
+    for unit in ctx.units:
+        if unit.get("mail_type") != "auto":
+            continue
+        for slot in unit["slots"]:
+            for entry in slot["facts"]:
+                if entry["role"] == "background":
+                    continue
+                fact = ctx.facts[entry["fact"]]
+                key = f"{fact['attribute']}:{key_slot(fact, slot['time'])}"
+                seen = out[unit["sender"]].setdefault(key, [])
+                shown = show_value(fact["value"], ctx)[:80]
+                # Every status a text key takes ("waitlisted" as well as "confirmed") decides which mail can carry it.
+                if shown not in seen and len(seen) < (8 if fact["value"]["type"] == "text" else 3):
+                    seen.append(shown)
+    return dict(out)
 
 
 def g5_batches(ctx: Context, out: Path) -> list[wq.Batch]:
     senders = sorted(ctx.senders.values(), key=lambda s: s["id"])
+    keys = sender_keys(ctx)
+    words = {k: arr({"type": "string"}) for k in ("item", "text", "place")}
+    money = {k: {"type": "number"} for k in ("amount_low", "amount_high")}
+    ranges = {k: {"type": "number"} for k in ("amount_low", "amount_high", "count_low", "count_high")}
+    template = obj(
+        strings("subject", "body")
+        | {"kind": {"type": "string", "enum": list(KINDS)}}
+        | {k: arr({"type": "string"}) for k in ("item", "text", "carries")}
+        | ranges
+    )
     sch = {
         "type": "object",
         "additionalProperties": False,
         "required": ["senders"],
         "properties": {
-            "senders": arr(obj(strings("sender") | {"templates": arr(obj(strings("kind", "subject", "body")))}))
+            "senders": arr(obj(strings("sender") | {"vocabulary": obj(words | money), "templates": arr(template)}))
         },
     }
     batches = []
-    for i in range(0, len(senders), 4):
-        group = senders[i : i + 4]
-        lines = "\n".join(
-            f"- {s['id']}: {s['name']} ({s['category']}, {s['account']} mail): {s.get('summary', '')}" for s in group
-        )
-        bid = f"g5-{i // 4 + 1:02d}"
+    # An organisation writes alone: four of them in one reply dropped the fact keys or whole senders. Batch ids
+    # name the organisation, so a ledger rerun that moves keys never shifts which senders a finished batch holds.
+    services = [s for s in senders if not s["id"].startswith("ms-org-")]
+    groups = {f"g5-{i // 4 + 1:02d}": services[i : i + 4] for i in range(0, len(services), 4)}
+    groups |= {f"g5-{s['id'].removeprefix('ms-')}": [s] for s in senders if s["id"].startswith("ms-org-")}
+    for bid, group in groups.items():
+        lines = []
+        for s in group:
+            line = (
+                f"- {s['id']}: {s['name']} ({s['category']}, {s['account']} mail"
+                f"{', organisation' if s['id'].startswith('ms-org-') else ''}): {s.get('summary', '')}"
+            )
+            own = keys.get(s["id"]) or {}
+            if own:
+                line += "\n  Fact keys (key: example values): " + "; ".join(
+                    f"{k}: {' | '.join(v)}" for k, v in sorted(own.items())
+                )
+            lines.append(line)
         ids = [s["id"] for s in group]
         batches.append(
             wq.Batch(
                 bid,
                 "g5",
-                G5_PROMPT.format(low=5, high=8, senders=lines),
+                G5_PROMPT.format(low=5, high=8, senders="\n".join(lines)),
                 sch,
                 out / f"{bid}.json",
-                functools.partial(check_g5, ids=ids),
+                functools.partial(check_g5, ids=ids, keys={sid: keys.get(sid) or {} for sid in ids}),
                 {"senders": ids},
             )
         )
     return batches
 
 
-def check_g5(reply: dict[str, Any], ids: list[str]) -> str:
-    got = {s.get("sender"): s.get("templates", []) for s in reply.get("senders", [])}
-    problems = [f"{i}: {len(got.get(i, []))} templates" for i in ids if len(got.get(i, [])) < 5]
-    return "; ".join(problems)
+def template_slots(template: dict[str, Any]) -> set[str]:
+    return set(re.findall(r"\{(\w+)\}", template["subject"] + template["body"]))
+
+
+def broken(template: dict[str, Any]) -> bool:
+    rest = re.sub(r"\{\w+\}", "", template["subject"] + template["body"])
+    return "{" in rest or "}" in rest
+
+
+def carried(template: dict[str, Any], keys: dict[str, Any]) -> list[str]:
+    """The sender's fact keys a template carries in a placeholder it has; a bare attribute counts for its key."""
+    named = {str(c).strip().strip("{}") for c in template.get("carries") or []}
+    slots = template_slots(template)
+    return sorted(k for k in keys if (k in named or k.split(":")[0] in named) and k.split(":")[1] in slots)
+
+
+def sender_gaps(sender_id: str, entry: dict[str, Any]) -> list[str]:
+    """Placeholders a sender's templates lack: an organisation carries key facts of every type, a service only
+    filler, so only an organisation's gaps would drop a key fact."""
+    used = set().union(*(template_slots(t) for t in entry.get("templates", [])))
+    needed = set(NEEDED)
+    if sender_id.startswith("ms-org-") or (entry.get("vocabulary") or {}).get("place"):
+        needed.add("place")
+    return sorted(needed - used)
+
+
+def check_g5(reply: dict[str, Any], ids: list[str], keys: dict[str, dict[str, list[str]]] | None = None) -> str:
+    """A service's missing placeholders are not retried (G3 gives key facts only to organisations); merge_templates
+    reports them. Every fact key of a sender needs a template that carries it in the key's placeholder."""
+    got = {s.get("sender"): s for s in reply.get("senders", [])}
+    hard: list[str] = []
+    for sid in ids:
+        entry = got.get(sid) or {}
+        templates = entry.get("templates", [])
+        vocab = entry.get("vocabulary") or {}
+        if len(templates) < 5:
+            hard.append(f"{sid}: {len(templates)} templates")
+            continue
+        if len(vocab.get("item", [])) < 6 or len(vocab.get("text", [])) < 4:
+            hard.append(f"{sid}: vocabulary too short")
+        low, high = vocab.get("amount_low", 0), vocab.get("amount_high", 0)
+        if low < 0 or high < low:
+            hard.append(f"{sid}: amount range {low}-{high}")
+        unknown = set().union(*(template_slots(t) for t in templates)) - set(PLACEHOLDERS)
+        if unknown:
+            hard.append(f"{sid}: unknown placeholders {sorted(unknown)}")
+        if not vocab.get("place") and any("place" in template_slots(t) for t in templates):
+            hard.append(f"{sid}: {{place}} without places")
+        if templates[0].get("kind") == "cancellation":
+            hard.append(f"{sid}: the everyday template is a cancellation")
+        for n, t in enumerate(templates):
+            slots = template_slots(t)
+            if "text" in slots and not t.get("text"):
+                hard.append(f"{sid} t{n + 1}: {{text}} without a text list")
+            if "(s)" in t.get("body", "") + t.get("subject", ""):
+                hard.append(f"{sid} t{n + 1}: '(s)'")
+            if broken(t):
+                hard.append(f"{sid} t{n + 1}: a placeholder without its closing brace")
+        own = (keys or {}).get(sid) or {}
+        gaps = sender_gaps(sid, entry)
+        # Only an organisation that carries fact keys needs every placeholder; one without keys sends noise only, and
+        # a forced {count} there failed three rounds in a row.
+        if gaps and sid.startswith("ms-org-") and own:
+            hard.append(f"{sid}: no template with {gaps}")
+        uncarried = [k for k in own if not any(k in carried(t, own) for t in templates)]
+        if uncarried:
+            hard.append(f"{sid}: no template carries {uncarried}")
+        fixed = " ".join(t.get("subject", "") + " " + t.get("body", "") for t in templates).lower()
+        copied = [v for vs in own.values() for v in vs if len(v) > 12 and v.lower() in fixed]
+        if copied:
+            hard.append(f"{sid}: example values in fixed text {copied[:3]}")
+    return "; ".join(hard)
 
 
 def merge_templates(ctx: Context, batch_dir: Path, target: Path) -> dict[str, Any]:
-    templates: dict[str, list[dict[str, Any]]] = {}
+    """`mail.json`: sender id -> {"vocabulary", "templates"} (each template with its id and slots)."""
+    merged: dict[str, dict[str, Any]] = {}
+    keys = sender_keys(ctx)
     for path in sorted(batch_dir.glob("g5-*.json")):
-        reply = json.loads(path.read_text())["reply"]
-        for sender in reply["senders"]:
-            if sender["sender"] in ctx.senders:
-                templates[sender["sender"]] = [
-                    dict(
-                        t,
-                        id=f"{sender['sender']}-t{n + 1}",
-                        slots=sorted(set(re.findall(r"\{(\w+)\}", t["subject"] + t["body"])) & set(PLACEHOLDERS)),
-                    )
-                    for n, t in enumerate(sender["templates"])
-                ]
+        batch = json.loads(path.read_text())
+        for sender in batch["reply"]["senders"]:
+            # Only the senders the batch was asked for: a reply may describe a neighbour too.
+            if sender["sender"] in ctx.senders and sender["sender"] in batch["meta"]["senders"]:
+                merged[sender["sender"]] = {
+                    "vocabulary": sender.get("vocabulary") or {},
+                    "templates": [
+                        dict(
+                            t,
+                            # The filled amount carries its own sign, so a written "£{amount}" would show "££".
+                            subject=t["subject"].replace("£{amount}", "{amount}"),
+                            body=t["body"].replace("£{amount}", "{amount}"),
+                            id=f"{sender['sender']}-t{n + 1}",
+                            slots=sorted(template_slots(t) & set(PLACEHOLDERS)),
+                            carries=carried(t, keys.get(sender["sender"]) or {}),
+                        )
+                        for n, t in enumerate(sender["templates"])
+                        # "The {item planned for" printed a raw brace in 2 evidence mails.
+                        if not broken(t)
+                    ],
+                }
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(json.dumps(templates, indent=2, ensure_ascii=False))
-    return {"senders": len(templates), "templates": sum(len(v) for v in templates.values())}
+    target.write_text(json.dumps(merged, indent=2, ensure_ascii=False))
+    gaps = {sid: g for sid, entry in merged.items() if (g := sender_gaps(sid, entry))}
+    carries = {sid: {k for t in entry["templates"] for k in t["carries"]} for sid, entry in merged.items()}
+    uncarried = {sid: missing for sid, own in keys.items() if (missing := sorted(set(own) - carries.get(sid, set())))}
+    return {
+        "senders": len(merged),
+        "templates": sum(len(v["templates"]) for v in merged.values()),
+        "without_sender": sorted(set(ctx.senders) - set(merged)),
+        "gaps": gaps,
+        # Fact keys the ledger gives a sender that no template carries: G3 changed after G5, so rerun those senders'
+        # batches (move g5-org-<name>.json aside).
+        "uncarried": uncarried,
+    }
 
 
 # ---- steps -----------------------------------------------------------------------------------------------------------

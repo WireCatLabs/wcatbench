@@ -68,6 +68,10 @@ def build(inputs: Inputs) -> list[Entry]:
     for record in inputs.of("document"):
         by_sub[str(record.get("sub") or "local")].append(record)
     where = paths(inputs.of("document"))
+    first: dict[str, str] = {}
+    for record in inputs.of("document"):
+        chain = str(meta(record).get("version_chain") or record["id"])
+        first[chain] = min(first.get(chain, record["timestamp"]), record["timestamp"])
     for sub, records in sorted(by_sub.items()):
         root = inputs.out / "documents" / sub
         for record in sorted(records, key=lambda r: r["timestamp"]):
@@ -77,9 +81,9 @@ def build(inputs: Inputs) -> list[Entry]:
             extension = path.suffix.lower().lstrip(".")
             title = str(meta(record).get("subject") or meta(record).get("title") or path.stem)
             if extension in render.RENDERERS:
-                data = render.RENDERERS[extension](
-                    text, title, str(record.get("author") or ""), local(record["timestamp"])
-                )
+                author = inputs.world.name(str(record.get("author") or "owner"))
+                created = local(first[str(meta(record).get("version_chain") or record["id"])])
+                data = render.render(extension, text, title, author, local(record["timestamp"]), created)
                 write_bytes(target, data, record["timestamp"])
             else:
                 write_text(target, text, record["timestamp"])

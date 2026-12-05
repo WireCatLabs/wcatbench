@@ -10,6 +10,7 @@ EXPECTED and reported apart: they are not failures of the export, and never work
 from __future__ import annotations
 
 import json
+import mailbox
 import os
 import re
 import shutil
@@ -18,6 +19,7 @@ import zipfile
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from email.utils import parseaddr
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -30,15 +32,21 @@ from wcatbench.datasets.memory_r3.export.whatsapp import is_iphone
 from wcatbench.datasets.memory_r3.runner import Profile
 
 # Reader engines (unpdf) installed once online; any pin can use them, so a new pin needs no folder of its own.
-ENGINES = Path(os.environ.get("WCATBENCH_R3_ENGINES", "/home/leemour/.cache/wcat-bench2/tools/wcat-3.10.21-engines"))
+ENGINES = Path(os.environ.get("WCATBENCH_R3_ENGINES", "/home/leemour/.cache/wcat-bench2/tools/wcat-3.10.24-engines"))
 TEXT_FLOOR = 0.98
 # Pre-registered differences (WireCat as it ships, tracked apart): checked, counted and reported, never a failure.
 EXPECTED = {
-    "calendar-cancelled": "BUG-5: wcat drops STATUS:CANCELLED events (cli-core ics-envelope); fixed apart",
-    "calendar-recurring": "BUG-5: RRULE kept as text, instances not expanded; one record per VEVENT is checked",
+    "calendar-cancelled": "BUG-5, pin 3.10.21 only: wcat drops STATUS:CANCELLED events; kept since cli-core 3.12.8",
+    "calendar-recurring": "BUG-5, pin 3.10.21 only: RRULE kept as text, one record per VEVENT; expanded since 3.12.8",
+    "calendar-expanded": "cli-core >= 3.12.8 stores one row per occurrence: a calendar holds more rows than records",
+    "zoom-download-names": "known limit: zoom-cli refuses real Zoom download names, so files are named by START time",
+    "search-skips-cancelled": "known limit: wcat word search skips cancelled events (found here by store row)",
     "zoom-minute": "DEV-Z: a .vtt name holds HH:MM, so the store's start is the spec start floored to the minute",
     "whatsapp-minute": "Android export lines hold HH:MM only: the store's time is the spec time floored to the minute",
-    "payment-search-time": "wcat search shows a transaction's import time, not its statement date (WireCat finding)",
+    "payment-search-time": "pins 3.10.21/3.10.23 only: search shows a transaction's import time; "
+    "since cli-core 3.12.10 it shows the statement date at 12:00 UTC",
+    "slack-search-all": "DEV-S2, pins 3.10.21/3.10.23 only: `wcat search all` leaves Slack out; "
+    "in since cli-core 3.12.10",
     "call-no-text": "DEV-C: a call has no text; I1 counts it, the text check skips it",
     "calendar-all-day": "an all-day event (DATE, no zone) is stored at midnight in the machine's zone, not London's",
 }
@@ -228,6 +236,9 @@ def reported_count(item: dict[str, Any]) -> Any:
     return messages.get("new", messages.get("messages")) if isinstance(messages, dict) else None
 
 
+MEDIA_ROW = re.compile(r"\s*‎?(?:<Media omitted>|<attached: )")
+
+
 def match(inputs: Inputs, stored: dict[tuple[str, ...], Row]) -> list[dict[str, Any]]:
     """One line per corpus record: its stored row (or none), the time and text comparison, and any expected
     difference that explains a miss."""
@@ -257,11 +268,26 @@ def match(inputs: Inputs, stored: dict[tuple[str, ...], Row]) -> list[dict[str, 
                 for k, r in whatsapp[key[1]]
                 if k not in used and r.at == want and (record.get("text") or "").strip() in (r.text or "")
             ]
+            # An empty (media-only) text is contained in every row: take the exact text first, then a media row for
+            # a media record, then the shortest, so it never takes a same-minute row that a worded record needs.
+            text = (record.get("text") or "").strip()
+            candidates.sort(
+                key=lambda c: (
+                    (c[1].text or "").strip() != text,
+                    not text and not MEDIA_ROW.match(c[1].text or ""),
+                    len(c[1].text or ""),
+                )
+            )
             found = candidates[0] if candidates else None
             key, row = (found[0], found[1]) if found else (key, None)
             want_ms = want
         else:
             row = stored.get(key)
+            if row is None and record["kind"] == "calendar" and len(key) == 2:
+                # cli-core >= 3.12.8 expands a series: its master is stored as its first instance, `uid/<start UTC>`.
+                first = at(record["timestamp"]).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+                key = ("event", f"{key[1]}/{first}")
+                row = stored.get(key)
             if record["kind"] == "transcript" and record.get("sub") == "zoom":
                 want_ms, expected = floor_minute(want_ms), "zoom-minute"
             if record["kind"] == "calendar" and pick(record, "all_day") and row is not None and row.at is not None:
@@ -373,17 +399,48 @@ def bucket(record: dict[str, Any], inputs: Inputs) -> tuple[str, ...]:
     return ("zoom",) if sub == "zoom" else ("document", "phone", "recorder")
 
 
-def count_rows(lines: list[dict[str, Any]], inputs: Inputs, stored: Counter[tuple[str, ...]]) -> list[dict[str, Any]]:
-    """Per store account: corpus records (minus pre-registered drops) against the rows the store holds."""
+def event_uids(profile: Profile) -> dict[str, set[str]]:
+    """The calendar UIDs behind each account's stored events (an expanded instance is `uid/<start>`)."""
+    out: dict[str, set[str]] = defaultdict(set)
+    for ext, external in profile.query(
+        "SELECT a.external_id, r.external_id FROM records r JOIN accounts a ON a.id = r.account_id "
+        "WHERE r.type = 'event'"
+    ):
+        out[str(ext)].add(str(external).split("/", 1)[0])
+    return out
+
+
+def count_rows(
+    lines: list[dict[str, Any]],
+    inputs: Inputs,
+    stored: Counter[tuple[str, ...]],
+    uids: dict[str, set[str]] | None = None,
+) -> list[dict[str, Any]]:
+    """Per store account: corpus records (minus pre-registered drops) against the rows the store holds. A calendar
+    whose series wcat expanded (cli-core >= 3.12.8) holds more rows than records: it passes when every record is
+    found and every stored event comes from one of the file's UIDs (`calendar-expanded`)."""
     by_id = {r["id"]: r for r in inputs.records}
     want: Counter[tuple[str, ...]] = Counter()
     for line in lines:
         if line["found"] or "expected" not in line:
             want[bucket(by_id[line["id"]], inputs)] += 1
-    return [
-        {"store": list(key), "expected": want[key], "stored": stored.get(key, 0), "ok": want[key] == stored.get(key, 0)}
-        for key in sorted(set(want) | {k for k, v in stored.items() if v})
-    ]
+    known: dict[str, set[str]] = defaultdict(set)
+    missing: Counter[tuple[str, ...]] = Counter()
+    for line in lines:
+        record = by_id[line["id"]]
+        if record["kind"] == "calendar":
+            known[f"calendar-{record.get('sub')}"].add(str(native(record)["uid"]))
+            missing[bucket(record, inputs)] += int(not line["found"])
+    out = []
+    for key in sorted(set(want) | {k for k, v in stored.items() if v}):
+        expected, have = want[key], stored.get(key, 0)
+        count: dict[str, Any] = {"store": list(key), "expected": expected, "stored": have, "ok": expected == have}
+        account = key[1] if key[0] == "event" else ""
+        if have > expected and account in known and uids is not None:
+            from_file = uids.get(account, set()) <= known[account]
+            count |= {"ok": from_file and not missing[key], "expected": "calendar-expanded", "records": expected}
+        out.append(count)
+    return out
 
 
 def i1(lines: list[dict[str, Any]], log: list[dict[str, Any]], counts: list[dict[str, Any]]) -> dict[str, Any]:
@@ -463,12 +520,82 @@ def readable(path: Path) -> list[tuple[str, str]]:
     return []
 
 
+LIBRARY = re.compile(r"python|openpyxl|xlsxwriter|reportlab|pypdf|fpdf|steve canny|generated (?:by|using)", re.I)
+OFFICE_PEOPLE = ("dc:creator", "cp:lastModifiedBy")
+OFFICE_TOOLS = ("dc:description", "Application", "Company", "Manager", "Template")
+PDF_PEOPLE = ("Author",)
+PDF_TOOLS = ("Creator", "Producer", "Subject", "Keywords")
+
+
+def metadata_fields(path: Path) -> list[tuple[str, str, str]]:
+    """(field, value, role) from an Office file's docProps/core.xml and app.xml or a PDF's info dictionary. The role
+    is `person` for author fields, `tool` for the fields that name the program which wrote the file."""
+    out: list[tuple[str, str, str]] = []
+    if path.suffix in (".docx", ".xlsx", ".pptx"):
+        with zipfile.ZipFile(path) as archive:
+            names = set(archive.namelist())
+            xml = "".join(
+                archive.read(n).decode(errors="replace")
+                for n in ("docProps/core.xml", "docProps/app.xml")
+                if n in names
+            )
+        for tag in OFFICE_PEOPLE + OFFICE_TOOLS:
+            for value in re.findall(rf"<{tag}(?:\s[^>]*)?>([^<]*)</{tag}>", xml):
+                out.append((tag, value, "person" if tag in OFFICE_PEOPLE else "tool"))
+    elif path.suffix == ".pdf":
+        raw = path.read_bytes()
+        for key in PDF_PEOPLE + PDF_TOOLS:
+            for value in re.findall(rb"/" + key.encode() + rb"\s*\(((?:[^()\\]|\\.)*)\)", raw):
+                out.append((key, value.decode("latin-1"), "person" if key in PDF_PEOPLE else "tool"))
+    return out
+
+
+DOMAIN = re.compile(r"@([A-Za-z0-9.-]+\.[A-Za-z]{2,})")
+
+
+def on_domain(domain: str, own: str) -> bool:
+    return domain == own or domain.endswith(f".{own}")
+
+
+def mail_header_domains(inputs: Inputs) -> list[dict[str, str]]:
+    """BUG-6: an automated mail (a Gmail category tab) has its Message-ID on its From domain, and no header names the
+    domain of another sender, as a mail written from another sender's template would."""
+    mails = []
+    for path in sorted((inputs.out / "mail").rglob("*.mbox")):
+        box = mailbox.mbox(path, create=False)
+        try:
+            mails += [(str(path.relative_to(inputs.out)), message) for message in box]
+        finally:
+            box.close()
+    automated = [(rel, m) for rel, m in mails if "Category " in str(m.get("X-Gmail-Labels") or "")]
+    owners = {domain_of(str(m.get("Delivered-To") or "")) for _, m in automated}
+    senders = {domain_of(str(m.get("From") or "")) for _, m in automated} - owners
+    problems = []
+    for rel, mail in automated:
+        own = domain_of(str(mail.get("From") or ""))
+        where = f"{rel}!{mail.get('Message-ID')}"
+        if not on_domain(domain_of(str(mail.get("Message-ID") or "")), own):
+            problems.append({"path": where, "id": str(mail.get("Message-ID")), "where": "header.Message-ID"})
+        for name, value in mail.items():
+            for found in {d.lower() for d in DOMAIN.findall(str(value))}:
+                if not on_domain(found, own) and any(on_domain(found, other) for other in senders - {own}):
+                    problems.append({"path": where, "id": found, "where": f"header.{name}"})
+    return problems
+
+
+def domain_of(header: str) -> str:
+    address = parseaddr(header)[1] or header
+    return address.strip("<> ").rsplit("@", 1)[-1].lower()
+
+
 def t2(inputs: Inputs) -> dict[str, Any]:
     """No record id, unit id or world id (person, organisation, chat, sender, arc) in a path, file name, identifier
     or file content a contestant sees. imports.json is the harness's file, never mounted for a contestant."""
     ids = {r["id"] for r in inputs.records}
     units = {str(r.get("unit")) for r in inputs.records}
     banned = ids | units | world_ids(inputs.world.raw)
+    raw = inputs.world.raw
+    people = {str(p["name"]) for p in raw.get("people") or []} | {str(s["name"]) for s in raw.get("mail_senders") or []}
 
     def tokens(text: str) -> set[str]:
         # Every word-or-dash run, and each dash-free part of it, checked against the banned ids: one pass per file.
@@ -486,6 +613,10 @@ def t2(inputs: Inputs) -> dict[str, Any]:
         problems += [{"path": rel, "id": token, "where": "path"} for token in sorted(tokens(rel))]
         for member, text in readable(path):
             problems += [{"path": rel + member, "id": token, "where": "content"} for token in sorted(tokens(text))]
+        for key, value, role in metadata_fields(path):
+            if LIBRARY.search(value) or (role == "person" and value and value not in people):
+                problems.append({"path": rel, "id": value, "where": f"metadata.{key}"})
+    problems += mail_header_domains(inputs)
     for record in inputs.records:
         nat = native(record)
         for name in ("message_id", "gmail_id", "thrid", "uid", "ts", "external_id", "key", "chat_id"):
@@ -566,7 +697,7 @@ def run_all(data: Path, size: str, engines: Path | None = ENGINES, keep: Path | 
     try:
         profile, log = run_imports(inputs, root, engines)
         lines = match(inputs, store_rows(profile))
-        counts = count_rows(lines, inputs, stored_counts(profile))
+        counts = count_rows(lines, inputs, stored_counts(profile), event_uids(profile))
     finally:
         if keep is None:
             shutil.rmtree(root, ignore_errors=True)

@@ -14,6 +14,7 @@ copied under their own names; writer fields (subject, title, location, tags, att
 from __future__ import annotations
 
 import json
+import math
 import random
 import re
 import string
@@ -27,6 +28,7 @@ from wcatbench.datasets.memory_r3 import sealed_dir, write_sealed
 if TYPE_CHECKING:
     from wcatbench.datasets.memory_r3.write import Context
 
+STRAIGHT = {0x2019: "'", 0x2018: "'", 0x201C: '"', 0x201D: '"'}
 SLOT_FIELDS = (
     "to",
     "cc",
@@ -68,7 +70,31 @@ DEFAULTS: dict[str, dict[str, Any]] = {
     "payment": {"payment_type": "card"},
 }
 VERSION_SUFFIX = re.compile(r"[\s_-]*\(?(v\d+(\.\d+)?|version \d+|draft|final)\)?$", re.IGNORECASE)
+SIGN_OFF = re.compile(
+    r"^(best|thanks|thank you|cheers|kind regards|regards|many thanks|speak soon|ta)\b[^\n]{0,20}$", re.I | re.M
+)
+SIGN_OFFS = ("Thanks,", "Best,", "Cheers,", "Many thanks,", "Kind regards,", "Thanks", "Best wishes,", "Speak soon,")
+SPOKEN_FILLERS = ("um, ", "erm, ", "uh, ", "so, um, ", "I mean, ", "you know, ", "er, ")
+FILLER_WORDS = re.compile(r"\b(um+|uh+|erm+|er|hmm+|you know|i mean|sort of|kind of|like)\b", re.I)
+FILLERS_PER_100 = 1.2
+# A count a sender of that kind would print: a clinic books one or two people, an alerting tool counts incidents.
+COUNT_RANGE = {
+    "health": (1, 2),
+    "booking": (1, 6),
+    "invite": (4, 30),
+    "school": (1, 3),
+    "receipt": (1, 6),
+    "delivery": (1, 5),
+    "shipping": (1, 5),
+    "saas_alert": (1, 40),
+    "newsletter": (3, 12),
+    "travel": (1, 4),
+    "hr": (1, 10),
+    "bank": (1, 5),
+    "utility": (1, 3),
+}
 UNIT_FIELDS = ("rrule", "title", "format", "daily", "chain", "domain", "chat_type", "mail_type", "series", "sender")
+# Only for a sender whose G5 vocabulary lacks a list; each sender normally names its own things (BUG-4).
 FILLER = {
     "item": [
         "your order",
@@ -120,6 +146,14 @@ AUTO_LOCAL = {
     "security": "security",
     "hr": "people",
 }
+SLOT_OF_TYPE = {
+    "money": "amount",
+    "date": "date",
+    "time": "time",
+    "place": "place",
+    "count": "count",
+    "person": "person",
+}
 
 
 def unit_writer_files(*dirs: Path) -> dict[str, dict[str, Any]]:
@@ -135,7 +169,7 @@ def unit_writer_files(*dirs: Path) -> dict[str, dict[str, Any]]:
 
 class Assembler:
     def __init__(
-        self, ctx: Context, written: dict[str, dict[str, Any]], templates: dict[str, list[dict[str, Any]]], seed: int
+        self, ctx: Context, written: dict[str, dict[str, Any]], templates: dict[str, dict[str, Any]], seed: int
     ) -> None:
         self.ctx = ctx
         self.written = written
@@ -143,6 +177,13 @@ class Assembler:
         self.seed = seed
         self.owner = ctx.people["owner"]
         self.missing: list[str] = []
+        self.misfit: list[dict[str, Any]] = []
+        self.repointed = {"author": 0, "message_id": 0}
+        # Key facts on automated mail that no G5 template lists in "carries" (the ledger changed after G5).
+        self.uncarried = 0
+        # A reply's "> " block repeats the record it quotes; lead ruling 2026-12-04: that reply is evidence too.
+        self.quotes: dict[str, str] = {}
+        self.carried: dict[str, list[str]] = {}
 
     # ---- helpers -------------------------------------------------------------------------------------------------
     def draw(self, *tag: Any) -> random.Random:
@@ -161,6 +202,13 @@ class Assembler:
             return str(found)
         local = re.sub(r"[^a-z]+", ".", self.name(pid).lower()).strip(".") or "someone"
         return f"{local}@mailbox.example"
+
+    @staticmethod
+    def typed(text: str) -> str:
+        """The writer's long dash and curly apostrophes came in some batches and not others, so a curly "'s" marked
+        evidence in WhatsApp (GV-1 style, round 11). Straight ones also keep names like O'Brien matching."""
+        text = text.replace(" — ", " - ").replace("—", "-")
+        return text.translate(STRAIGHT)
 
     def base(
         self,
@@ -195,7 +243,8 @@ class Assembler:
             "sub": spec["sub"],
             "account": spec["account"],
             "timestamp": slot["time"],
-            "text": text,
+            # The writer's long dash sat in evidence more than in other text (a GV-1 style n-gram); people type "-".
+            "text": self.typed(text) if writer != "script" else text,
             "author": author,
             "author_id": slot["author"],
             "source": source,
@@ -255,6 +304,11 @@ class Assembler:
         for slot in spec["slots"]:
             m = msgs.get(slot["slot"], {})
             body = str(m.get("text", "")).rstrip()
+            rnd = self.draw("sign-off", slot["id"])
+            if body and not SIGN_OFF.search(body[-200:]) and rnd.random() < 0.8:
+                # R5: 0.36 of human mail ended with a sign-off (target >= 0.4); most people sign most mail.
+                first = self.name(slot["author"]).split()[0]
+                body += f"\n\n{rnd.choice(SIGN_OFFS)}\n{first}"
             sent = slot["author"] == "owner"
             if sent and account == "work":
                 body += (
@@ -262,6 +316,7 @@ class Assembler:
                 )
             if slot.get("quoted") and out:
                 prev = out[-1]
+                self.quotes[slot["id"]] = prev["id"]
                 when = datetime.fromisoformat(prev["timestamp"])
                 quoted = "\n".join("> " + line if line else ">" for line in prev["text"].splitlines())
                 body += (
@@ -303,19 +358,70 @@ class Assembler:
     def auto_mail(self, spec: dict[str, Any]) -> list[dict[str, Any]]:
         sender = self.ctx.senders[spec["sender"]]
         slot = spec["slots"][0]
-        fills, wanted = self.auto_values(spec, slot)
-        options = self.templates.get(sender["id"]) or []
+        own = self.templates.get(sender["id"]) or {}
+        options = own.get("templates") or []
         if not options:
             self.missing.append(spec["unit"])
             return []
-        fitting = [t for t in options if wanted <= set(t["slots"])] or options
-        template = fitting[int(slot.get("template_draw", 0.0) * len(fitting)) % len(fitting)]
-        subject = fill(template["subject"], fills)
-        body = fill(template["body"], fills)
-        lost = [k for k in wanted if "{" + k + "}" not in template["subject"] + template["body"]]
-        if lost:
-            body += "\n\n" + "\n".join(f"{k.replace('_', ' ').capitalize()}: {fills[k]}" for k in lost)
+        keys = self.key_values(slot)
+        wanted = {k["slot"] for k in keys}
+        known = set().union(*(t.get("carries") or [] for t in options))
+
+        def fits(template: dict[str, Any], slots: set[str], strict: bool = True) -> bool:
+            if not slots <= set(template["slots"]):
+                return False
+            for key in keys:
+                if strict and key["key"] in known and key["key"] not in (template.get("carries") or []):
+                    return False
+                if key["slot"] == "text" and not text_fits(key["shown"], template):
+                    return False
+            return True
+
+        choose = wanted
+        if not wanted and sender["id"].startswith("ms-org-"):
+            # An organisation's evidence mail needs a template with the value's slot, mostly {amount}; its other mail
+            # picks templates the same way, or "£" alone told evidence apart (GV-1 mail.auto 0.86, round 10).
+            choose = {self.draw("org-slot", slot["id"]).choice(("amount", "amount", "amount", "date", "time", "text"))}
+        fitting = [t for t in options if fits(t, choose)] or [t for t in options if fits(t, wanted)]
+        if not fitting:
+            # G5 carried the key only in templates whose wording contradicts the value: any template that fits it.
+            fitting = [t for t in options if fits(t, wanted, strict=False)]
+            self.uncarried += len(keys)
+        if not fitting:
+            # Every non-background entry is a key statement; a record without its value would carry a false tag.
+            self.misfit.append({"unit": spec["unit"], "sender": sender["id"], "slots": sorted(wanted)})
+            return []
+        if any(k["slot"] == "time" and not k["shown"][:1].isdigit() for k in keys):
+            # A time with its own weekday ("Tuesday 08:00") next to a filled date names two days.
+            fitting = [t for t in fitting if "date" not in t["slots"]] or fitting
+        if sender["id"].startswith("ms-org-"):
+            fitting = [t for t in fitting if "item" in t["slots"]] or fitting
+        # A sender sends mostly one kind of mail (R4: consecutive mails of a sender share >= half their trigrams), so
+        # 19 in 20 use its main template when the values fit it, and the rest spread over the others.
+        draw = float(slot.get("template_draw", 0.0))
+        main = draw < 0.95 and options[0] in fitting and options[0].get("kind") != "cancellation"
+        template = options[0] if main else fitting[int(draw * 997) % len(fitting)]
+        fills = self.auto_values(slot, sender, own.get("vocabulary") or {}, template)
+        fills |= {k["slot"]: k["shown"] for k in keys}
+        weekday = next((k["shown"].split()[0] for k in keys if k["slot"] == "time" and " " in k["shown"]), None)
+        if weekday in WEEKDAYS and "date" not in wanted:
+            sent = datetime.fromisoformat(slot["time"])
+            ahead = (WEEKDAYS.index(weekday) - sent.weekday()) % 7 or 7
+            style = self.draw(sender["id"], "date").randrange(len(DATE_STYLES))
+            fills["date"] = date_text(sent + timedelta(days=ahead), style)
+        subject = tidy(fill(template["subject"], fills))
+        body = tidy(fill(template["body"], fills))
         rec = self.base(spec, slot, body, str(sender["name"]), "script", "Inbox", slot["native"].get("thrid"))
+        # BUG-6: the visible sender is the author and owns the Message-ID domain. G2/G3 should already agree, so a
+        # disagreement is counted in the summary, not silently kept.
+        if rec["author_id"] != sender["id"]:
+            self.repointed["author"] += 1
+            rec["author_id"] = sender["id"]
+        message_id = str(rec["metadata"]["native"].get("message_id") or "")
+        domain = f"@mail.{sender['domain']}.example>"
+        if "@mail." in message_id and not message_id.endswith(domain):
+            self.repointed["message_id"] += 1
+            rec["metadata"]["native"]["message_id"] = message_id.split("@mail.")[0] + domain
         meta = rec["metadata"]
         meta["subject"] = subject
         meta["to"] = [self.email("owner", spec["account"])]
@@ -331,42 +437,58 @@ class Assembler:
         meta["native"]["html"] = True
         return [rec]
 
-    def auto_values(self, spec: dict[str, Any], slot: dict[str, Any]) -> tuple[dict[str, str], set[str]]:
-        rnd = self.draw(slot["id"])
-        when = datetime.fromisoformat(slot["time"]) + timedelta(days=rnd.randint(1, 20))
-        people = [p for p in self.ctx.people.values() if p.get("relation") not in ("crowd", "self")]
-        fills = {
-            "first_name": self.owner["name"].split()[0],
-            "date": f"{when:%A} {when.day} {when:%B %Y}",
-            "time": f"{rnd.choice(range(8, 19))}:{rnd.choice(('00', '15', '30', '45'))}",
-            "amount": f"£{rnd.lognormvariate(3.2, 0.9):,.2f}",
-            "item": rnd.choice(FILLER["item"]),
-            "place": rnd.choice(FILLER["place"]),
-            "ref": "".join(rnd.choice(string.ascii_uppercase + string.digits) for _ in range(8)),
-            "count": str(rnd.randint(2, 40)),
-            "person": str(rnd.choice(people)["name"]),
-            "text": rnd.choice(FILLER["text"]),
-        }
-        wanted: set[str] = set()
+    def key_values(self, slot: dict[str, Any]) -> list[dict[str, str]]:
+        """The slot's key facts: the placeholder each needs, its G5 key and its value exactly as `show_value` gives
+        it, so the key finds it."""
         from wcatbench.datasets.memory_r3.write import show_value
 
+        out = []
         for entry in slot["facts"]:
             if entry["role"] == "background":
                 continue
             fact = self.ctx.facts[entry["fact"]]
-            value = fact["value"]
-            key = {
-                "money": "amount",
-                "date": "date",
-                "time": "time",
-                "place": "place",
-                "count": "count",
-                "person": "person",
-            }.get(value["type"], "text")
-            fills[key] = show_value(value, self.ctx)
-            fills["item"] = self.ctx.subject_name(fact["subject"])
-            wanted |= {key, "item"}
-        return fills, wanted
+            name = key_slot(fact, slot["time"])
+            out.append(
+                {"slot": name, "key": f"{fact['attribute']}:{name}", "shown": show_value(fact["value"], self.ctx)}
+            )
+        return out
+
+    def auto_values(
+        self, slot: dict[str, Any], sender: dict[str, Any], vocabulary: dict[str, Any], template: dict[str, Any]
+    ) -> dict[str, str]:
+        """Filler from the template's own lists and ranges (a status that fits a receipt, places that fit a
+        workshop), else the sender's vocabulary. The item stays the sender's own word: subject names are how the
+        owner speaks of a matter ("Your knee is booked"), not how a clinic's system words it."""
+        rnd = self.draw(slot["id"])
+        sent = datetime.fromisoformat(slot["time"])
+        people = [p for p in self.ctx.people.values() if p.get("relation") not in ("crowd", "self")]
+        low = template.get("amount_low") or vocabulary.get("amount_low") or 5.0
+        high = template.get("amount_high") or vocabulary.get("amount_high") or 120.0
+        count_low, count_high = template.get("count_low") or 0, template.get("count_high") or 0
+        if not 1 <= count_low <= count_high:
+            count_low, count_high = COUNT_RANGE.get(str(sender.get("category")), (1, 12))
+        style = self.draw(sender["id"], "date").randrange(len(DATE_STYLES))
+
+        def word(key: str) -> str:
+            # A sender mostly mails about the same thing (one subscription, one standing order); R4's within-sender
+            # similarity was 0.43 against >= 0.5 when every mail drew a fresh item.
+            options = template.get(key) or vocabulary.get(key) or FILLER[key]
+            own = options[self.draw(sender["id"], template["id"], key).randrange(len(options))]
+            return str(own if rnd.random() < 0.85 else rnd.choice(options))
+
+        return {
+            "first_name": self.owner["name"].split()[0],
+            "date": date_text(sent + timedelta(days=rnd.randint(1, 20)), style),
+            "date_past": date_text(sent - timedelta(days=rnd.randint(1, 20)), style),
+            "time": f"{rnd.randint(8, 18):02d}:{rnd.choice(('00', '15', '30', '45'))}",
+            "amount": f"£{price(rnd, float(low), float(high)):,.2f}",
+            "item": word("item"),
+            "place": word("place"),
+            "ref": "".join(rnd.choice(string.ascii_uppercase + string.digits) for _ in range(8)),
+            "count": str(rnd.randint(count_low, count_high)),
+            "person": str(rnd.choice(people)["name"]),
+            "text": word("text"),
+        }
 
     def calendar(self, spec: dict[str, Any], reply: dict[str, Any], writer: str) -> list[dict[str, Any]]:
         events = {int(e["slot"]): e for e in reply.get("events", [])}
@@ -450,6 +572,9 @@ class Assembler:
             if slot.get("copy_of_slot") is not None:
                 meta["copy_of"] = spec["slots"][slot["copy_of_slot"]]["id"]
                 rec["text"] = first
+            # Every version is an edit of one written text, so each holds most values of the others (r3-checks A1:
+            # tenancy rent restated untagged, the boiler date in two versions).
+            self.carried[slot["id"]] = [s["id"] for s in spec["slots"] if s["id"] != slot["id"]]
             out.append(rec)
         return out
 
@@ -462,15 +587,19 @@ class Assembler:
     ) -> str:
         """A later version: a changed revision line, and every version fact corrected at this version or before
         carries its new value where the old one stood (appended as a change note when the old form is not found)."""
-        from wcatbench.datasets.memory_r3.write import show_value, value_forms
+        from wcatbench.datasets.memory_r3.write import doc_form, show_value, value_forms
 
         text = first
         notes = []
         for at, old, new in late:
             if slot["slot"] < at:
                 continue
-            shown = show_value(new["value"], self.ctx)
-            pairs = [(show_value(old["value"], self.ctx), shown)]
+            shown = doc_form(new["value"], self.ctx)
+            # The writer copies the chain document's one exact form (write.doc_form); the long form is a fallback.
+            pairs = [
+                (doc_form(old["value"], self.ctx), shown),
+                (show_value(old["value"], self.ctx), show_value(new["value"], self.ctx)),
+            ]
             if old["value"]["type"] != "date":
                 # A bare day number or month name is shared by unrelated text ("Feb" in "February"); only whole
                 # dates are swapped for dates.
@@ -489,14 +618,28 @@ class Assembler:
                 what = subject if attribute in subject.lower() else f"{subject}, {attribute}"
                 notes.append(f"- {what}: now {shown}")
         when = datetime.fromisoformat(slot["time"])
-        stamp = f"\n\nRevised {when.day} {when:%B %Y} ({slot.get('version_label') or 'v' + str(slot['version'])})"
+        # No version label or long date in the text (RISK-6, BUG-1): an edit stamp as a working file has one.
+        stamp = f"\n\nLast edited {when:%d/%m/%Y}"
         if notes:
-            stamp += "\n\nChanges in this version:\n" + "\n".join(notes)
+            stamp += "\n\nChanged:\n" + "\n".join(notes)
         return text.rstrip() + stamp
 
     def transcript(self, spec: dict[str, Any], reply: dict[str, Any], writer: str) -> list[dict[str, Any]]:
         slot = spec["slots"][0]
-        text = "\n".join(f"{t['speaker']}: {t['text']}" for t in reply.get("turns", []))
+        turns = [str(t["text"]) for t in reply.get("turns", [])]
+        # R9: the writer gave 0.7 fillers per 100 words against >= 1 in real recognised speech, so some turns open
+        # with one; turns are only prefixed, never cut, so stated values stay intact.
+        rnd = self.draw("fillers", slot["id"])
+        words = sum(len(t.split()) for t in turns)
+        have = sum(len(FILLER_WORDS.findall(t)) for t in turns)
+        order = rnd.sample(range(len(turns)), len(turns))
+        for i in order:
+            if not words or have * 100 / words >= FILLERS_PER_100:
+                break
+            filler = rnd.choice(SPOKEN_FILLERS)
+            turns[i] = filler[0].upper() + filler[1:] + turns[i]
+            have += 1
+        text = "\n".join(f"{t['speaker']}: {said}" for t, said in zip(reply.get("turns", []), turns, strict=True))
         title = str(reply.get("title") or "Call")
         rec = self.base(
             spec, slot, text, self.owner["name"], writer, "Zoom" if spec["sub"] == "zoom" else "Recorder", None
@@ -593,8 +736,62 @@ def late_corrections(ctx: Context, spec: dict[str, Any]) -> list[tuple[int, dict
     return out
 
 
+DATE_STYLES = ("{d:%a} {day} {d:%b}", "{d:%d/%m/%Y}", "{day} {d:%B %Y}", "{d:%A} {day} {d:%B}", "{day} {d:%b %Y}")
+
+
+def date_text(day: datetime, style: int) -> str:
+    """One house style per sender, as real automated mail keeps one."""
+    return DATE_STYLES[style].format(d=day, day=day.day)
+
+
+def price(rnd: random.Random, low: float, high: float) -> float:
+    """A charge in the sender's range, rounded like a price list: small sums end in .99, .49 or .00, larger ones
+    are whole fives."""
+    low = max(1.0, min(low, high))
+    high = max(high, low * 1.5)
+    value = math.exp(rnd.uniform(math.log(low), math.log(high)))
+    if value < 100:
+        return max(1, round(value)) - rnd.choice((0.01, 0.51, 0.0))
+    return float(round(value / 5) * 5)
+
+
 def fill(text: str, values: dict[str, str]) -> str:
     return re.sub(r"\{(\w+)\}", lambda m: values.get(m.group(1), m.group(0)), text)
+
+
+def key_slot(fact: dict[str, Any], sent: str) -> str:
+    """The placeholder a key fact fills: a date before the send day only where the template words it as past."""
+    name = SLOT_OF_TYPE.get(fact["value"]["type"], "text")
+    if name == "date" and str(fact["value"]["v"])[:10] < sent[:10]:
+        return "date_past"
+    return name
+
+
+WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+STATUS_LABEL = re.compile(r"status[^\n{]*\{text\}", re.IGNORECASE)
+
+
+def text_fits(shown: str, template: dict[str, Any]) -> bool:
+    """A key text value the template's wording does not contradict (BUG-4): "cancelled" only in a cancellation and
+    nothing else in one, a confirmation's status says confirmed, and a list never sits on a "Status:" line."""
+    kind = template.get("kind")
+    value = shown.lower()
+    if (value == "cancelled") != (kind == "cancellation"):
+        return False
+    if kind == "confirmation" and "confirm" not in value:
+        return False
+    return not ("," in shown and STATUS_LABEL.search(template["subject"] + "\n" + template["body"]))
+
+
+PLURAL = re.compile(r"\b(\d[\d,]*) (\w+)\(s\)")
+REPEAT = re.compile(r"\b(\w{3,}) (the|your|a|an|this) \1\b", re.IGNORECASE)
+
+
+def tidy(text: str) -> str:
+    """Grammar a fixed template breaks once filled: "3 booking(s)" -> "3 bookings", and "assigned the assigned
+    module" (a verb in the template, the same word starting the item) -> "assigned the module"."""
+    text = PLURAL.sub(lambda m: f"{m.group(1)} {m.group(2)}{'' if m.group(1) == '1' else 's'}", text)
+    return REPEAT.sub(r"\1 \2", text)
 
 
 def luhn_valid(digits: str) -> bool:
@@ -651,6 +848,26 @@ def big_tables(rnd: random.Random, title: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+def quote_tags(quotes: dict[str, str], tags: list[dict[str, str]], ids: set[str]) -> list[dict[str, str]]:
+    """A quoting reply carries the fact tags of every record in its "> " block, nested quotes included, as copy_of."""
+    by_record: dict[str, list[dict[str, str]]] = defaultdict(list)
+    for tag in tags:
+        if tag["role"] != "background":
+            by_record[tag["record"]].append(tag)
+    out = []
+    for reply in sorted(quotes):
+        if reply not in ids:
+            continue
+        seen: set[str] = set()
+        source = quotes.get(reply)
+        while source and source not in seen:
+            seen.add(source)
+            facts = {t["fact"] for t in by_record[source]}
+            out += [{"record": reply, "fact": f, "role": "copy_of", "copy_of": source} for f in sorted(facts)]
+            source = quotes.get(source)
+    return out
+
+
 def run(ctx: Context, out_root: Path, pilot: bool, seed: int) -> dict[str, Any]:
     templates_path = ctx.data / "templates" / "mail.json"
     templates = json.loads(templates_path.read_text()) if templates_path.exists() else {}
@@ -670,6 +887,24 @@ def run(ctx: Context, out_root: Path, pilot: bool, seed: int) -> dict[str, Any]:
         for slot in spec["slots"]:
             if slot["id"] in ids:
                 tags += [{"record": slot["id"], "fact": f["fact"], "role": f["role"]} for f in slot["facts"]]
+    from wcatbench.datasets.memory_r3.write import has_value
+
+    tags += quote_tags(asm.quotes, tags, ids)
+    text_of = {r["id"]: str(r.get("text") or "") for r in records}
+    tagged = {(t["record"], t["fact"]) for t in tags}
+    by_record: dict[str, set[str]] = defaultdict(set)
+    for t in tags:
+        if t["role"] != "background":
+            by_record[t["record"]].add(t["fact"])
+    for record, siblings in sorted(asm.carried.items()):
+        if record not in ids:
+            continue
+        for sibling in siblings:
+            for fact in sorted(by_record[sibling]):
+                value = ctx.facts[fact]["value"]
+                if (record, fact) not in tagged and has_value(text_of[record], value, ctx, fixed=True):
+                    tags.append({"record": record, "fact": fact, "role": "copy_of", "copy_of": sibling})
+                    tagged.add((record, fact))
     written_dir = out_root / "written"
     written_dir.mkdir(parents=True, exist_ok=True)
     (written_dir / "records.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records))
@@ -704,8 +939,13 @@ def run(ctx: Context, out_root: Path, pilot: bool, seed: int) -> dict[str, Any]:
         "units": len(units),
         "missing_units": len(asm.missing),
         "missing_sample": asm.missing[:10],
+        # Automated mails left out because no template of their sender has a key fact's slot.
+        "misfit": len(asm.misfit),
+        "misfit_sample": asm.misfit[:10],
+        "auto_repointed": asm.repointed,
+        "auto_uncarried": asm.uncarried,
         "tags": len(tags),
         "writers": dict(writers),
         "sizes": counts,
-        "ok": not asm.missing,
+        "ok": not asm.missing and not asm.misfit,
     }

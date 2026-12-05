@@ -72,7 +72,7 @@ def describe_questions_cli() -> None:
         cards(pilot / "pilot")
         questions_cli.main(["pick", *base])
         for part in ("dev", "heldout-1"):
-            for step in ("write", "errors", "gate", "audit", "finalize"):
+            for step in ("write", "errors", "leak", "gate", "audit", "finalize"):
                 questions_cli.main([step, "--set", part, *base])
         questions_cli.main(["seal", *base])
         assert '"sha256"' in capsys.readouterr().out

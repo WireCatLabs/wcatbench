@@ -11,11 +11,69 @@ from typing import Any
 
 from wcatbench.datasets.memory_r3.questions import sets as qsets
 from wcatbench.datasets.memory_r3.questions import text
-from wcatbench.datasets.memory_r3.questions.data import SHAPES_WITH_TRAP, VALUE_ROLES, Round, group_of, visible_text
+from wcatbench.datasets.memory_r3.questions.data import (
+    SHAPES_WITH_TRAP,
+    VALUE_ROLES,
+    Round,
+    answer_text,
+    group_of,
+    visible_text,
+)
 
 from .common import config, load, result, set_keys, write
 
 BURST_GAP = timedelta(minutes=10)
+# Lead ruling 2026-12-04: a status word ("agreed") or a bare date names nothing on its own, so outside the evidence it
+# counts only beside the subject in one sentence (or in the record's title); money, counts, times, persons and places
+# keep the record-level rule.
+SENTENCE_LEVEL = frozenset({"text", "date"})
+SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
+# Amendment 2026-12-04 (pilot round 9, most outside hits were false): a speaker label, a greeting, a sign-off or a
+# "wrote:" line names nobody, quoted or not. Quoted text itself stays: a reply quoting evidence is an evidence copy and
+# must be tagged as one (lead ruling 2026-12-04).
+FRAME = re.compile(
+    r"^.*\bwrote:[ \t]*$"
+    r"|^[ \t>]*[A-Z][\w'’.-]*(?: [A-Z][\w'’.-]*){0,3}:(?=[ \t])"  # noqa: RUF001  # a curly apostrophe in names
+    r"|\b(?:Hi|Hello|Dear|Hey)\b[^\n.!?]{0,80},[ \t]*$"
+    r"|^[ \t>]*(?:--)?[ \t]*[A-Z][\w'’-]*(?: [A-Z][\w'’-]*){0,2}[ \t]*$",  # noqa: RUF001
+    re.M,
+)
+WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+
+
+def body_of(record: dict[str, Any]) -> str:
+    """The record's own words: its text and native fields without the title and without the frame lines."""
+    meta = record.get("metadata") or {}
+    title = str(meta.get("subject") or "")
+    full = answer_text(record)
+    body = full[len(title) :] if title and full.startswith(title) else full
+    return FRAME.sub(" ", body)
+
+
+def spoken_forms(kind: str, item: Any) -> list[str]:
+    """How people say a date or time beside the record's own date: "Sat 3rd", "half 1", "quarter to 1". Only for the
+    evidence direction: outside the evidence such a form names nothing."""
+    try:
+        if kind == "date":
+            day = datetime.fromisoformat(str(item)[:10])
+            weekday = WEEKDAYS[day.weekday()]
+            suffix = "th" if 10 <= day.day <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(day.day % 10, "th")
+            ordinal = f"{day.day}{suffix}"
+            return [f"{weekday[:3]} {ordinal}", f"{weekday} {ordinal}", f"{weekday} the {ordinal}"]
+        if kind == "time":
+            hour, minute = (int(p) for p in str(item)[:5].split(":"))
+    except (TypeError, ValueError):
+        return []
+    if kind != "time":
+        return []
+    twelve, after = hour % 12 or 12, (hour + 1) % 12 or 12
+    return {
+        30: [f"half {twelve}", f"half past {twelve}"],
+        15: [f"quarter past {twelve}"],
+        45: [f"quarter to {after}"],
+    }.get(minute, [])
+
+
 MARKUP = re.compile(
     r"\*\*([^*\n]+)\*\*|__([^_\n]+)__|==([^=\n]+)==|<(?:b|strong|mark|em)>([^<]+)</|(?<![\w*])\*([^*\n]+)\*(?![\w*])"
 )
@@ -27,16 +85,60 @@ class Index:
     def __init__(self, data: Round) -> None:
         self.data = data
         self._mentions: dict[str, set[str]] = {}
-        self._norm = {r["id"]: text.norm(visible_text(r)) for r in data.corpus}
+        self._norm = {r["id"]: text.norm(answer_text(r)) for r in data.corpus}
+        self._own: dict[str, tuple[str, str]] = {}
 
     def mentioning(self, subject: str) -> set[str]:
+        """Records naming the subject, in their text or as a payment's counterparty."""
         if subject not in self._mentions:
-            self._mentions[subject] = {r["id"] for r in self.data.corpus if self.data.mentions(r, subject)}
+            names = {text.norm(n) for n in self.data.subject_names(subject)}
+            self._mentions[subject] = {
+                r["id"]
+                for r in self.data.corpus
+                if self.data.mentions(r, subject)
+                or text.norm(str((r.get("metadata") or {}).get("counterparty") or "")) in names
+            }
         return self._mentions[subject]
 
     def holds(self, rid: str, forms: list[str]) -> bool:
         record = self.data.records[rid]
         return text.holds(self._norm[rid], forms, self.data.stems_of(record))
+
+    def own(self, rid: str) -> tuple[str, str]:
+        """The record's title and its own words, both normalised."""
+        if rid not in self._own:
+            record = self.data.records[rid]
+            title = str((record.get("metadata") or {}).get("subject") or "")
+            self._own[rid] = (text.norm(title), text.norm(body_of(record)))
+        return self._own[rid]
+
+    def own_holds(self, rid: str, forms: list[str]) -> bool:
+        title, body = self.own(rid)
+        own = f"{title}\n{body}"
+        return text.holds(own, forms, set(text.stems(own)))
+
+    def named(self, rid: str, subject: str) -> bool:
+        """The record ties itself to the subject: a tag on a fact about it, a payment to it, or a name that picks
+        it out in the title or the record's own words."""
+        if any(self.data.facts.get(f, {}).get("subject") == subject for f, _ in self.data.tags_by_record.get(rid, [])):
+            return True
+        record = self.data.records[rid]
+        names = {text.norm(n) for n in self.data.subject_names(subject)}
+        if text.norm(str((record.get("metadata") or {}).get("counterparty") or "")) in names:
+            return True
+        title, body = self.own(rid)
+        return any(text.has_form(title, n) or text.has_form(body, n) for n in self.data.subject_names(subject))
+
+    def same_sentence(self, rid: str, subject: str, forms: list[str]) -> bool:
+        """The subject's name and the value in one sentence, or both in the record's title."""
+        names = self.data.subject_names(subject)
+        title, body = self.own(rid)
+        if title and text.holds(title, forms) and any(text.has_form(title, n) for n in names):
+            return True
+        for sentence in SENTENCE.split(body):
+            if text.holds(sentence, forms) and any(text.has_form(sentence, name) for name in names):
+                return True
+        return False
 
 
 def burst_text(data: Round, rids: list[str]) -> list[str]:
@@ -49,10 +151,10 @@ def burst_text(data: Round, rids: list[str]) -> list[str]:
         if same and close:
             run.append(record)
             continue
-        out.append("\n".join(visible_text(r) for r in run))
+        out.append("\n".join(answer_text(r) for r in run))
         run = [record]
     if run:
-        out.append("\n".join(visible_text(r) for r in run))
+        out.append("\n".join(answer_text(r) for r in run))
     return out
 
 
@@ -85,16 +187,26 @@ def a1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
         )
         if own and elements and not implied:
             said = burst_text(data, own)
-            for forms in elements:
-                if not any(text.holds(text.norm(t), forms) for t in said):
+            value = fact.get("value") or {}
+            raw = value.get("v")
+            items = raw if isinstance(raw, list) else [raw]
+            for i, forms in enumerate(elements):
+                spoken = spoken_forms(str(value.get("type")), items[i]) if i < len(items) else []
+                if not any(text.holds(text.norm(t), [*forms, *spoken]) for t in said):
                     problems.append(f"{fact['fact']}: no evidence record holds {forms[0]!r}")
         allowed = chain_records(data, fact)
         for fid in data.related_facts(fact):
             other = data.facts[fid]
+            subject = str(other.get("subject"))
+            loose = (other.get("value") or {}).get("type") in SENTENCE_LEVEL
             for forms in data.value_forms(other):
                 strong = [f for f in forms if not text.weak(f)]
-                for rid in index.mentioning(str(other.get("subject"))) - allowed:
-                    if strong and index.holds(rid, strong):
+                for rid in index.mentioning(subject) - allowed:
+                    if strong and index.own_holds(rid, strong):
+                        firm = index.named(rid, subject)
+                        if (loose or not firm) and not index.same_sentence(rid, subject, strong):
+                            weak_hits[fact["fact"]] += 1
+                            continue
                         problems.append(
                             f"{fact['fact']}: value {forms[0]!r} of {fid} with its subject outside evidence, {rid}"
                         )

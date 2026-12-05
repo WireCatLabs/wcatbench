@@ -129,6 +129,71 @@ def describe_export() -> None:
         assert "30/03/2026,DD,BRIGHTWAVE ENERGY DD,32.40,,2417.60" in statement
 
 
+def describe_review_2() -> None:
+    def it_mints_an_automated_message_id_on_the_visible_senders_domain() -> None:
+        from wcatbench.datasets.memory_r3.export.mail import own_message_id
+
+        record = {
+            "metadata": {
+                "mail_type": "auto",
+                "native": {"message_id": "<g7x0bs@mail.pebblemobile.example>"},
+            }
+        }
+        assert own_message_id(record, "appointments@southgatephysio.example") == "<g7x0bs@mail.southgatephysio.example>"
+        assert own_message_id(record, "news@pebblemobile.example") == "<g7x0bs@mail.pebblemobile.example>"
+
+    def it_flags_an_automated_mail_with_another_senders_message_id(data: Path) -> None:
+        inputs = Inputs.load(data, "1x")
+        path = inputs.out / "mail/personal/Takeout/Mail/All mail Including Spam and Trash.mbox"
+        original = path.read_text()
+        path.write_text(original.replace("<inv-q7W2@mail.brightwave.example>", "<inv-q7W2@mail.corvane.example>"))
+        try:
+            problems = ingest.t2(inputs)["problems"]
+        finally:
+            path.write_text(original)
+        assert [p["where"] for p in problems] == ["header.Message-ID"]
+
+    def it_sets_office_properties_as_office_saves_them() -> None:
+        from datetime import datetime
+
+        from wcatbench.datasets.memory_r3.export import render
+
+        first = datetime.fromisoformat("2026-06-01T11:33:00+01:00")
+        this = datetime.fromisoformat("2026-06-09T16:05:00+01:00")
+        data = render.render("docx", "# Plan\n\nOne two three four.", "Plan", "Hannah Doyle", this, first)
+        archive = zipfile.ZipFile(io.BytesIO(data))
+        core, app = archive.read("docProps/core.xml").decode(), archive.read("docProps/app.xml").decode()
+        assert 'W3CDTF">2026-06-01T10:33:00Z</dcterms:created>' in core
+        assert 'W3CDTF">2026-06-09T15:05:00Z</dcterms:modified>' in core
+        assert "<cp:lastModifiedBy>Hannah Doyle</cp:lastModifiedBy>" in core
+        assert "<Application>Microsoft Office Word</Application>" in app
+        assert "<Words>5</Words>" in app
+        assert {i.date_time for i in archive.infolist()} == {(1980, 1, 1, 0, 0, 0)}
+
+    def it_names_iphone_media_as_the_iphone_export_does(data: Path) -> None:
+        from datetime import datetime
+
+        from wcatbench.datasets.memory_r3.export.whatsapp import iphone_media_name
+
+        when = datetime(2023, 5, 14, 21, 7, 2)
+        assert iphone_media_name({"type": "photo", "file_name": "IMG_6896.jpg"}, when, 12) == (
+            "00000012-PHOTO-2023-05-14-21-07-02.jpg"
+        )
+        assert iphone_media_name({"type": "voice_message"}, when, 15) == "00000015-AUDIO-2023-05-14-21-07-02.opus"
+
+    def it_dates_the_slack_zip_and_ics_stamps_from_the_export_not_the_clock(data: Path) -> None:
+        zipped = next((data / "native/1x/slack").rglob("*.zip"))
+        assert {i.date_time[:3] for i in zipfile.ZipFile(zipped).infolist()} == {(2026, 11, 30)}
+        for ics in (data / "native/1x/calendar").glob("*.ics"):
+            text = ics.read_text()
+            for event in text.split("BEGIN:VEVENT")[1:]:
+                fields = dict(line.split(":", 1) for line in event.splitlines() if ":" in line and ";" not in line[:8])
+                start = next(line for line in event.splitlines() if line.startswith("DTSTART"))
+                digits = start.rsplit(":", 1)[-1][:8]
+                assert fields["CREATED"][:8] <= digits
+                assert fields["DTSTAMP"].startswith("20261130T")
+
+
 def describe_checks() -> None:
     def it_finds_no_generator_ids_in_native_files(data: Path) -> None:
         assert ingest.t2(Inputs.load(data, "1x"))["pass"]
@@ -158,6 +223,22 @@ def describe_checks() -> None:
             seed.write_text(original)
         assert {"path": "slack/work/seed.json", "id": "p-priya", "where": "content"} in problems
 
+    def it_flags_a_library_default_author_in_office_metadata(data: Path, tmp_path: Path) -> None:
+        from pptx import Presentation
+
+        inputs = Inputs.load(data, "1x")
+        leaked = inputs.out / "documents" / "local" / "Deck.pptx"
+        Presentation().save(str(leaked))
+        try:
+            problems = ingest.t2(inputs)["problems"]
+        finally:
+            leaked.unlink()
+        assert {
+            "path": "documents/local/Deck.pptx",
+            "id": "Steve Canny",
+            "where": "metadata.cp:lastModifiedBy",
+        } in problems
+
 
 @pytest.mark.slow
 @pytest.mark.skipif(not (TOOLS / "node_modules/.bin/wcat-wirecat").exists(), reason="pinned WireCat CLIs not installed")
@@ -166,5 +247,5 @@ def test_every_native_file_imports_offline_with_its_records_text_and_times(data:
     by_kind = results["I1"]["value"]["by_kind"]
     assert results["I1"]["pass"], results["I1"]["problems"]
     assert results["T1"]["pass"], results["T1"]["problems"]
-    assert by_kind["calendar/work"]["expected_missing"] == 1
+    assert by_kind["calendar/work"]["expected_missing"] == (1 if TOOLS.name == "wcat-3.10.21" else 0)
     assert by_kind["document/drive"]["found"] == 7
