@@ -410,6 +410,7 @@ def main(argv: list[str] | None = None) -> int:
             "mem0-build",
             "openviking-pilot",
             "openviking-build",
+            "openviking-signout",
             "bank-build",
             "stage",
             "owner-sample",
@@ -484,11 +485,18 @@ def main(argv: list[str] | None = None) -> int:
                 print("inspection bundle:", rivals.small_inspection(build))
     elif args.step == "openviking-pilot":
         print(json.dumps(rivals.openviking_pilot(round_of(args).dataset, args.size), indent=1)[:2000])
+    elif args.step == "openviking-signout":
+        # Run when the round's OpenViking test sessions end: the owner's Codex sign-in copy goes (2026-12-05).
+        stores = r3.STORES / args.size
+        for root in (stores / "openviking-b-small", rivals.openviking_root(args.size)):
+            removed = viking.remove_auth_copy(root)
+            print(f"removed {removed}" if removed else f"no sign-in copy under {root}")
     elif args.step == "openviking-build":
         round_ = round_of(args)
         if args.small:
             units, records, _ = r3.small_slice(round_.dataset, round_.size)
             root = round_.stores / "openviking-b-small"
+            viking.check_auth_copies(root)
             try:
                 built = viking.build(round_.dataset, root, 0, lambda _records: units)
             finally:

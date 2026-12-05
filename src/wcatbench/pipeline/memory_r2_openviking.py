@@ -73,6 +73,27 @@ def paths(root: Path) -> dict[str, Path]:
     }
 
 
+def check_auth_copies(root: Path) -> None:
+    """The owner allows one copy of the Codex sign-in, conf/codex_auth.json at mode 600, for OpenViking only
+    (2026-12-05). Any other *auth*.json under the store, or that one readable by others, stops the build. Checked by
+    name and mode; the file is never read."""
+    allowed = paths(root)["auth"]
+    others = sorted(str(p) for p in root.rglob("*auth*.json") if p != allowed) if root.exists() else []
+    if others:
+        raise PermanentError(f"sign-in copies outside {allowed}: {', '.join(others)}")
+    if allowed.exists() and allowed.stat().st_mode & 0o077:
+        raise PermanentError(f"{allowed} is readable by others (mode {oct(allowed.stat().st_mode & 0o777)})")
+
+
+def remove_auth_copy(root: Path) -> Path | None:
+    """The named cleanup step: run when the round's OpenViking test sessions end. Returns the path it removed."""
+    allowed = paths(root)["auth"]
+    if not allowed.exists():
+        return None
+    allowed.unlink()
+    return allowed
+
+
 def config(root: Path) -> dict[str, Any]:
     return {
         "server": {"host": "127.0.0.1", "port": PORT},

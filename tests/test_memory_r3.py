@@ -614,6 +614,29 @@ def round_script() -> ModuleType:
     return module
 
 
+def describe_openviking_sign_in():
+    def it_allows_only_the_store_s_own_600_copy_and_removes_it_by_name(tmp_path: Path):
+        from wcatbench.pipeline import memory_r2_openviking as viking
+
+        root = tmp_path / "openviking-b-small"
+        allowed = viking.paths(root)["auth"]
+        allowed.parent.mkdir(parents=True)
+        allowed.write_text("{}")
+        allowed.chmod(0o600)
+        viking.check_auth_copies(root)
+        allowed.chmod(0o644)
+        with pytest.raises(PermanentError, match="readable by others"):
+            viking.check_auth_copies(root)
+        allowed.chmod(0o600)
+        (root / "home" / ".codex").mkdir(parents=True)
+        (root / "home" / ".codex" / "auth.json").write_text("{}")
+        with pytest.raises(PermanentError, match="sign-in copies outside"):
+            viking.check_auth_copies(root)
+        assert viking.remove_auth_copy(root) == allowed
+        assert not allowed.exists()
+        assert viking.remove_auth_copy(root) is None
+
+
 def describe_sg_store():
     def it_feeds_every_text_store_the_shared_context_rendering(world: dict[str, Path], tmp_path: Path):
         from wcatbench.pipeline import memory_r2_openviking as viking
