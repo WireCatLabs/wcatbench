@@ -770,8 +770,17 @@ def archive_store_check(native: Path, archive_root: Path, records: list[dict[str
     return result
 
 
-def small_coverage(dataset: Path, records: list[dict[str, Any]], items: list[str]) -> dict[str, Any]:
-    """Coverage for every checkable dev value, with an explicit reason for each small-load miss."""
+def small_coverage(
+    dataset: Path,
+    records: list[dict[str, Any]],
+    items: list[str],
+    by_record: dict[str, list[str]] | None = None,
+) -> dict[str, Any]:
+    """Coverage for every checkable dev value, with an explicit reason for each small-load miss.
+
+    With `by_record` (what the store holds per record id: a file, a memory, a unit file) a value counts only inside
+    its own evidence records: a store-wide match found q74863707's date on another record (coordinator, 2026-12-05).
+    Without it, or when no evidence record has provenance, the whole store is searched and the row says so."""
     from wcatbench.pipeline import memory_r3_stores as stores_
     from wcatbench.pipeline import setup_gates as setup_
 
@@ -788,19 +797,23 @@ def small_coverage(dataset: Path, records: list[dict[str, Any]], items: list[str
         needle = setup_.needles(stores_.widened({qid: slot}), corpus)
         if not needle or not needle[0].checkable:
             continue
-        covered = setup_.coverage(needle, setup_.Exported(items, "small store"))[0]
+        own = [text for rid in sorted(evidence) for text in (by_record or {}).get(rid, [])]
+        scope = "evidence records" if own else "store-wide fallback: no provenance"
+        covered = setup_.coverage(needle, setup_.Exported(own or items, scope))[0]
         row = {
             "id": qid,
             "key": qid,
             "value": slot.get("answer"),
             "forms": slot.get("value_forms"),
             "hit": covered["hit"],
+            "scope": scope,
         }
         if not row["hit"]:
             # Decided by what the store was given, not by where the key's evidence lies: a key with evidence both in
             # and out of the slice often has its value in the given half (wcat held 21 of 22 such values), so "some
             # evidence outside" called a store's own loss outside-slice.
-            given = setup_.coverage(needle, setup_.Exported([corpus[rid] for rid in selected], "slice"))[0]
+            given_ids = sorted(evidence & selected)
+            given = setup_.coverage(needle, setup_.Exported([corpus[rid] for rid in given_ids], "slice"))[0]
             row["given"] = given["hit"]
             row["cause"] = "loader-failure" if given["hit"] else "outside-slice"
         rows.append(row)
@@ -815,12 +828,67 @@ def write_small_audits(
     records: list[dict[str, Any]],
     items: list[str],
     check: dict[str, Any],
+    by_record: dict[str, list[str]] | None = None,
 ) -> None:
     provenance = slice_provenance(dataset, size, native)
     (folder / "store-check.json").write_text(json.dumps(check | provenance, ensure_ascii=False, indent=1))
     (folder / "coverage.json").write_text(
-        json.dumps(small_coverage(dataset, records, items) | provenance, ensure_ascii=False, indent=1)
+        json.dumps(small_coverage(dataset, records, items, by_record) | provenance, ensure_ascii=False, indent=1)
     )
+
+
+def files_by_record(native: Path, root: Path) -> dict[str, list[str]]:
+    """What a folder of native files holds per record: the text of the file (or every file under the folder) each
+    import entry names, keyed by the entry's record ids. The ceiling and the bank's raw/ have this provenance."""
+    texts: dict[str, str] = {}
+    out: dict[str, list[str]] = {}
+    for entry in imports_of(native):
+        path = str(entry.get("path") or "")
+        if not path or path == "-" or not entry.get("records"):
+            continue
+        target = root / path
+        files = sorted(p for p in target.rglob("*") if p.is_file()) if target.is_dir() else [target]
+        for file in files:
+            if file.is_file() and str(file) not in texts:
+                texts[str(file)] = file_text(file)
+        held = [texts[str(f)] for f in files if str(f) in texts]
+        for rid in entry["records"]:
+            out.setdefault(str(rid), []).extend(held)
+    return out
+
+
+def openviking_by_record(units_: list[dict[str, Any]], archive_dir: Path) -> dict[str, list[str]]:
+    """OpenViking keeps each added file as a resource folder (summaries and chunks) named from the file: spaces and
+    punctuation become `_`, a long name is cut and given a hash. A unit's folders are those whose name, without the
+    hash, starts its own file name; names named by more than one unit are left out (no provenance)."""
+    taken: set[str] = set()
+    stems = {}
+    for unit in units_:
+        first_line = unit["messages"][0]["content"].split("\n", 1)[0]
+        stems[str(unit["id"])] = re.sub(r"[^\w·-]+", "_", archive.safe_name(first_line, taken, ".md")[:-3])
+    folders = [p for p in archive_dir.iterdir() if p.is_dir()] if archive_dir.exists() else []
+    owners: dict[Path, list[str]] = {}
+    for folder in folders:
+        name = re.sub(r"_[0-9a-f]{8}$", "", folder.name)
+        owners[folder] = [uid for uid, stem in stems.items() if stem.startswith(name) or name.startswith(stem)]
+    out: dict[str, list[str]] = {}
+    for folder, uids in owners.items():
+        if len(uids) != 1:
+            continue
+        texts = [p.read_text(errors="replace") for p in folder.rglob("*") if p.is_file()]
+        unit = next(u for u in units_ if str(u["id"]) == uids[0])
+        for rid in unit["records"]:
+            out.setdefault(str(rid), []).extend(texts)
+    return out
+
+
+def memories_by_record(units_: list[dict[str, Any]], memories: list[dict[str, Any]]) -> dict[str, list[str]]:
+    """An extraction store's memories per record, through the add (`metadata.rid`, a unit id) they came from."""
+    by_unit: dict[str, list[str]] = {}
+    for memory in memories:
+        rid = str((memory.get("metadata") or {}).get("rid") or "")
+        by_unit.setdefault(rid, []).append(str(memory.get("memory") or ""))
+    return {str(r): by_unit.get(str(u["id"]), []) for u in units_ for r in u["records"]}
 
 
 # Session folders.
@@ -1106,6 +1174,7 @@ class R3Round(R2Round):
             records,
             [file_text(p) for p in ceiling.rglob("*") if p.is_file()],
             archive_store_check(native, ceiling, records),
+            files_by_record(native, ceiling),
         )
         return {"wcat": wcat, "ceiling": counts}
 

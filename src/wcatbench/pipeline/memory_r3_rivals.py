@@ -1348,5 +1348,10 @@ def bank_build_small(round_: Any) -> dict[str, Any]:
     # The row's gate is SG-store on the bank plus the raw files it reaches (round config memory-bank-src): the bank
     # keeps navigation and leaves facts in raw/ by design, so scoring curated files alone found 1 of 22 values.
     held = stored_.memory_bank(store).items + [r3.file_text(p) for p in ceiling.rglob("*") if p.is_file()]
-    r3.write_small_audits(store, round_.dataset, round_.size, native, records, held, r3.store_check(records, held))
+    # Per record: its raw files, plus the curated files, which name no source record (searched whole).
+    curated = stored_.memory_bank(store).items
+    by_record = {rid: texts + curated for rid, texts in r3.files_by_record(native, ceiling).items()}
+    r3.write_small_audits(
+        store, round_.dataset, round_.size, native, records, held, r3.store_check(records, held), by_record
+    )
     return {"build": built, "inspection": str(inspection)}

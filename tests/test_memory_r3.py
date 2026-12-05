@@ -1256,6 +1256,20 @@ def describe_rivals():
         assert all(row["given"] for row in rows if not row["hit"])
         given = r3.small_coverage(dataset, records, [r3.context_text(records[0])])["coverage"]
         assert all(row["hit"] for row in given)
+        assert all(row["scope"].startswith("store-wide fallback") for row in given)
+
+    def it_counts_a_value_only_inside_its_own_evidence_records_when_the_store_has_provenance(
+        world: dict[str, Path], tmp_path: Path
+    ):
+        dataset = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
+        records = [next(r for r in rivals.archive.load(dataset) if r["id"] == "b2c3d4e5f6")]
+        text = r3.context_text(records[0])
+        elsewhere = r3.small_coverage(dataset, records, [text], {"b2c3d4e5f6": [""], "other": [text]})["coverage"]
+        assert elsewhere
+        assert not any(row["hit"] for row in elsewhere)
+        assert all(row["scope"] == "evidence records" for row in elsewhere)
+        own = r3.small_coverage(dataset, records, [text], {"b2c3d4e5f6": [text]})["coverage"]
+        assert all(row["hit"] for row in own)
 
     def it_writes_a_small_input_bundle_with_one_unit_per_kind(world: dict[str, Path], tmp_path: Path):
         dataset = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")

@@ -519,6 +519,7 @@ def main(argv: list[str] | None = None) -> int:
                 records,
                 held_items,
                 r3.store_check(records, held_items),
+                r3.openviking_by_record(units, viking.paths(root)["data"] / "viking/default/resources/archive"),
             )
             print(json.dumps(built, indent=1)[:2000])
             held = {unit["id"]: {"files_written": built.get("files", 0)} for unit in units}
