@@ -636,6 +636,13 @@ def describe_openviking_sign_in():
         assert not allowed.exists()
         assert viking.remove_auth_copy(root) is None
 
+    def it_refuses_a_full_build_until_the_owner_placed_the_sign_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(rivals, "corpus_target", lambda *_: {"md5": "0" * 32})
+        monkeypatch.setattr(rivals, "openviking_root", lambda _size: tmp_path / "openviking")
+        monkeypatch.setattr(rivals.viking, "build", lambda *_: pytest.fail("built without a sign-in"))
+        with pytest.raises(PermanentError, match="the owner places it first"):
+            rivals.openviking_build(tmp_path, "1x")
+
     def it_copies_a_sign_in_at_mode_600_and_prints_only_the_path(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ):

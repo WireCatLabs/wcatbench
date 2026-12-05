@@ -43,6 +43,7 @@ OLLAMA_PID = Path(os.environ.get("WCATBENCH_OLLAMA_PID", "/var/tmp/wcat-r2-rival
 EMBEDDING = {"model": "qwen3-embedding:0.6b", "dimension": 1024}
 VLM = {"provider": "openai-codex", "model": "gpt-5.6-terra", "api_base": "https://chatgpt.com/backend-api/codex"}
 TARGET = "viking://resources/archive"
+WIDTH = int(os.environ.get("WCATBENCH_OPENVIKING_WIDTH", "5"))
 # /home is nearly full on this machine (under 4 GB free at times on 2026-12-01); the store lives on /var/tmp.
 STORE_ROOT = Path(os.environ.get("WCATBENCH_OPENVIKING_STORES", "/var/tmp/wcat-r2-rivals/stores"))  # nosec B108
 
@@ -103,7 +104,8 @@ def config(root: Path) -> dict[str, Any]:
         },
         # Its default of 32 VLM calls at once made Codex refuse hundreds of summaries (ModelError after 3 tries);
         # 5 is the round's own width on the subscription (owner, 2026-12-01).
-        "vlm": VLM | {"max_concurrent": 5},
+        # Round 3 may widen it (WCATBENCH_OPENVIKING_WIDTH, coordinator 2026-12-05): concurrency only, same model.
+        "vlm": VLM | {"max_concurrent": WIDTH},
     }
 
 
@@ -254,7 +256,7 @@ def build(dataset: Path, root: Path, limit: int = 0, units_of: Units = units) ->
         "seconds": seconds,
         "data_bytes": disk(p["data"]),
         "embedding": EMBEDDING,
-        "vlm": {k: v for k, v in VLM.items() if k != "api_base"},
+        "vlm": {k: v for k, v in VLM.items() if k != "api_base"} | {"max_concurrent": WIDTH},
     }
     (root / ("build-pilot.json" if limit else "build.json")).write_text(json.dumps(result, indent=1))
     logger.info("OpenViking add: {}", result)

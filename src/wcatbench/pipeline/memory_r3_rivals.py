@@ -1259,6 +1259,10 @@ def openviking_build(dataset: Path, size: str) -> dict[str, Any]:
     """Build the full OpenViking store only from the frozen corpus and retain its local configuration."""
     corpus = corpus_target(dataset, size)
     root = openviking_root(size)
+    # Only the owner places the sign-in (bin/openviking-signin); without it the server would import ~/.codex itself.
+    viking.check_auth_copies(root)
+    if not viking.paths(root)["auth"].exists():
+        raise PermanentError(f"no sign-in at {viking.paths(root)['auth']}: the owner places it first")
     try:
         built = viking.build(dataset, root, 0, r3.units)
     finally:
