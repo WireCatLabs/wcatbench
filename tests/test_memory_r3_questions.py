@@ -389,6 +389,14 @@ def describe_answer_leak_gate() -> None:
         assert out["rejected"] == 1
         assert set(family) <= set(json.loads((folder / "rejected.json").read_text()))
 
+    def it_replaces_a_question_a_check_flagged(done: dict[str, Any]) -> None:
+        root = done["root"]
+        folder = pipeline.set_dir(root, "dev")
+        qid = next(i["id"] for i in pipeline.items_of(root, "dev") if i.get("fact") and not i.get("variant_of"))
+        (folder / "flagged.json").write_text(json.dumps({qid: "S1"}))
+        assert pipeline.replace(root, "dev", 7)["rejected"] == 1
+        assert qid in json.loads((folder / "rejected.json").read_text())
+
 
 def describe_key_exports() -> None:
     def it_lists_stale_values_with_their_kinds(tmp_path: Path) -> None:

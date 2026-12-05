@@ -407,8 +407,8 @@ def base_id(qid: str) -> str:
 
 
 def replace(root: Path, part: str, seed: int) -> dict[str, Any]:
-    """Questions whose 1x audit found a real second answer, that the answer-leak gate dropped, or that ask two things
-    (the error pass's two-asks.json) are rejected; a spare
+    """Questions whose 1x audit found a real second answer, that the answer-leak gate dropped, that ask two things
+    (the error pass's two-asks.json) or that a check flagged (flagged.json) are rejected; a spare
     fact of the same type, from a spare arc, takes each one's place in the plan (a held-out arc never lends a fact to
     dev, and the reverse)."""
     data = round_data(root)
@@ -423,6 +423,8 @@ def replace(root: Path, part: str, seed: int) -> dict[str, Any]:
     flagged = {base_id(q) for q, r in verdicts.items() if r.get("problem") and not r.get("alternative_is_wrong")}
     flagged |= {base_id(q) for q, r in leaked.items() if r.get("dropped")}
     flagged |= {base_id(q) for q in load_json(folder / "two-asks.json", [])}
+    # Ids a check rejected (S1: a dev key that states a held-out value), as {"id": reason}.
+    flagged |= {base_id(q) for q in load_json(folder / "flagged.json", {})}
     bad = [q for q in by_id if q == base_id(q) and q in flagged and q not in rejected]
     parts = load_json(root / "sealed" / "partition.json", {})
     used = {i.get("fact") for i in items}

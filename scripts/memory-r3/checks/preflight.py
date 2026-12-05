@@ -248,6 +248,9 @@ def j1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
         older = qkeys.stale_facts(data, data.facts[key["fact"]])
         stale = {str(s).strip().lower() for s in key.get("stale_forms") or []}
         current = {str(s).strip().lower() for s in key.get("value_forms") or []}
+        # A cancelled plan's answer is "cancelled"; its own value is stale on purpose (keys.stale_values).
+        if "cancelled" in (key.get("required") or []):
+            current = set()
         with_stale += bool(stale)
         if older and not stale and key.get("v3_type") != "contradiction":
             problems.append(f"{key['id']}: an older value exists but the key has no stale form")

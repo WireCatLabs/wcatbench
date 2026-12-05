@@ -796,13 +796,14 @@ def describe_preflight() -> None:
             base | {"id": "qj1none01", "stale_forms": [], "value_forms": ["£40"]},
             base | {"id": "qj1same01", "stale_forms": ["£40"], "value_forms": ["£40"]},
             base | {"id": "qj1good01", "stale_forms": ["£30"], "value_forms": ["£40"]},
+            base | {"id": "qj1gone01", "stale_forms": ["£40"], "value_forms": ["£40"], "required": ["cancelled"]},
         ]
         (small["root"] / "questions" / "dev").mkdir(parents=True)
         (small["root"] / "questions" / "dev" / "keys.json").write_text(json.dumps(keys))
         found = problems("J1", small)
         assert "qj1none01: an older value exists but the key has no stale form" in found
         assert "qj1same01: a stale form is also a form of the current value" in found
-        assert not any(p.startswith("qj1good01") for p in found)
+        assert not any(p.startswith(("qj1good01", "qj1gone01")) for p in found)
 
     def it_gv4_reports_digit_shares_of_fact_and_other_records(small: dict[str, Path]) -> None:
         out = run("GV-4", small)
