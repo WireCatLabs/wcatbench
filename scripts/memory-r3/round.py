@@ -385,9 +385,15 @@ def main(argv: list[str] | None = None) -> int:
     elif args.step == "mem0-build":
         round_ = round_of(args)
         for row in rows_of(args):
-            if r3.ROWS[row].kind == "mem0" and rivals.mem0_build(round_.dataset, round_.stores / row, row).infer:
+            build = rivals.mem0_build(round_.dataset, round_.stores / row, row)
+            if r3.ROWS[row].kind == "mem0" and build.infer:
                 rivals.cost_gate(COST_PILOT, args.size)
-            print(json.dumps(rivals.mem0_build(round_.dataset, round_.stores / row, row).build(), indent=1)[:2000])
+                units = r3.units(archive_.load(round_.dataset))
+                per_char = rivals.build_preflight(COST_PILOT, round_.dataset, units)
+                build.guard = rivals.SpendGuard(
+                    rivals.COST_LIMIT_USD, per_char, round_.stores / row / rivals.SPEND_GUARD_LOG
+                )
+            print(json.dumps(build.build(), indent=1)[:2000])
     elif args.step == "openviking-pilot":
         print(json.dumps(rivals.openviking_pilot(round_of(args).dataset, args.size), indent=1)[:2000])
     elif args.step == "openviking-build":

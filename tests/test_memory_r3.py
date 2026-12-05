@@ -1184,6 +1184,36 @@ def describe_mem0_cost_pilot():
         )
         assert named["user"] == "r3-cost-x-smoke4"
 
+    def it_brakes_a_paid_build_before_the_cap(world: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        dataset = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
+        units = r3.units(rivals.archive.load(dataset))[:6]
+        chars = [rivals.add_chars(u) for u in units]
+        root = tmp_path / "cost"
+        (root / "ds").mkdir(parents=True)
+        (root / "choice.json").write_text(json.dumps({"chosen": "ds"}))
+        (root / "ds" / "estimate.json").write_text(json.dumps({"pilot_usd": 1.0, "pilot_chars": 1000}))
+        with pytest.raises(PermanentError, match="over the"):
+            rivals.build_preflight(root, dataset, units, cap=sum(chars) / 1000 - 0.001)
+        per_char = rivals.build_preflight(root, dataset, units, cap=100.0)
+        monkeypatch.setattr(rivals, "SPEND_STEP", 2)
+        store = FakeMem0(model="model ds")
+        build = rivals.mem0_build(dataset, tmp_path / "m", "mem0-default")
+        (tmp_path / "m").mkdir()
+        # The cap lets the first two batches through and stops the third, so 4 adds go out, never 6.
+        cap = (sum(chars[:4]) + chars[4] / 2) * per_char
+        build.guard = rivals.SpendGuard(cap, per_char, tmp_path / "guard.csv", read=lambda: 0.0, poll=0)
+        with pytest.raises(PermanentError, match="cap"):
+            build.send(store, units)  # type: ignore[arg-type]
+        assert store.sent == 4
+        rows = list(csv.DictReader((tmp_path / "guard.csv").read_text().splitlines()))
+        assert [r["go"] for r in rows] == ["True", "True", "False"]
+        # A spend read above the estimate counts too.
+        early = rivals.SpendGuard(
+            10.0, per_char, tmp_path / "g2.csv", read=iter([0.0, 0.0, 0.0, 9.99]).__next__, poll=0
+        )
+        with pytest.raises(PermanentError):
+            early.check(units[:1])
+
     def it_aborts_an_extraction_build_at_the_first_failed_add(world: dict[str, Path], tmp_path: Path):
         dataset = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
         build = rivals.mem0_build(dataset, tmp_path / "m", "mem0-default")

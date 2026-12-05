@@ -50,10 +50,90 @@ def mem0_user(dataset: Path, row: str) -> str:
     return f"r3-{corpus.parent.name}-{digest}{r3.MEM0_USER_SUFFIX[row]}"
 
 
+class SpendGuard:
+    """The paid build's brake. Before each batch: committed = the larger of the key's spend since the start and the
+    pilot's $ per character times the characters sent (Mem0 extracts after the add returns, so the read lags); the
+    batch goes only if committed plus its own estimate stays at or under the cap. Every check is a row in
+    SPEND_GUARD_LOG."""
+
+    def __init__(
+        self,
+        cap: float,
+        usd_per_char: float,
+        log: Path,
+        read: Callable[[], float] | None = None,
+        poll: float | None = None,
+    ) -> None:
+        self.cap, self.usd_per_char, self.log = cap, usd_per_char, log
+        self.read = read or openrouter_usage
+        self.start = settled_usage(self.read, poll)
+        self.sent_chars = 0
+        self.spent = 0.0
+
+    def check(self, batch: list[dict[str, Any]]) -> None:
+        self.spent = self.read() - self.start
+        committed = max(self.spent, self.sent_chars * self.usd_per_char)
+        nxt = sum(add_chars(u) for u in batch) * self.usd_per_char
+        go = committed + nxt <= self.cap
+        new = not self.log.exists()
+        with self.log.open("a", newline="") as handle:
+            writer = csv.writer(handle)
+            if new:
+                writer.writerow(["time", "spent_usd", "estimate_sent_usd", "next_batch_usd", "cap_usd", "go"])
+            row = [f"{self.spent:.4f}", f"{self.sent_chars * self.usd_per_char:.4f}", f"{nxt:.4f}", self.cap, go]
+            writer.writerow([datetime.now(UTC).isoformat(), *row])
+        logger.info(
+            "Mem0 spend guard: spent {:.2f}, committed {:.2f}, next {:.2f}, cap {}",
+            self.spent,
+            committed,
+            nxt,
+            self.cap,
+        )
+        if not go:
+            raise PermanentError(
+                f"Mem0 build stopped before the {self.cap} USD cap: "
+                f"{committed:.2f} committed + {nxt:.2f} next ({self.log})"
+            )
+
+    def sent(self, batch: list[dict[str, Any]]) -> None:
+        self.sent_chars += sum(add_chars(u) for u in batch)
+
+
+def build_preflight(root: Path, dataset: Path, units: list[dict[str, Any]], cap: float | None = None) -> float:
+    """$ per character of the chosen pilot, after checking the corpus to build projects at or under the cap
+    (COST_LIMIT_USD unless given)."""
+    cap = COST_LIMIT_USD if cap is None else cap
+    choice = json.loads((root / "choice.json").read_text())
+    estimate = json.loads((root / choice["chosen"] / "estimate.json").read_text())
+    per_char = estimate["pilot_usd"] / estimate["pilot_chars"]
+    projected = sum(add_chars(u) for u in units) * per_char
+    logger.info(
+        "Mem0 build preflight on {}: {} adds, projected {:.2f} USD, cap {}", dataset, len(units), projected, cap
+    )
+    if projected > cap:
+        raise PermanentError(
+            f"Mem0 build on {dataset} projects {projected:.2f} USD, over the {cap} USD cap: ask the lead"
+        )
+    return float(per_char)
+
+
 class R3Mem0Build(mem0_.Mem0Build):
     """Round 2's build, then one more send of the adds Mem0's event feed shows failed or never listed. Success
     comes from the feed, never from listing memories: the list repeats and skips memories (lead, 2026-12-04,
     reviews/mem0-missing-records.md), so "list, then re-add what is missing" would re-add stored units."""
+
+    guard: SpendGuard | None = None
+
+    def send(self, store: Mem0Store, todo: list[dict[str, Any]]) -> int:
+        if self.guard is None:
+            return super().send(store, todo)
+        failed = 0
+        for start in range(0, len(todo), SPEND_STEP):
+            batch = todo[start : start + SPEND_STEP]
+            self.guard.check(batch)
+            failed += super().send(store, batch)
+            self.guard.sent(batch)
+        return failed
 
     def settle(self, store: Mem0Store, ids: set[str], wait: int = 1800) -> dict[str, str]:
         """An extraction build stops at the first FAILED add: in round 2 every one failed (out of credits), and a
@@ -91,7 +171,7 @@ class R3Mem0Build(mem0_.Mem0Build):
         return result
 
 
-def mem0_build(dataset: Path, folder: Path, row: str) -> mem0_.Mem0Build:
+def mem0_build(dataset: Path, folder: Path, row: str) -> R3Mem0Build:
     return R3Mem0Build(
         dataset,
         folder,
@@ -163,7 +243,11 @@ COST_SEED = "r3-cost-pilot"
 COST_USER_PREFIX = "r3-cost-"
 COST_UNITS = 20
 SMOKE_UNITS = 2
-COST_LIMIT_USD = 40.0
+# Raised from 40 by the owner, 2026-12-05 (AM-3): the realism rewrite makes chats longer.
+COST_LIMIT_USD = 55.0
+# The build reads the key's spend before every SPEND_STEP adds and stops before the cap would be crossed.
+SPEND_STEP = 100
+SPEND_GUARD_LOG = "spend-guard.csv"
 COST_WAIT = 900
 # The owner tells the two models' spends apart on OpenRouter by time: one model's runs end this long before the
 # other's begin, and every run's exact start and end go to spend-log.csv.

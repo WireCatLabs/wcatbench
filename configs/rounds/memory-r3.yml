@@ -130,6 +130,16 @@ amendments:
       ("deepseek/deepseek-v4.1-flash on every call") for smoke 7 (03:00:55 to 03:06:29 UTC) and the cost pilot
       (03:08:18 to 03:17:07 UTC), plus the spend landing on the wirecat-bench key. The smoke check records an
       unnamed model and fails only on a wrong named one (86aa478).
+  - id: AM-3
+    date: 2026-12-05
+    ruling: owner 2026-12-05, cap $55 (relayed by the lead)
+    what: >-
+      The Mem0 1x extraction build's cap is 55 USD, up from 40: the realism rewrite (data/v3-rw) makes chats longer
+      and the pilot projected 44 to 51 USD. Before the build, the cost is projected again on the corpus being built
+      (the pilot's $ per character); over 55 the build does not start. During it, the key's spend is read before
+      every 100 adds and the build stops before the committed spend (the larger of the spend read and the estimate
+      of the adds sent) plus the next batch would pass 55 (rivals.SpendGuard, spend-guard.csv in the store folder).
+      It builds under the store's own user (mem0_user), never a pilot user. 10x still needs the owner's approval.
 
 contestant:
   wcat:
