@@ -273,6 +273,11 @@ WCAT_SKILL_FOLDERS = (".agents/skills/wcat", ".claude/skills/wcat")
 WCAT_HOME_LOCK = threading.RLock()
 
 
+def installed_version(prefix: Path) -> str:
+    package = prefix / "node_modules" / "@wirecat" / "wirecat" / "package.json"
+    return str(json.loads(package.read_text())["version"]) if package.exists() else ""
+
+
 def wcat_tools(version: str) -> tuple[Path, Path]:
     """A pinned version's install and the relocated copy of its wrappers the sessions mount."""
     return TOOLS / f"wcat-{version}", TOOLS / "r3" / f"wcat-{version}-bin"
@@ -1344,7 +1349,10 @@ class R3Round(R2Round):
             new = self.wcat_setup(self.ROW_SET["wcat-b-new"])
             skill_from = (WCAT_NEWSKILL_SOURCE or "wcat-b-new") if new.pinned else "placeholder"
             return dataclasses.replace(old, store=store, home=homes / name, skill_from=skill_from)
-        return WcatSetup(WCAT_NEW_VERSION, *wcat_tools(WCAT_NEW_VERSION), store, homes / name)
+        prefix, wrappers = wcat_tools(WCAT_NEW_VERSION)
+        # A build from main is pinned under its commit (wcat-main-<sha>, owner rule 2026-12-05) and prints its
+        # package version: the row's version is what the install says it is.
+        return WcatSetup(installed_version(prefix) or WCAT_NEW_VERSION, prefix, wrappers, store, homes / name)
 
     def wcat_database(self, row: Row | None = None) -> Path:
         return self.wcat_setup(row).database
@@ -1364,9 +1372,11 @@ class R3Round(R2Round):
             stamp = setup.home.with_name(f"{setup.home.name}.made.json")
             source = self.wcat_setup(self.ROW_SET[setup.skill_from]) if setup.skill_from in self.ROW_SET else None
             folder_source = setup.skill_from not in ("", "placeholder") and source is None
-            stamped = WCAT_NEW_VERSION if folder_source else source.version if source else ""
+            new = self.wcat_setup(self.ROW_SET["wcat-b-new"])
+            stamped = new.version if folder_source else source.version if source else ""
             want = {
                 "version": setup.version,
+                "prefix": str(setup.prefix),
                 "store": str(setup.store),
                 "skill_from": setup.skill_from,
                 "skill_from_version": stamped,
