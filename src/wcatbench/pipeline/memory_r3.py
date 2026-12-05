@@ -157,13 +157,20 @@ class LocalRival:
         """uv's Python install the venv links to (bin/python -> <install>/bin/python3.12)."""
         return Path(os.path.realpath(self.venv / "bin" / "python")).parent.parent
 
-    def launcher(self, store: Path) -> str:
-        exports = " ".join(f"{k}={v}" for k, v in (("HOME", str(store / "home")), *self.env))
+    @property
+    def inside(self) -> str:
+        return f"{RIVAL_STORE_INSIDE}/{self.store}"
+
+    def launcher(self) -> str:
+        exports = " ".join(f"{k}={v}" for k, v in (("HOME", f"{self.inside}/home"), *self.env))
         return f'#!/bin/sh\nexport {exports}\nexec {self.venv}/bin/{self.cli} "$@"\n'
 
 
 RIVAL_BIN = TOOLS / "r3" / "rival-bin"
 RIVAL_BIN_INSIDE = "/opt/rival-bin"
+# A rival's store mounts at /data/<store>, as a user who installed it there: at its host path `bm project list`
+# printed /home/leemour/.cache/wcat-bench2/..., which the leak gate rejects (rivals pilot, 2026-12-05).
+RIVAL_STORE_INSIDE = "/data"
 LOCAL_TOOLS = TOOLS / "r3-more"
 TELEMETRY_OFF = (("ORT_DISABLE_TELEMETRY", "1"), ("HF_HUB_DISABLE_TELEMETRY", "1"), ("DO_NOT_TRACK", "1"))
 BM_VENV = LOCAL_TOOLS / "bm-1.0.0" / "venv"
@@ -329,10 +336,7 @@ VIEWS = {
     "mem0": MemoryView(roots=(RELAY_INSIDE, *SPILL, *SCRATCH)),
     "openviking": MemoryView(roots=(RELAY_INSIDE, *SPILL, *SCRATCH)),
     "qmd": MemoryView(roots=(QMD_STORE_INSIDE, *SPILL, *SCRATCH)),
-    **{
-        rival.kind: MemoryView(roots=(str(STORES / "1x" / rival.store), *SPILL, *SCRATCH))
-        for rival in LOCAL_RIVALS.values()
-    },
+    **{rival.kind: MemoryView(roots=(rival.inside, *SPILL, *SCRATCH)) for rival in LOCAL_RIVALS.values()},
     "memory-bank-src": MemoryView(
         roots=(BANK_INSIDE, RAW_INSIDE, "/work/AGENTS.md", *SPILL, *SCRATCH),
         relative=("memory-bank", "raw", "AGENTS.md"),
@@ -1290,7 +1294,7 @@ class R3Round(R2Round):
         self.native = self.native or native_root(self.size)
         self.rival_bin().mkdir(parents=True, exist_ok=True)
         for name, rival in LOCAL_RIVALS.items():
-            write_executable(self.rival_bin() / name, rival.launcher(self.stores / rival.store))
+            write_executable(self.rival_bin() / name, rival.launcher())
 
     def rival_bin(self) -> Path:
         """The Basic Memory and MemPalace launchers for this size's stores, mounted at RIVAL_BIN_INSIDE."""
@@ -1490,7 +1494,7 @@ class R3Round(R2Round):
                     (self.rival_bin(), RIVAL_BIN_INSIDE),
                 ),
                 # Overlays: the CLI's reads write its logs, WAL and locks; they vanish with the session.
-                overlays=(*tools.overlays, (store, str(store)), *((c, str(c)) for c in rival.caches)),
+                overlays=(*tools.overlays, (store, rival.inside), *((c, str(c)) for c in rival.caches)),
                 env=tools.env | dict(TELEMETRY_OFF),
             )
         return tools

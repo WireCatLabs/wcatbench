@@ -424,13 +424,15 @@ def describe_secondary_tables():
         view = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
         round_ = r3.R3Round(dataset=view, size="1x", agent=None)
         launcher = (r3.RIVAL_BIN / "1x" / "bm").read_text()
-        assert f"HOME={r3.STORES / '1x' / 'basic-memory-md' / 'home'}" in launcher
+        assert "HOME=/data/basic-memory-md/home " in launcher
+        assert str(r3.STORES) not in launcher
         assert "ORT_DISABLE_TELEMETRY=1" in launcher
         assert launcher.endswith(f'exec {bm.venv}/bin/bm "$@"\n')
         row = r3.ROWS["mempalace-md"]
         tools = round_.tools(row, tmp_path / "run" / "trials" / "mempalace-md" / "q1")
         store = r3.STORES / "1x" / "mempalace-md"
-        assert (store, str(store)) in tools.overlays
+        assert (store, "/data/mempalace-md") in tools.overlays
+        assert r3.VIEWS["mp-md"].roots[0] == "/data/mempalace-md"
         assert (mp.venv, str(mp.venv)) in tools.read_only_at
         assert (round_.rival_bin(), r3.RIVAL_BIN_INSIDE) in tools.read_only_at
         assert tools.env["ORT_DISABLE_TELEMETRY"] == "1"
