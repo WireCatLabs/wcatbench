@@ -561,9 +561,8 @@ def exporters(round_: Any, user_of: Callable[[str], tuple[str, str]]) -> dict[st
         )
 
     def openviking() -> Held:
-        from wcatbench.pipeline import memory_r2_openviking as viking
 
-        return Held(stored_.openviking(viking.root_for(f"v3-{round_.size}")))
+        return Held(stored_.openviking(round_.stores / "openviking-b"))
 
     return {
         "wcat-b": lambda: Held(stored_.wcat(round_.wcat_root)),

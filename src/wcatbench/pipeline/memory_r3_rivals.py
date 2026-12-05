@@ -1225,12 +1225,13 @@ def cost_gate(root: Path, size: str) -> None:
 
 
 def openviking_root(size: str) -> Path:
-    return viking.root_for(f"v3-{size}")
+    # Beside the round's other stores; round 2's /var/tmp/wcat-r2-rivals is gone (2026-12-05).
+    return r3.STORES / size / "openviking-b"
 
 
 def openviking_pilot(dataset: Path, size: str, units: int = OPENVIKING_PILOT_UNITS) -> dict[str, Any]:
     """Build the first `units` units into a store of their own, timed, and extrapolate to the whole size."""
-    root = viking.root_for(f"v3-pilot-{size}")
+    root = openviking_root(f"pilot-{size}")
     total = len(r3.units(archive.load(dataset)))
     started = time.monotonic()
     try:

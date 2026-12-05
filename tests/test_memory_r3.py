@@ -643,17 +643,21 @@ def describe_openviking_sign_in():
         with pytest.raises(PermanentError, match="the owner places it first"):
             rivals.openviking_build(tmp_path, "1x")
 
+    @pytest.mark.parametrize(
+        ("script", "store"), [("openviking-signin", "openviking-b-small"), ("openviking-signin-1x", "openviking-b")]
+    )
     def it_copies_a_sign_in_at_mode_600_and_prints_only_the_path(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+        script: str, store: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ):
         from importlib.machinery import SourceFileLoader
 
-        path = Path(__file__).resolve().parents[1] / "bin" / "openviking-signin"
+        path = Path(__file__).resolve().parents[1] / "bin" / script
         loader = SourceFileLoader("openviking_signin", str(path))
         spec = importlib.util.spec_from_loader("openviking_signin", loader)
         assert spec
         signin = importlib.util.module_from_spec(spec)
         loader.exec_module(signin)
+        assert r3.STORES.parent / "v3" / "1x" / store / "conf" / "codex_auth.json" == signin.DESTINATION
         source = tmp_path / "codex" / "auth.json"
         source.parent.mkdir()
         source.write_text('{"tokens": "fake-secret-value"}')
@@ -1318,15 +1322,15 @@ def describe_rivals():
         from wcatbench.pipeline import memory_r2_openviking as viking
 
         dataset = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
-        monkeypatch.setattr(viking, "root_for", lambda size: tmp_path / "ov" / size)
+        monkeypatch.setattr(rivals, "openviking_root", lambda size: tmp_path / "ov" / size)
         monkeypatch.setattr(
-            viking, "build", lambda *_a: (tmp_path / "ov" / "v3-pilot-1x").mkdir(parents=True) or {"exit": 0}
+            viking, "build", lambda *_a: (tmp_path / "ov" / "pilot-1x").mkdir(parents=True) or {"exit": 0}
         )
         monkeypatch.setattr(viking, "stop", lambda root: None)
         out = rivals.openviking_pilot(dataset, "1x", units=2)
         assert out["units"] == 8
         assert out["runs"]
-        assert json.loads((tmp_path / "ov" / "v3-pilot-1x" / "pilot-estimate.json").read_text())["runs"]
+        assert json.loads((tmp_path / "ov" / "pilot-1x" / "pilot-estimate.json").read_text())["runs"]
 
 
 @pytest.fixture(autouse=True)
