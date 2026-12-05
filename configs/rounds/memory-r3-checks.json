@@ -62,6 +62,7 @@
     {"date": "2026-12-05", "check": "A3, GV-2, R1-R9, V1, V2", "change": "report-only", "reason": "coordinator amendment after the owner ruling 2026-12-05: A3 report-only (lead 01:11); shape and realism checks report-only", "before_rewritten_corpus": true},
     {"date": "2026-12-05", "check": "B1", "change": "blocking on rank 1 on the question's words and on key evidence ids missing from the corpus; top 5, top 5 before the error pass and rare-stem overlap are report-only", "reason": "owner ruling 2026-12-05 via the coordinator names 'BM25 rank 1 on question words' as blocking; the missing-id rule stops keys.json from another corpus passing the gate", "before_rewritten_corpus": true},
     {"date": "2026-12-05", "check": "L1, G1, G2, S1, J1", "change": "new blocking checks from the bench-preflight checklists A and C, scriptable items: leaked labels and tool text, garbage, greeting and speaker settings, the held-out seal, judge-control material in the keys; each fails on any hit", "reason": "owner rule 2026-12-05 (staged gates, checklists in the bench-preflight skill) and the rewrite audit R-1, R-2, R-4, R-5, R-6, via the lead", "before_rewritten_corpus": true},
+    {"date": "2026-12-05", "check": "S1", "change": "a corpus record shared by dev and held-out evidence named in an open file is report-only, counted per file; new blocking rule: no dev question text or dev key states a held-out fact's value together with that fact's subject; the rest of S1 stays blocking", "reason": "lead ruling 2026-12-05 after S1 found 2 shared records on v3: one message often mentions two things and corpus text is visible to every contestant; the seal protects held-out questions, keys and picks", "before_rewritten_corpus": true},
     {"date": "2026-12-05", "check": "GV-4", "change": "new: share of fact records and non-fact records with a digit, per kind; fails when non-fact chat records fall outside 25-35 %; report-only until the lead confirms its class", "reason": "coordinator amendment 2026-12-05 after audit R-3 (80 % of chat fact lines carry a digit against 3 % of chatter)", "before_rewritten_corpus": true}
   ],
   "GV4": {"chat_nonfact_digit_band": [0.25, 0.35], "min_n": 30},
@@ -78,7 +79,8 @@
       "Q1": "blocking", "T2": "blocking", "U1": "blocking",
       "R1": "report-only", "R2": "report-only", "R3": "report-only", "R4": "report-only", "R5": "report-only", "R6": "report-only", "R7": "report-only", "R8": "report-only", "R9": "report-only",
       "V1": "report-only", "V2": "report-only",
-      "L1": "blocking", "G1": "blocking", "G2": "blocking", "S1": "blocking", "J1": "blocking",
+      "L1": "blocking", "G1": "blocking", "G2": "blocking", "J1": "blocking",
+      "S1": {"seal": "blocking", "dev holds a held-out value": "blocking", "shared records": "report-only"},
       "GV-4": "report-only"
     }
   },

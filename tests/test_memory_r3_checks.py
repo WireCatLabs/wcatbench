@@ -765,10 +765,28 @@ def describe_preflight() -> None:
         (folder / "plan.json").chmod(0o644)
         (small["root"] / "questions" / "dev").mkdir(parents=True)
         (small["root"] / "questions" / "dev" / "notes.json").write_text(json.dumps(["qsealed01"]))
-        found = problems("S1", small)
-        assert any("heldout-1/plan.json: mode 0o644" in p for p in found)
-        assert "questions/dev/notes.json: 1 held-out ids in an open file" in found
-        assert not any("qsealed01" in p for p in found)
+        out = run("S1", small)
+        assert any("heldout-1/plan.json: mode 0o644" in p for p in out["problems"])
+        assert "questions/dev/notes.json: 1 held-out ids in an open file" in out["problems"]
+        assert not any("qsealed01" in p for p in out["problems"])
+        assert out["problem_counts_by_rule"]["seal"] == 2
+
+    def it_s1_reports_a_shared_record_and_blocks_a_dev_key_stating_a_held_out_value(small: dict[str, Path]) -> None:
+        (small["sealed"] / "partition.json").write_text(json.dumps({"a_01": "heldout", "a_02": "dev"}))
+        (small["sealed"] / "partition.json").chmod(0o600)
+        shared = evidence(small, "f_01")
+        dev = small["root"] / "questions" / "dev"
+        dev.mkdir(parents=True)
+        (dev / "plan.json").write_text(json.dumps({"items": [{"id": "qdev01", "profile": {"evidence": [shared]}}]}))
+        counts = run("S1", small)["problem_counts_by_rule"]
+        assert counts == {"seal": 0, "dev holds a held-out value": 0, "shared records": 1}
+        data = CHECK_ALL.sys.modules["r3checks.common"].load(small["size_dir"], small["sealed"])
+        fact = next(f for f in data.ledger if f["fact"] == "f_01")
+        said = f"{data.subject_names(fact['subject'])[0]} {data.value_forms(fact)[0][0]}"
+        (dev / "keys.json").write_text(json.dumps([{"id": "qdev01", "fact": "f_02", "text": said, "answer": "x"}]))
+        out = run("S1", small)
+        assert out["problem_counts_by_rule"]["dev holds a held-out value"] == 1
+        assert "qdev01: states a held-out fact's value with its subject" in out["problems"]
 
     def it_j1_needs_the_older_value_as_a_stale_form_never_equal_to_the_current_one(small: dict[str, Path]) -> None:
         base = {"answerable": True, "fact": "f_01", "v3_type": "latest value after a correction", "text": "q"}

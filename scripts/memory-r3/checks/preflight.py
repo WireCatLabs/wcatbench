@@ -25,10 +25,11 @@ from typing import Any
 
 from wcatbench.datasets.memory_r3.questions import keys as qkeys
 from wcatbench.datasets.memory_r3.questions import sets as qsets
+from wcatbench.datasets.memory_r3.questions import text
 from wcatbench.datasets.memory_r3.questions.data import Round, group_of, visible_text
 
 from .answers import question_keys
-from .common import _ID, config, heldout_ids, load, result, write
+from .common import _ID, config, heldout_ids, load, result, set_keys, write
 
 LEAKS = {
     "fact id": re.compile(r"\bf(?:_\d{2,}|\d{4})\b"),
@@ -189,7 +190,8 @@ def s1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
     if partition.exists() and partition.stat().st_mode & 0o777 != 0o600:
         problems.append(f"sealed/partition.json: mode {oct(partition.stat().st_mode & 0o777)}, want 0o600")
     sealed_ids = heldout_ids(data)
-    scanned = 0
+    records = set(data.records)
+    scanned, shared = 0, []
     for folder in (data.root / "questions", data.root / "checks"):
         for path in sorted(folder.rglob("*")) if folder.exists() else []:
             if not path.is_file() or path.suffix not in (".json", ".jsonl", ".md", ".csv", ".txt"):
@@ -197,13 +199,40 @@ def s1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
             scanned += 1
             ids = set(_ID.findall(path.read_text(errors="replace")))
             hits = ids & sealed_ids
-            # A listing of (nearly) every record, like the export's I1 list, tells nothing about which are held-out.
-            if data.records and len(ids & set(data.records)) >= 0.9 * len(data.records):
-                hits -= set(data.records)
+            # Lead ruling 2026-12-05: a corpus record that holds both a dev and a held-out fact is visible to every
+            # contestant anyway; the seal protects held-out questions, keys and picks. Such records are reported.
+            if hits & records:
+                shared.append(f"{path.relative_to(data.root)}: {len(hits & records)} records shared with held-out")
+            hits -= records
             if hits:
                 # A count, never the ids: this line is written to the open checks folder.
                 problems.append(f"{path.relative_to(data.root)}: {len(hits)} held-out ids in an open file")
-    return write(data, result("S1", not problems, 0, {"open files scanned": scanned}, scanned, problems))
+    leaks = dev_holds_heldout(data)
+    value = {"open files scanned": scanned, "shared records (reported)": shared}
+    out = result("S1", not problems and not leaks, 0, value, scanned, problems + leaks + shared)
+    counts = {"seal": len(problems), "dev holds a held-out value": len(leaks), "shared records": len(shared)}
+    return write(data, out | {"problem_counts_by_rule": counts})
+
+
+def dev_holds_heldout(data: Round) -> list[str]:
+    """A dev question or key that states a held-out fact's value beside that fact's subject. A value alone ("09:00",
+    "£40") matches by chance; with its subject it gives the held-out answer away."""
+    arcs = {arc for arc, part in data.partition.items() if part == "heldout"}
+    held = [f for f in data.ledger if str(f.get("arc")) in arcs and f.get("subject")]
+    out = []
+    for key in set_keys(data, "dev"):
+        parts = [key.get("text"), key.get("answer"), *(key.get("stale_forms") or []), *(key.get("value_forms") or [])]
+        blob = text.norm(" ".join(str(p) for p in parts if p))
+        for fact in held:
+            if fact["fact"] == key.get("fact"):
+                continue
+            values = [f for group in data.value_forms(fact) for f in group]
+            if any(text.has_form(blob, v) for v in values) and any(
+                text.has_form(blob, n) for n in data.subject_names(str(fact["subject"]))
+            ):
+                out.append(f"{key['id']}: states a held-out fact's value with its subject")
+                break
+    return out
 
 
 def j1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
