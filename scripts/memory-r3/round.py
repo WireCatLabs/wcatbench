@@ -460,7 +460,7 @@ def stage(args: argparse.Namespace, agent_: Any = None, judge: Any = None) -> in
         "stage_table_strict": report3.stage_table(
             results, scored, answerable, rows, stored, seen_field="evidence_seen_strict_at"
         ),
-        "stage_table_lines": {"stage_table": "loose", "stage_table_strict": "strict"},
+        "stage_table_lines": {"stage_table": "loose", "stage_table_strict": f"strict (rule {r3.STRICT_RULE})"},
         "skills": r3.skill_problems(results),
         "metrics": report3.session_metrics(results, rows),
         "width": {"workers": round_.workers, "backoffs": list(getattr(round_, "backoffs", []))},
@@ -526,6 +526,10 @@ def pool(args: argparse.Namespace) -> int:
     found = [s / "results.jsonl" if (s / "results.jsonl").exists() else s.parent / "results.jsonl" for s in sets]
     results = [[json.loads(line) for line in path.read_text().splitlines() if line] for path in found]
     pooled = report3.pooled(tables, results, [str(s.relative_to(base)) for s in sets])
+    pooled["stage_table_lines"] = {
+        "stage_table": "loose",
+        "stage_table_strict": f"strict (rule {r3.STRICT_RULE})",
+    }
     into = base / args.name
     into.mkdir(parents=True, exist_ok=True)
     (into / "tables.json").write_text(json.dumps(pooled, ensure_ascii=False, indent=1, default=str))
