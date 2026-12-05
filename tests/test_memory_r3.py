@@ -819,6 +819,24 @@ def describe_sg_store():
         plan = {k["id"]: k for k in json.loads((world["dev"] / "keys.json").read_text())}
         assert not stores_.record_coverage(held, corpus, plan, {})["ok"]
 
+    def it_passes_an_unanswerable_only_set_on_volume_and_trap_records(world: dict[str, Path], tmp_path: Path):
+        only = tmp_path / "unans"
+        shutil.copytree(world["dev"], only)
+        slots = json.loads((only / "keys.json").read_text())
+        for slot in slots:
+            slot |= {"type": "unanswerable", "evidence": [], "value_forms": []}
+        (only / "keys.json").write_text(json.dumps(slots))
+        (only / "key.json").write_text(
+            json.dumps([{"question_id": s["id"], "answers": [], "sources": []} for s in slots])
+        )
+        dataset = r3.dataset_view(world["corpus"], only, tmp_path / "view")
+        round_ = SimpleNamespace(dataset=dataset, size="1x", ceiling_root=lambda: tmp_path / "ceiling")
+        r3.link_view(world["native"], tmp_path / "ceiling")
+        config = setup_.GateConfig.load(REPO / "configs" / "rounds" / "memory-r3-setup-gates.json")
+        result = stores_.sg_store(round_, ["ceiling"], config, tmp_path / "sg", True)
+        assert result["rows"]["ceiling"]["passed"]
+        assert result["rows"]["ceiling"]["gates"]["coverage"]["not_applicable"]
+
     def it_finds_a_sheet_by_its_cells_and_sets_a_textless_record_apart():
         sheet = "# Plan\n\n## Dates\n\n| Item | When |\n|---|---|\n| Book the hall | late August |\n"
         sheet += "| Order shirts | mid June |"

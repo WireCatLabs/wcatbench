@@ -831,6 +831,11 @@ def sg_store(
             reason = config.waiver(row, name)
             if not gates[name]["ok"] and reason:
                 gates[name] |= {"ok": True, "waived": reason}
+        if held is not None and not any(s.get("type") != "unanswerable" for s in plan.values()):
+            # An unanswerable-only set (unans-1) has no value to find: the store is checked by volume and by its
+            # trap records, which the questions' lures must be in.
+            for name in ("coverage", "oracle"):
+                gates[name] |= {"ok": True, "not_applicable": "no answerable key in the set"}
         result["passed"] = all(g["ok"] for g in gates.values())
         result["unchecked"] = left_out
         if row == "memory-bank-src" and held is not None:
