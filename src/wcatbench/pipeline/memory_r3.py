@@ -1593,8 +1593,9 @@ class R3Round(R2Round):
         """Round 2's recount reads hermes-home-after/, which pruning removed: count from the kept transcript."""
         if not (trial / "transcript.db.gz").exists():
             return super().recount(result, row, trial)
-        with transcript(trial) as home, tempfile.TemporaryDirectory(prefix="wcat-r3-recount-", dir="/var/tmp") as tmp:
-            staged = Path(tmp)  # nosec B108
+        recount_dir = tempfile.TemporaryDirectory(prefix="wcat-r3-recount-", dir="/var/tmp")  # nosec B108
+        with transcript(trial) as home, recount_dir as tmp:
+            staged = Path(tmp)
             (staged / "hermes-home-after").symlink_to(home)
             (staged / "out").symlink_to(trial / "out")
             return super().recount(result, row, staged)
@@ -1695,7 +1696,7 @@ def build_pyx(into: Path = PYX, python: str = "/usr/bin/python3") -> dict[str, A
     """A venv on the system python (the jail mounts /usr) with pinned packages; the one step with network."""
     if not (into / "bin" / "python3").exists():
         subprocess.run(["uv", "venv", "--python", python, str(into)], check=True, capture_output=True)  # noqa: S603, S607  # nosec
-    subprocess.run(  # noqa: S603  # nosec B603
+    subprocess.run(  # noqa: S603  # nosec B603 B607
         ["uv", "pip", "install", "--python", str(into / "bin" / "python3"), *PYX_PACKAGES],  # noqa: S607
         check=True,
         capture_output=True,

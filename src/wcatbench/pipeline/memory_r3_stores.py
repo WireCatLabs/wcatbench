@@ -38,7 +38,7 @@ from typing import Any
 from loguru import logger
 
 from wcatbench.core.errors import PermanentError
-from wcatbench.core.jail import INSIDE_HOME, Jail
+from wcatbench.core.jail import INSIDE_HOME, Jail, last_json
 from wcatbench.datasets.memory_r3 import runner
 from wcatbench.datasets.memory_r3.questions import text as text_
 from wcatbench.pipeline import memory_r2 as r2
@@ -46,7 +46,6 @@ from wcatbench.pipeline import memory_r2_stored as stored_
 from wcatbench.pipeline import memory_r3 as r3
 from wcatbench.pipeline import setup_gates as setup_
 from wcatbench.pipeline.memory_r2_archive import inside_env, load, load_plan
-from wcatbench.stores.wcat import last_json
 
 NATIVE_INSIDE = "/native"
 WCAT_INSIDE = "/opt/wcat"

@@ -87,10 +87,10 @@ def supply_table(
 def run(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
     data = Round.load(size_dir, sealed_dir)
     if "ledger" in data.missing or "specs" in data.missing:
-        return {"id": "Q1", "pass": False, "threshold": None, "value": None, "n": 0, "problems": ["no ledger or specs"]}
+        return {"id": "Q1", "pass": False, "threshold": None, "value": None, "n": 0, "problems": ["no ledger or specs"]}  # nosec B105
     specs = data.planned_units if data.pilot else data.specs
     out = supply_table(data.ledger, specs, data.size)
     if data.pilot:
         # The pilot holds 5 % of the specs: the §4.4 minimums are for the whole 1x, so the pilot only reports.
-        out |= {"report_only": "pilot: §4.4 minimums apply to the full 1x", "pass": True}
+        out |= {"report_only": "pilot: §4.4 minimums apply to the full 1x", "pass": True}  # nosec B105
     return out

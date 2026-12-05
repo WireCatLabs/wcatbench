@@ -32,6 +32,7 @@ from typing import Any
 from urllib.parse import quote
 
 from wcatbench.core.errors import PermanentError
+from wcatbench.core.jail import last_json
 from wcatbench.core.types import BatchReceipt, Hit, ItemState, Record
 
 # The pinned install (`npm i @wirecat/wirecat@<v> @wirecat/files-cli @wirecat/tg-cli @wirecat/mail-cli`), never the
@@ -54,20 +55,6 @@ def note_title(text: str, taken: set[str]) -> str:
         title, n = f"{base}-{n}", n + 1
     taken.add(title)
     return title
-
-
-def last_json(stdout: str) -> dict[str, Any]:
-    """wcat prints progress lines before its reply: the reply is the last JSON object."""
-    for line in reversed(stdout.strip().splitlines()):
-        line = line.strip()
-        if line.startswith("{"):
-            try:
-                value = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(value, dict):
-                return value
-    return {}
 
 
 class WcatStore:

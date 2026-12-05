@@ -1814,7 +1814,7 @@ def external_q1(sealed: Path) -> dict[str, Any]:
             "supply_table as t;s=Path(sys.argv[1]);r=lambda n:[json.loads(x) for x in (s/n).read_text()"
             ".splitlines()];print(json.dumps(t(r('ledger.jsonl'),r('specs.jsonl'))))"
         )
-        done = subprocess.run(  # noqa: S603  # nosec B603
+        done = subprocess.run(  # noqa: S603  # nosec B603 B607
             ["uv", "run", "python", "-c", code, str(sealed)],  # noqa: S607
             cwd=CHECKS_WORKTREE,
             capture_output=True,
@@ -1825,7 +1825,7 @@ def external_q1(sealed: Path) -> dict[str, Any]:
         if done.returncode != 0:
             return {
                 "id": "Q1",
-                "pass": False,
+                "pass": False,  # nosec B105
                 "problems": [f"r3-checks Q1 did not run: {done.stderr[-400:]}"],
                 "source": str(CHECKS_WORKTREE),
             }
