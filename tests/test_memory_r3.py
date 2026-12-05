@@ -1173,6 +1173,14 @@ def describe_mem0_cost_pilot():
         assert rivals.cost_smoke(dataset, root, "luna", "openai/gpt-6-luna", store=again, poll=0)["user"].endswith(
             "smoke2"
         )
+        with pytest.raises(PermanentError, match="never used twice"):
+            rivals.cost_smoke(
+                dataset, root, "luna", "openai/gpt-6-luna", store=again, poll=0, user="r3-cost-luna-smoke1"
+            )
+        named = rivals.cost_smoke(
+            dataset, root, "luna", "openai/gpt-6-luna", store=again, poll=0, user="r3-cost-x-smoke4"
+        )
+        assert named["user"] == "r3-cost-x-smoke4"
 
     def it_aborts_an_extraction_build_at_the_first_failed_add(world: dict[str, Path], tmp_path: Path):
         dataset = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")

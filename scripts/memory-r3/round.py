@@ -350,6 +350,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--recheck", type=int, default=0, help="mem0-cost-smoke: read attempt N again without sending anything"
     )
+    parser.add_argument("--user", default="", help="mem0-cost-smoke, mem0-cost: a new Mem0 user id (r3-cost-...)")
     args = parser.parse_args(argv)
     if args.step == "tools":
         print(json.dumps(r3.build_pyx(), indent=1))
@@ -366,12 +367,14 @@ def main(argv: list[str] | None = None) -> int:
     elif args.step == "mem0-plan":
         print(json.dumps(rivals.mem0_plan(round_of(args).dataset), indent=1))
     elif args.step == "mem0-cost-smoke":
-        smoke = rivals.cost_smoke(corpus_of("1x").parent, COST_PILOT, args.slug, args.model, recheck=args.recheck)
+        smoke = rivals.cost_smoke(
+            corpus_of("1x").parent, COST_PILOT, args.slug, args.model, recheck=args.recheck, user=args.user
+        )
         print(json.dumps(smoke, indent=1))
     elif args.step == "mem0-cost":
         view = r3.DATA / "views" / "1x-dev"
         plan = archive_.load_plan(view) if (view / "keys.json").exists() else None
-        pilot = rivals.cost_pilot(corpus_of("1x").parent, COST_PILOT, args.slug, args.model, plan=plan)
+        pilot = rivals.cost_pilot(corpus_of("1x").parent, COST_PILOT, args.slug, args.model, plan=plan, user=args.user)
         print(json.dumps(pilot, indent=1))
     elif args.step == "mem0-cost-estimate":
         sizes = {s: corpus_of(s).parent for s in ("1x", "10x") if corpus_of(s).exists()}

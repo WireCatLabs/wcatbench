@@ -383,6 +383,7 @@ def cost_pilot(
     plan: dict[str, dict[str, Any]] | None = None,
     usage: Callable[[], float] | None = None,
     usage_poll: float | None = None,
+    user: str = "",
 ) -> dict[str, Any]:
     """One model's pilot: send the 20 sampled adds with extraction on as `r3-cost-<slug>`, wait for the event feed to
     finish them, and write `<root>/<slug>/cost.csv`, one row per add. The spend is the OpenRouter key's usage after
@@ -390,7 +391,9 @@ def cost_pilot(
     an equal share of that total. Never resumes: a second run would pay twice and mix two models in one user."""
     if not SLUG.fullmatch(slug) or not model:
         raise PermanentError("give --slug (lower-case letters and digits) and --model, the model the org's BYOK uses")
-    folder, user = root / slug, f"{COST_USER_PREFIX}{slug}"
+    folder, user = root / slug, user or f"{COST_USER_PREFIX}{slug}"
+    if not user.startswith(COST_USER_PREFIX) or user in {r["user"] for r in spend_rows(root, "")}:
+        raise PermanentError(f"{user}: a cost user starts with {COST_USER_PREFIX} and is never used twice")
     if (folder / "cost.csv").exists():
         raise PermanentError(f"{folder / 'cost.csv'} exists: a model's pilot runs once (a new run needs a new slug)")
     smoke = folder / "smoke.json"
@@ -618,6 +621,7 @@ def cost_smoke(
     usage: Callable[[], float] | None = None,
     usage_poll: float | None = None,
     recheck: int = 0,
+    user: str = "",
 ) -> dict[str, Any]:
     """Before a model's 20 adds: 2 of them (the first two of the sample) under a smoke user of their own, through the
     same check. Each attempt gets a new user, so a failed attempt never mixes into the next. `recheck` N reads
@@ -628,7 +632,9 @@ def cost_smoke(
     folder.mkdir(parents=True, exist_ok=True)
     tried = [r for r in spend_rows(root, "") if r["slug"] == slug and r["step"] == "smoke"]
     attempt = max(len(list(folder.glob("smoke-*.json"))), len(tried)) + 1
-    user = f"{COST_USER_PREFIX}{slug}-smoke{attempt}"
+    user = user or f"{COST_USER_PREFIX}{slug}-smoke{attempt}"
+    if not user.startswith(COST_USER_PREFIX) or user in {r["user"] for r in spend_rows(root, "")}:
+        raise PermanentError(f"{user}: a cost user starts with {COST_USER_PREFIX} and is never used twice")
     units = cost_sample(r3.units(archive.load(dataset)))[:SMOKE_UNITS]
     build = mem0_.Mem0Build(dataset, folder, user, infer=True, units_of=r3.units, account=MEM0_ACCOUNT)
     refused: dict[str, str] = {}
