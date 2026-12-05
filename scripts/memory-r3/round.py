@@ -240,6 +240,25 @@ def local_tool_version(command: Path, flag: str = "--version") -> str:
     return text
 
 
+def session_wcat_version(round_: r3.R3Round) -> str:
+    """`wcat --version` in a session's own jail: the relocated bin points at /opt/wcat and /opt/node, which exist
+    only there (the host check failed with `node: not found`, 2026-12-05)."""
+    with tempfile.TemporaryDirectory(prefix="wcat-r3-version-") as home:
+        done = subprocess.run(  # noqa: S603  # nosec B603
+            round_.wcat_jail(Path(home)).command([f"{r2.LAUNCHER_INSIDE}/wcat", "--version"]),
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    first = (done.stdout.strip().splitlines() or [""])[0]
+    if done.returncode or f"wcat-wirecat {r3.WCAT_VERSION}" not in first:
+        raise PermanentError(
+            f"wcat --version in the session jail: exit {done.returncode}: {first} {done.stderr[-300:]}"
+        )
+    return first
+
+
 def stage_preflight(round_: r3.R3Round, rows: list[str], questions: list[str], agent_: Any) -> dict[str, Any]:
     """Freeze stage inputs before a session can make a result depend on a changed tool or prompt."""
     active = [name for name in rows if r3.ROWS[name].kind != "idk"]
@@ -252,7 +271,7 @@ def stage_preflight(round_: r3.R3Round, rows: list[str], questions: list[str], a
         elif kind == "openviking":
             versions[name] = local_tool_version(viking.OV)
         elif kind == "wcat":
-            versions[name] = local_tool_version(r3.WCAT_BIN / "wcat-wirecat")
+            versions[name] = session_wcat_version(round_)
     corpus = (round_.dataset / "corpus.jsonl").read_bytes()
     return {
         "prompt_sha256": hashes,

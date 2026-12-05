@@ -912,6 +912,21 @@ def describe_dry_stage():
         assert found["tool_versions"] == {}
         assert found["judge_text_sha256"] == "judge-sha"
 
+    def it_checks_wcat_s_version_inside_the_session_jail(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        round_py = round_script()
+        ran: list[list[str]] = []
+
+        def jail(home: Path) -> Any:
+            return SimpleNamespace(command=lambda argv: ran.append(argv) or ["sh", "-c", f"echo '{reply['out']}'"])
+
+        reply = {"out": f"wcat 3.2.8 (@wirecat/cli-base, run by wcat-wirecat {r3.WCAT_VERSION})"}
+        round_ = SimpleNamespace(wcat_jail=jail)
+        assert r3.WCAT_VERSION in round_py.session_wcat_version(round_)
+        assert ran == [[f"{round_py.r2.LAUNCHER_INSIDE}/wcat", "--version"]]
+        reply["out"] = "wcat 3.2.8 (@wirecat/cli-base, run by wcat-wirecat 3.10.24)"
+        with pytest.raises(PermanentError, match="session jail"):
+            round_py.session_wcat_version(round_)
+
     def it_blocks_a_stage_over_the_pilot_size_without_a_reviewed_pilot(world: dict[str, Path]):
         round_py = round_script()
         r3.link_view(world["native"], r3.STORES / "1x" / "ceiling" / "archive")
