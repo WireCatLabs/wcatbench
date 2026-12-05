@@ -359,6 +359,7 @@ def stage(args: argparse.Namespace, agent_: Any = None, judge: Any = None) -> in
         ),
         "sg_store": stored,
         "skills": r3.skill_problems(results),
+        "metrics": report3.session_metrics(results, rows),
     }
     config = setup_.GateConfig.load(GATES)
     if len(questions) <= config.pilot_questions:

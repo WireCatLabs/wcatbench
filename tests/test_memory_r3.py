@@ -976,6 +976,30 @@ def describe_dry_stage():
 
 
 def describe_scoring():
+    def it_reports_per_session_metrics_with_row_mean_and_median():
+        def session(question: str, seconds: float, memory: int) -> dict[str, Any]:
+            return {
+                "row": "ceiling",
+                "question": question,
+                "seconds": seconds,
+                "r3": {"counted": memory},
+                "usage": {"input_tokens": 100, "cache_read_tokens": 60, "output_tokens": 10},
+                "per_call": [
+                    {"memory": 1, "chars": 500, "seconds": 0.5},
+                    {"memory": 0, "orientation": 1, "chars": 900, "seconds": 9.0},
+                ],
+            }
+
+        results = [session("q1", 40.0, 3), session("q2", 80.0, 11), {**session("q1", 1.0, 1), "row": "gate-none"}]
+        out = report3.session_metrics(results, ["ceiling"])
+        assert set(out["rows"]) == {"ceiling"}
+        assert out["rows"]["ceiling"]["wall_seconds"] == {"mean": 60.0, "median": 60.0}
+        assert out["sessions"]["ceiling"]["q2"]["memory_calls"] == 11
+        assert out["sessions"]["ceiling"]["q1"]["tool_calls"] == 2
+        assert out["sessions"]["ceiling"]["q1"]["memory_chars"] == 500
+        assert out["sessions"]["ceiling"]["q1"]["memory_seconds"] == 0.5
+        assert out["sessions"]["ceiling"]["q1"]["cached_input_tokens"] == 60
+
     def it_needs_two_of_three_runs_but_one_of_one():
         right = {
             "claude": {("wcat-b", "k1"): {"verdict": "correct"}},

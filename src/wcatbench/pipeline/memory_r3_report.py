@@ -173,6 +173,41 @@ def split_scores(
     return out
 
 
+def session_metrics(results: list[dict[str, Any]], rows: list[str]) -> dict[str, Any]:
+    """Per session and per row (mean and median): wall time, memory calls (transcript count) and all tool calls,
+    tokens, and what the memory calls returned and cost in time (owner, 2026-12-05)."""
+    import statistics
+
+    sessions: dict[str, dict[str, dict[str, float]]] = {}
+    for r in results:
+        if r["row"] not in rows:
+            continue
+        per_call = r.get("per_call") or []
+        memory = [c for c in per_call if c.get("memory")]
+        usage = r.get("usage") or {}
+        sessions.setdefault(r["row"], {})[r["question"]] = {
+            "wall_seconds": float(r.get("seconds") or 0),
+            "memory_calls": float((r.get("r3") or {}).get("counted") or 0),
+            "tool_calls": float(len(per_call)),
+            "input_tokens": float(usage.get("input_tokens") or 0),
+            "cached_input_tokens": float(usage.get("cache_read_tokens") or 0),
+            "output_tokens": float(usage.get("output_tokens") or 0),
+            "memory_chars": float(sum(int(c.get("chars") or 0) for c in memory)),
+            "memory_seconds": round(sum(float(c.get("seconds") or 0) for c in memory), 3),
+        }
+    rows_out = {}
+    for row, by_question in sessions.items():
+        names = next(iter(by_question.values())).keys()
+        rows_out[row] = {
+            name: {
+                "mean": round(statistics.fmean(s[name] for s in by_question.values()), 2),
+                "median": round(statistics.median(s[name] for s in by_question.values()), 2),
+            }
+            for name in names
+        }
+    return {"rows": rows_out, "sessions": sessions}
+
+
 def joint_problems(maps: list[dict[str, dict[str, str]]], rows: list[str]) -> list[str]:
     """Every compared row must sit on the same sheet per question in every run (blind-map.json per run)."""
     problems = []
