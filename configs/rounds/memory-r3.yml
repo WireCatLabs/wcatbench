@@ -119,6 +119,17 @@ amendments:
       below). 10x runs later on the same X under the drop rule. DESIGN 9.1 planned both sizes together; the 1x result
       may be published before 10x exists. No change to wcat may be chosen or tested on held-out questions or their
       transcripts in between; a later version on the held-out set is dev history (DESIGN 7.2).
+  - id: AM-2
+    date: 2026-12-05
+    ruling: the owner and the lead, 2026-12-05 (Luna dropped, it is not in Mem0's OpenRouter list)
+    what: >-
+      Mem0 with deepseek/deepseek-v4.1-flash via OpenRouter, BYOK, in org WireCat
+      (org_9E15I518PlGgp5o5bKcC2ZNQQajnJq1Vo9ltSql6, project default-project, no custom instructions or
+      categories). Row name "mem0 (DeepSeek V4.1 Flash via OpenRouter, BYOK)". Mem0 names no model on its
+      events or memories. Model proof: the owner's check of OpenRouter Activity, 2026-12-05
+      ("deepseek/deepseek-v4.1-flash on every call") for smoke 7 (03:00:55 to 03:06:29 UTC) and the cost pilot
+      (03:08:18 to 03:17:07 UTC), plus the spend landing on the wirecat-bench key. The smoke check records an
+      unnamed model and fails only on a wrong named one (86aa478).
 
 contestant:
   wcat:
