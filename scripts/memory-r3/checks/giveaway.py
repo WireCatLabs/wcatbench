@@ -203,8 +203,9 @@ def gv1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
     value["by_kind"] = by_kind
     # Owner and coordinator, 2026-12-04 (G8 rerun), reported only: how much of each kind's AUC above 0.5 the value
     # shapes carry, as the AUC with every £, number, date and time cut from the style text against the AUC as is.
+    # Lead 2026-12-05: the refit's answer is known (about 0 % of the excess), so it runs only when the config asks.
     carried: dict[str, Any] = {}
-    for kind, auc in by_kind.items():
+    for kind, auc in by_kind.items() if rules.get("value_shape_refit") else []:
         if not isinstance(auc, float):
             continue
         idx = [i for i, r in enumerate(records) if group_of(r) == kind]

@@ -95,7 +95,9 @@ def g1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
 
     for record in data.corpus:
         text = str(record.get("text") or "")
-        if not text.strip() and record["kind"] not in ("payment", "call", "calendar"):
+        # A photo, sticker or voice note with no caption is a normal chat message.
+        media = (record.get("metadata") or {}).get("media")
+        if not text.strip() and not media and record["kind"] not in ("payment", "call", "calendar"):
             flag(record, "empty text")
         if record["kind"] == "transcript":
             turns = TURN.findall(text)

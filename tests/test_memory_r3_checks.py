@@ -742,6 +742,8 @@ def describe_preflight() -> None:
         append_record(small["size_dir"], transcript("e2e2e2e203", "Kate Morgan:\nTom Hale: hello"))
         mail = record("e2e2e2e204", "", kind="mail", metadata={"mail_type": "human"})
         append_record(small["size_dir"], mail | {"text": "Hi Tom,\nHi Tom,\nall good\nKate\nBest,\nKate"})
+        photo = record("e2e2e2e205", "", metadata={"chat_type": "dm", "native": {}, "media": {"type": "photo"}})
+        append_record(small["size_dir"], photo | {"text": ""})
         found = {p for p in problems("G1", small) if p.startswith("e2e2")}
         assert found == {
             "e2e2e2e202: emoji in a spoken turn",
