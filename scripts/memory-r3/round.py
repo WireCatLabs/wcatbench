@@ -327,7 +327,10 @@ def stage(args: argparse.Namespace, agent_: Any = None, judge: Any = None) -> in
     bank = judge3.R3Bank(round_.dataset)
     blocked = [f"key lint: {p}" for p in judge3.key_lint(bank, questions)]
     blocked += [f"SG-pilot: {p}" for p in pilot_gate(args, base, rows, questions)]
-    stored = sg_store(args, round_, rows, folder / "sg-store")
+    # A later key line (the key review) scores the same sessions into a subfolder; the stage's own tables stay.
+    out = folder / args.score_into if getattr(args, "score_into", "") else folder
+    out.mkdir(parents=True, exist_ok=True)
+    stored = sg_store(args, round_, rows, out / "sg-store")
     blocked += [f"SG-store: {row}" for row, r in stored["rows"].items() if not r["passed"]]
     if blocked:
         (folder / "BLOCKED.md").write_text(
@@ -350,10 +353,10 @@ def stage(args: argparse.Namespace, agent_: Any = None, judge: Any = None) -> in
         print(f"{len(results)} sessions in {folder / 'results.jsonl'}; not judged (--no-judge)")
         return 0
     sheets, mapping = joint_sheets(bank, results, questions, f"{args.set}-{args.name}")
-    (folder / "sheets.json").write_text(json.dumps(sheets, ensure_ascii=False, indent=1))
-    (folder / "blind-map.json").write_text(json.dumps(mapping, ensure_ascii=False, indent=1))
+    (out / "sheets.json").write_text(json.dumps(sheets, ensure_ascii=False, indent=1))
+    (out / "blind-map.json").write_text(json.dumps(mapping, ensure_ascii=False, indent=1))
     value_only = getattr(args, "judge_mode", "full") == "value"
-    raw = (judge or functools.partial(judge3.judge_all, value_only=value_only))(sheets, folder / "verdicts")
+    raw = (judge or functools.partial(judge3.judge_all, value_only=value_only))(sheets, out / "verdicts")
     verdicts = {
         name: {
             (mapping[v["question"]][v["letter"]], v["question"]): v
@@ -363,7 +366,7 @@ def stage(args: argparse.Namespace, agent_: Any = None, judge: Any = None) -> in
         for name, items in raw.items()
     }
     answerable = {q for q in questions if bank.answerable(q)}
-    thirds = report3.third_reads(folder / "third-reads.jsonl")
+    thirds = report3.third_reads(out / "third-reads.jsonl")
     scored = report3.outcomes([verdicts], [thirds])
     tables: dict[str, Any] = {
         "scored": {f"{r}|{q}": v for (r, q), v in sorted(scored.items()) if r in rows},
@@ -429,8 +432,8 @@ def stage(args: argparse.Namespace, agent_: Any = None, judge: Any = None) -> in
         print(
             f"pilot {pilot['run']}: a fresh reviewer writes {folder / 'PILOT-REVIEW.md'} (reviewer, run id, GO per row)"
         )
-    (folder / "tables.json").write_text(json.dumps(tables, ensure_ascii=False, indent=1, default=str))
-    print(folder / "tables.json")
+    (out / "tables.json").write_text(json.dumps(tables, ensure_ascii=False, indent=1, default=str))
+    print(out / "tables.json")
     return 0
 
 
@@ -519,6 +522,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--keys", default="", help="stage: a later key version of the set, `latest` (KEYS-LATEST)")
     parser.add_argument("--prompt", choices=("a", "b"), default="a", help="stage: b = no answer-form line (pilot)")
     parser.add_argument("--label", default="", help="stage: the test's label for tables.json and the page")
+    parser.add_argument(
+        "--score-into", default="", help="stage: judge and score into this subfolder (a later key line), sessions kept"
+    )
     parser.add_argument(
         "--judge-mode", choices=("full", "value"), default="full", help="stage: value = the value only (pilot)"
     )
