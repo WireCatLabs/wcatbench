@@ -4,6 +4,7 @@ provenance from a stub tool. No tool binary runs here."""
 from __future__ import annotations
 
 import json
+import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -120,6 +121,31 @@ def test_a_full_build_checks_each_record_inside_its_own_unit_file(tmp_path: Path
     check = json.loads((tmp_path / "stub-md" / "store-check.json").read_text())
     assert built["records_found"] == "1/2"
     assert [row["found"] for row in check["records"]] == [True, False]
+
+
+def test_mempalace_export_names_drawers_by_host_or_jail_path(tmp_path: Path) -> None:
+    root = tmp_path / "mempalace-md"
+    view = root / "raw"
+    palace = root / "home" / ".config" / "mempalace" / "palace"
+    palace.mkdir(parents=True)
+    db = sqlite3.connect(palace / "chroma.sqlite3")
+    db.executescript(
+        "CREATE TABLE collections (id TEXT, name TEXT); CREATE TABLE segments (id TEXT, collection TEXT);"
+        "CREATE TABLE embeddings (id INTEGER, segment_id TEXT);"
+        "CREATE TABLE embedding_metadata (id INTEGER, key TEXT, string_value TEXT);"
+        "INSERT INTO collections VALUES ('c', 'mempalace_drawers'); INSERT INTO segments VALUES ('s', 'c');"
+        "INSERT INTO embeddings VALUES (1, 's'), (2, 's');"
+    )
+    rows = [
+        (1, "source_file", f"{view}/message/a.md"),
+        (1, "chroma:document", "host"),
+        (2, "source_file", "/data/mempalace-md/raw/message/b.md"),
+        (2, "chroma:document", "jail"),
+    ]
+    db.executemany("INSERT INTO embedding_metadata VALUES (?, ?, ?)", rows)
+    db.commit()
+    db.close()
+    assert local_.mp_export(root, view) == {"message/a.md": "host", "message/b.md": "jail"}
 
 
 def test_build_refuses_a_tool_that_writes_into_the_shared_folder(tmp_path: Path, monkeypatch: Any) -> None:
