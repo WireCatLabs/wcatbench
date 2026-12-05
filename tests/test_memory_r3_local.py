@@ -93,6 +93,35 @@ def test_a_full_build_refuses_under_15_gb_free(tmp_path: Path, monkeypatch: Any)
         local_.disk_gate(tmp_path, small=False)
 
 
+def test_a_full_build_checks_each_record_inside_its_own_unit_file(tmp_path: Path, monkeypatch: Any) -> None:
+    def indexes_one(root: Path, view: Path) -> dict[str, str]:
+        name = local_.unit_markdown(r3.units(RECORDS)[0])[0]
+        return {name: (view / name).read_text()}
+
+    tool = local_.LocalTool(
+        name="stub",
+        row="stub-md",
+        version="0",
+        label="stub",
+        settings={},
+        env=local_.base_env,
+        build=lambda root, view: {},
+        export=indexes_one,
+    )
+    monkeypatch.setitem(local_.LOCAL_TOOLS, "stub", tool)
+    monkeypatch.setattr(local_, "MIN_FREE_FULL", 0)
+    monkeypatch.setattr("wcatbench.pipeline.memory_r2_archive.load", lambda dataset: RECORDS)
+    monkeypatch.setattr(
+        "wcatbench.pipeline.memory_r3_rivals.corpus_target", lambda dataset, size: {"corpus": "c", "md5": "md5"}
+    )
+    monkeypatch.setattr(r3, "small_coverage", lambda dataset, records, items, by_record: {"coverage": []})
+    round_ = SimpleNamespace(stores=tmp_path, dataset=tmp_path, size="1x")
+    built = local_.build(round_, "stub", small=False)
+    check = json.loads((tmp_path / "stub-md" / "store-check.json").read_text())
+    assert built["records_found"] == "1/2"
+    assert [row["found"] for row in check["records"]] == [True, False]
+
+
 def test_build_refuses_a_tool_that_writes_into_the_shared_folder(tmp_path: Path, monkeypatch: Any) -> None:
     source, units = folder(tmp_path)
 

@@ -415,6 +415,40 @@ def frozen_small(round_: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]
     return r3.units_from_small_slice(round_.dataset, round_.size, records), records
 
 
+def full_audits(
+    round_: Any,
+    root: Path,
+    units: list[dict[str, Any]],
+    records: list[dict[str, Any]],
+    held: dict[str, str],
+    manifest: dict[str, list[str]],
+    built: dict[str, Any],
+) -> dict[str, Any]:
+    """Store-check and coverage of a full build. Each record is checked inside its own unit's indexed file, not the
+    whole store: stricter, and one pass over 9M characters per record would take hours."""
+    by_id = {str(record["id"]): record for record in records}
+    rows: list[dict[str, Any]] = []
+    for unit in units:
+        mine = [by_id[str(rid)] for rid in unit["records"]]
+        rows += r3.store_check(mine, [held.get(unit_markdown(unit)[0], "")])["records"]
+    provenance = {key: built[key] for key in ("corpus", "corpus_md5", "source_sha256")}
+    check = {
+        "scope": "each record inside its own unit's indexed file",
+        "records_given": len(rows),
+        "records_found": sum(row["found"] for row in rows),
+        "records": rows,
+    }
+    (root / "store-check.json").write_text(json.dumps(check | provenance, ensure_ascii=False, indent=1))
+    items = [text for text in held.values() if text.strip()]
+    coverage = r3.small_coverage(round_.dataset, records, items, by_record(manifest, held))
+    (root / "coverage.json").write_text(json.dumps(coverage | provenance, ensure_ascii=False, indent=1))
+    hits = sum(row["hit"] for row in coverage["coverage"])
+    return built | {
+        "records_found": f"{check['records_found']}/{check['records_given']}",
+        "values_held": f"{hits}/{len(coverage['coverage'])}",
+    }
+
+
 def build(round_: Any, name: str, small: bool) -> dict[str, Any]:
     """Write (once) the shared Markdown folder, copy it, let the tool index it, read the store back and write the
     audits. Rerun to resume."""
@@ -429,7 +463,8 @@ def build(round_: Any, name: str, small: bool) -> dict[str, Any]:
         source = units_folder(round_.stores / f"{UNITS_MD}{rivals.SMALL_SUFFIX}", units, corpus["md5"])
         root = round_.stores / f"{tool.row}{rivals.SMALL_SUFFIX}"
     else:
-        units, records = r3.units(load(round_.dataset)), []
+        records = load(round_.dataset)
+        units = r3.units(records)
         source = units_folder(round_.stores / UNITS_MD, units, corpus["md5"])
         root = round_.stores / tool.row
     before = r3.native_digest(source)
@@ -477,7 +512,7 @@ def build(round_: Any, name: str, small: bool) -> dict[str, Any]:
         }
     (root / "build.json").write_text(json.dumps(built, ensure_ascii=False, indent=1))
     if not small:
-        return built
+        return full_audits(round_, root, units, records, held, manifest, built)
     files = {unit["id"]: unit_markdown(unit)[0] for unit in units}
     inputs = {uid: {"file": name, "indexed": bool(held.get(name, "").strip())} for uid, name in files.items()}
     inspection = r3.small_inspection(root, units, records, built, inputs)
