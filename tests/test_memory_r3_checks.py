@@ -712,3 +712,81 @@ def describe_domain() -> None:
         by_kind = out["value"]["records_by_kind (reported)"]
         assert by_kind["transcript"]["work_share"] == 1.0
         assert by_kind["payment"]["work_share"] == 0.0
+
+
+def transcript(rid: str, text: str, **extra: Any) -> dict[str, Any]:
+    meta = {"participants": ["Kate Morgan", "Tom Hale"], "native": {}}
+    return record(rid, text, kind="transcript", sub="zoom", metadata=meta) | {"text": text} | extra
+
+
+def describe_preflight() -> None:
+    def it_l1_finds_leaked_labels_and_a_background_attribute_said_aloud(small: dict[str, Path]) -> None:
+        append_record(small["size_dir"], record("e1e1e1e101", "As an AI I would say f0444 is done"))
+        append_record(small["size_dir"], transcript("e1e1e1e102", "Kate Morgan: rec-zoom bit on the survey"))
+        with (small["sealed"] / "ledger.jsonl").open("a") as out:
+            fact = {"fact": "f_bg1", "arc": "a_01", "subject": "s_kitchen", "attribute": "background"}
+            out.write(json.dumps(fact | {"about": "start time", "value": {"type": "time", "v": "09:00"}}) + "\n")
+        append_record(small["size_dir"], record("e1e1e1e103", "wave three background is 09:00"))
+        with (small["sealed"] / "tags.jsonl").open("a") as tags:
+            tags.write(json.dumps({"record": "e1e1e1e103", "fact": "f_bg1", "role": "states"}) + "\n")
+        found = problems("L1", small)
+        assert "e1e1e1e101: model boilerplate" in found
+        assert "e1e1e1e101: fact id" in found
+        assert "e1e1e1e102: recorder header" in found
+        assert "e1e1e1e103: says the attribute name 'background'" in found
+
+    def it_g1_finds_emoji_kisses_empty_turns_and_doubled_mail_lines(small: dict[str, Path]) -> None:
+        clean = "Kate Morgan: morning, shall we start\nTom Hale: yes"
+        append_record(small["size_dir"], transcript("e2e2e2e201", clean))
+        append_record(small["size_dir"], transcript("e2e2e2e202", "Kate Morgan: done ✅\nTom Hale: see you x"))
+        append_record(small["size_dir"], transcript("e2e2e2e203", "Kate Morgan:\nTom Hale: hello"))
+        mail = record("e2e2e2e204", "", kind="mail", metadata={"mail_type": "human"})
+        append_record(small["size_dir"], mail | {"text": "Hi Tom,\nHi Tom,\nall good\nKate\nBest,\nKate"})
+        found = {p for p in problems("G1", small) if p.startswith("e2e2")}
+        assert found == {
+            "e2e2e2e202: emoji in a spoken turn",
+            "e2e2e2e202: trailing 'x' or 'lol' in a spoken turn",
+            "e2e2e2e203: empty transcript turn",
+            "e2e2e2e204: mail greeting said twice",
+            "e2e2e2e204: mail sign-off said twice",
+        }
+
+    def it_g2_finds_a_late_morning_and_a_stranger_speaker(small: dict[str, Path]) -> None:
+        append_record(small["size_dir"], record("e3e3e3e301", "Morning all", timestamp="2025-05-01T19:32:00+01:00"))
+        append_record(small["size_dir"], record("e3e3e3e302", "Morning all", timestamp="2025-05-01T08:02:00+01:00"))
+        append_record(small["size_dir"], transcript("e3e3e3e303", "Kate Morgan: hi\nRay Stone: hello"))
+        found = {p for p in problems("G2", small) if p.startswith("e3e3")}
+        assert found == {"e3e3e3e301: 'morning' greeting after 12:00", "e3e3e3e303: speaker outside the participants"}
+
+    def it_s1_fails_an_open_held_out_file_and_an_id_in_an_open_file(small: dict[str, Path]) -> None:
+        folder = small["sealed"] / "heldout-1"
+        folder.mkdir(mode=0o700)
+        (folder / "plan.json").write_text(json.dumps({"items": [{"id": "qsealed01"}]}))
+        (folder / "plan.json").chmod(0o644)
+        (small["root"] / "questions" / "dev").mkdir(parents=True)
+        (small["root"] / "questions" / "dev" / "notes.json").write_text(json.dumps(["qsealed01"]))
+        found = problems("S1", small)
+        assert any("heldout-1/plan.json: mode 0o644" in p for p in found)
+        assert "questions/dev/notes.json: 1 held-out ids in an open file" in found
+        assert not any("qsealed01" in p for p in found)
+
+    def it_j1_needs_the_older_value_as_a_stale_form_never_equal_to_the_current_one(small: dict[str, Path]) -> None:
+        base = {"answerable": True, "fact": "f_01", "v3_type": "latest value after a correction", "text": "q"}
+        keys = [
+            base | {"id": "qj1none01", "stale_forms": [], "value_forms": ["£40"]},
+            base | {"id": "qj1same01", "stale_forms": ["£40"], "value_forms": ["£40"]},
+            base | {"id": "qj1good01", "stale_forms": ["£30"], "value_forms": ["£40"]},
+        ]
+        (small["root"] / "questions" / "dev").mkdir(parents=True)
+        (small["root"] / "questions" / "dev" / "keys.json").write_text(json.dumps(keys))
+        found = problems("J1", small)
+        assert "qj1none01: an older value exists but the key has no stale form" in found
+        assert "qj1same01: a stale form is also a form of the current value" in found
+        assert not any(p.startswith("qj1good01") for p in found)
+
+    def it_gv4_reports_digit_shares_of_fact_and_other_records(small: dict[str, Path]) -> None:
+        out = run("GV-4", small)
+        whatsapp = out["value"]["message.whatsapp"]
+        assert set(whatsapp) == {"fact records with a digit", "non-fact records with a digit", "n"}
+        classes = json.loads((SCRIPTS.parents[1] / "configs/rounds/memory-r3-checks.json").read_text())["classes"]
+        assert classes["checks"]["GV-4"] == "report-only"

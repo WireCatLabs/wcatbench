@@ -60,8 +60,11 @@
     {"date": "2026-12-05", "check": "GV-1", "change": "report-only, measured and published per kind", "reason": "owner ruling 2026-12-05 via the coordinator", "before_rewritten_corpus": true},
     {"date": "2026-12-05", "check": "GV-3", "change": "blocking only on structural rules: a kind, sender, chat, payee type, calendar-title form, mail template or word n-gram of a script-written record carried by >= 10 records of which >= 0.9 are evidence, lift > 1.5, evidence from >= 3 arcs, per record against every other record of the kind, untagged noise included. The tagged-background lift (fixed, value-form tables with their floors, word n-grams) stays measured as before and is report-only", "reason": "owner ruling 2026-12-05 and coordinator amendment 4 (approved via the lead): compare against all non-evidence records; the old figure kept for comparison with earlier runs", "before_rewritten_corpus": true},
     {"date": "2026-12-05", "check": "A3, GV-2, R1-R9, V1, V2", "change": "report-only", "reason": "coordinator amendment after the owner ruling 2026-12-05: A3 report-only (lead 01:11); shape and realism checks report-only", "before_rewritten_corpus": true},
-    {"date": "2026-12-05", "check": "B1", "change": "blocking on rank 1 on the question's words and on key evidence ids missing from the corpus; top 5, top 5 before the error pass and rare-stem overlap are report-only", "reason": "owner ruling 2026-12-05 via the coordinator names 'BM25 rank 1 on question words' as blocking; the missing-id rule stops keys.json from another corpus passing the gate", "before_rewritten_corpus": true}
+    {"date": "2026-12-05", "check": "B1", "change": "blocking on rank 1 on the question's words and on key evidence ids missing from the corpus; top 5, top 5 before the error pass and rare-stem overlap are report-only", "reason": "owner ruling 2026-12-05 via the coordinator names 'BM25 rank 1 on question words' as blocking; the missing-id rule stops keys.json from another corpus passing the gate", "before_rewritten_corpus": true},
+    {"date": "2026-12-05", "check": "L1, G1, G2, S1, J1", "change": "new blocking checks from the bench-preflight checklists A and C, scriptable items: leaked labels and tool text, garbage, greeting and speaker settings, the held-out seal, judge-control material in the keys; each fails on any hit", "reason": "owner rule 2026-12-05 (staged gates, checklists in the bench-preflight skill) and the rewrite audit R-1, R-2, R-4, R-5, R-6, via the lead", "before_rewritten_corpus": true},
+    {"date": "2026-12-05", "check": "GV-4", "change": "new: share of fact records and non-fact records with a digit, per kind; fails when non-fact chat records fall outside 25-35 %; report-only until the lead confirms its class", "reason": "coordinator amendment 2026-12-05 after audit R-3 (80 % of chat fact lines carry a digit against 3 % of chatter)", "before_rewritten_corpus": true}
   ],
+  "GV4": {"chat_nonfact_digit_band": [0.25, 0.35], "min_n": 30},
   "classes": {
     "about": "Blocking or report-only per check id, or per rule for a check that reports problem_counts_by_rule (amendment 2026-12-05). Checks the ruling did not name (A2, A4, A5, D1, N1-N5, Q1, T2, U1) stay blocking as before. Answer leak and key audit are steps of the question pipeline and store coverage is a store build gate: none runs in check_all.",
     "checks": {
@@ -74,7 +77,9 @@
       "PII-1": "blocking", "PII-2": "blocking", "PII-3": "blocking",
       "Q1": "blocking", "T2": "blocking", "U1": "blocking",
       "R1": "report-only", "R2": "report-only", "R3": "report-only", "R4": "report-only", "R5": "report-only", "R6": "report-only", "R7": "report-only", "R8": "report-only", "R9": "report-only",
-      "V1": "report-only", "V2": "report-only"
+      "V1": "report-only", "V2": "report-only",
+      "L1": "blocking", "G1": "blocking", "G2": "blocking", "S1": "blocking", "J1": "blocking",
+      "GV-4": "report-only"
     }
   },
   "N1": {"embedding_threshold": 0.88, "embedding_top_k": 5, "model": "/home/leemour/.cache/wirecat-bench/tracker-meaning/models-e5-small/models/text/e5-small", "why": "multilingual-e5-small scores unrelated English sentences at about 0.73-0.80 (probe 2026-12-04), so the screen sends only the closest added records per key fact to the auditor"},

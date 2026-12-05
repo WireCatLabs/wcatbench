@@ -57,6 +57,7 @@ def registry(embed: bool) -> dict[str, object]:
             "pii",
             "unique",
             "domain",
+            "preflight",
         )
     }
     checks: dict[str, object] = {
@@ -84,6 +85,12 @@ def registry(embed: bool) -> dict[str, object]:
         "U1": m["unique"].u1,
         "T2": m["unique"].t2,
         "D1": m["domain"].d1,
+        "L1": m["preflight"].l1,
+        "G1": m["preflight"].g1,
+        "G2": m["preflight"].g2,
+        "S1": m["preflight"].s1,
+        "J1": m["preflight"].j1,
+        "GV-4": m["preflight"].gv4,
     }
     return checks
 
