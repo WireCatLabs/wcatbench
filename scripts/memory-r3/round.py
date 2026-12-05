@@ -443,7 +443,9 @@ def pool(args: argparse.Namespace) -> int:
     base = r3.RUNS / args.size
     sets = [base / s for s in args.stages.split(",") if s]
     tables = [json.loads((s / "tables.json").read_text()) for s in sets]
-    results = [json.loads(line) for s in sets for line in (s / "results.jsonl").read_text().splitlines() if line]
+    # A key line (--score-into) keeps its stage's sessions, and so its results, one folder up.
+    found = [s / "results.jsonl" if (s / "results.jsonl").exists() else s.parent / "results.jsonl" for s in sets]
+    results = [json.loads(line) for path in found for line in path.read_text().splitlines() if line]
     pooled = report3.pooled(tables, results, [str(s.relative_to(base)) for s in sets])
     into = base / args.name
     into.mkdir(parents=True, exist_ok=True)
