@@ -464,6 +464,11 @@ deviations:
     what: >-
       Harness: every row's python is a venv with python-docx and openpyxl (the ceiling needs them); Hermes' own
       system prompt still holds its retry and batching text (HAR-6), the same for every row, named here
+  - id: DEV-OV
+    what: >-
+      OpenViking 3 h pilot gate waived for an overnight build (coordinator + owner, 2026-12-05); reported as is,
+      with build time. The small load measured 11.6 s per unit at width 5 (about 11 h for 3,429 units); the build
+      runs at nice 19, width 5.
 
 known_risks:
   - id: RISK-r3-1

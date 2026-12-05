@@ -63,6 +63,8 @@ def corpus_of(size: str) -> Path:
 
 # One paid pilot for the round, on the 1x corpus; its estimate gates every extraction build.
 COST_PILOT = r3.STORES / "mem0-cost-pilot"
+# The round config's named deviation DEV-OV: with it, the full OpenViking build runs without a passing timed pilot.
+OPENVIKING_WAIVER = "OpenViking 3 h pilot gate waived for an overnight build"
 
 
 SEALED_SETS = ("heldout", "gate-dropped")
@@ -545,7 +547,8 @@ def main(argv: list[str] | None = None) -> int:
             print("inspection bundle:", r3.small_inspection(root, units, records, built, held))
             return 0
         estimate = rivals.openviking_root(f"pilot-{args.size}") / "pilot-estimate.json"
-        if not estimate.exists() or not json.loads(estimate.read_text()).get("runs"):
+        waived = OPENVIKING_WAIVER in (CONFIGS / "memory-r3.yml").read_text()
+        if not waived and (not estimate.exists() or not json.loads(estimate.read_text()).get("runs")):
             print(f"no passing pilot estimate at {estimate}: the row does not run (round config openviking_build)")
             return 2
         print(json.dumps(rivals.openviking_build(round_.dataset, args.size), indent=1)[:2000])

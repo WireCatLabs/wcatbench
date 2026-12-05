@@ -643,6 +643,26 @@ def describe_openviking_sign_in():
         with pytest.raises(PermanentError, match="the owner places it first"):
             rivals.openviking_build(tmp_path, "1x")
 
+    def it_runs_the_full_build_without_a_passing_pilot_only_under_the_named_waiver(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        round_py = round_script()
+        built: list[str] = []
+        monkeypatch.setattr(round_py, "CONFIGS", tmp_path)
+        monkeypatch.setattr(round_py, "round_of", lambda _args: SimpleNamespace(dataset=tmp_path))
+        monkeypatch.setattr(round_py.rivals, "openviking_root", lambda size: tmp_path / size)
+        monkeypatch.setattr(round_py.rivals, "openviking_build", lambda _d, size: built.append(size) or {})
+        (tmp_path / "memory-r3.yml").write_text("deviations: []\n")
+        assert round_py.main(["openviking-build", "--size", "1x"]) == 2
+        assert built == []
+        (tmp_path / "memory-r3.yml").write_text(
+            f"deviations:\n  - id: DEV-OV\n    what: {round_py.OPENVIKING_WAIVER}\n"
+        )
+        assert round_py.main(["openviking-build", "--size", "1x"]) == 0
+        assert built == ["1x"]
+        real = (Path(__file__).parents[1] / "configs" / "rounds" / "memory-r3.yml").read_text()
+        assert round_py.OPENVIKING_WAIVER in " ".join(real.split())
+
     @pytest.mark.parametrize(
         ("script", "store"), [("openviking-signin", "openviking-b-small"), ("openviking-signin-1x", "openviking-b")]
     )
