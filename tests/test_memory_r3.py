@@ -12,6 +12,7 @@ import json
 import mailbox
 import os
 import shutil
+import sqlite3
 import zipfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -1113,6 +1114,30 @@ def describe_rivals():
         missing = r3.store_check([payment], [stored[0].replace("RENT-12", "")])["records"][0]
         assert missing["found"] is False
         assert {value["type"] for value in missing["missing"]} == {"reference"}
+
+    def it_accepts_text_a_store_reflowed_and_a_status_it_respelled(tmp_path: Path):
+        task = {
+            "id": "t1",
+            "kind": "task",
+            "text": "Book the August intake offers call. Check the list of places before Friday.",
+            "metadata": {"title": "August intake offers", "status": "todo"},
+        }
+        reflowed = (
+            "August intake offers\nstatus: To Do\nBook the August intake\n"
+            "offers call -- Check the list of places before Friday"
+        )
+        assert r3.store_check([task], [reflowed])["records"][0]["found"]
+        sheet = {"id": "s1", "kind": "document", "text": "| Item | Due |\n|---|---|\n| Boiler service | March |"}
+        assert r3.store_check([sheet], ["Item Due Boiler service March"])["records"][0]["found"]
+        assert not r3.store_check([sheet], ["Item Due March"])["records"][0]["found"]
+        db = tmp_path / "store" / "home" / "wirecat.db"
+        db.parent.mkdir(parents=True)
+        conn = sqlite3.connect(db)
+        conn.execute("CREATE TABLE messages (body TEXT, at INTEGER)")
+        conn.execute("INSERT INTO messages VALUES ('Is the lift still on?', 1739560740000)")
+        conn.commit()
+        conn.close()
+        assert r3.wcat_rows(tmp_path / "store") == ["Is the lift still on? 2025-02-14"]
 
     def it_prefers_dev_evidence_in_the_frozen_small_slice(
         world: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch

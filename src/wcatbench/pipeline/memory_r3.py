@@ -556,12 +556,53 @@ def native_inputs(units_: list[dict[str, Any]], entries: list[dict[str, Any]]) -
     return out
 
 
+def squash(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", text.lower())
+
+
+EPOCH_MS = (1_000_000_000_000, 2_000_000_000_000)
+EPOCH_S = (1_000_000_000, 2_000_000_000)
+
+
+def wcat_rows(store: Path) -> list[str]:
+    """Each row of every wirecat.db in the store as text, with its epoch times also written as London dates.
+    Round 2's export (memory_r2_stored.wcat) keeps only text columns, so a message's date, an integer, never showed
+    and the store check called 12 stored messages undated."""
+    out = []
+    for database in sorted((store / "home").rglob("wirecat.db")):
+        db = sqlite3.connect(f"file:{database}?mode=ro&immutable=1", uri=True)
+        try:
+            tables = [
+                name
+                for name, sql in db.execute("SELECT name, coalesce(sql, '') FROM sqlite_master WHERE type = 'table'")
+                if not name.startswith("sqlite_") and "VIRTUAL TABLE" not in sql.upper()
+            ]
+            for table in tables:
+                quoted = '"' + table.replace('"', '""') + '"'
+                for row in db.execute(f"SELECT * FROM {quoted}"):  # noqa: S608  # nosec B608
+                    words = [v for v in row if isinstance(v, str) and len(v) > 2]
+                    if not words:
+                        continue
+                    for value in row:
+                        if isinstance(value, int) and EPOCH_MS[0] <= value < EPOCH_MS[1]:
+                            words.append(datetime.fromtimestamp(value / 1000, LONDON).date().isoformat())
+                        elif isinstance(value, int) and EPOCH_S[0] <= value < EPOCH_S[1]:
+                            words.append(datetime.fromtimestamp(value, LONDON).date().isoformat())
+                    out.append(" ".join(words))
+        finally:
+            db.close()
+    if not out:
+        raise FileNotFoundError(f"no wirecat.db rows under {store / 'home'}")
+    return out
+
+
 def store_check(records: list[dict[str, Any]], items: list[str]) -> dict[str, Any]:
     """Check record values, allowing stores to rewrite the harness's presentation."""
     from wcatbench.pipeline import memory_r3_stores as stores_
     from wcatbench.pipeline import setup_gates as setup_
 
     text = "\n".join(setup_.normalise(item) for item in items)
+    squashed = squash(text)
     rows = []
     for record in records:
         missing: list[dict[str, str]] = []
@@ -570,17 +611,25 @@ def store_check(records: list[dict[str, Any]], items: list[str]) -> dict[str, An
             for part in re.split(r"(?<=[.!?])\s+|\n+", str(record.get("text") or ""))
             if len(part.strip()) >= 20
         ]
-        hits = sum(sentence in text for sentence in sentences)
+        # Letters and digits only: a store re-spaces, re-punctuates or re-flows text (a transcript's cue lines, a
+        # sheet's cells) without losing it. A sheet keeps its cells but not our table layout, so its words count.
+        hits = sum(squash(sentence) in squashed for sentence in sentences)
         text_share = hits / len(sentences) if sentences else None
         if text_share is not None and text_share < 0.9:
-            missing.append({"type": "text", "value": f"{hits}/{len(sentences)} sentences"})
+            words = set(re.findall(r"[a-z]{4,}", setup_.normalise(str(record.get("text") or ""))))
+            word_share = sum(w in squashed for w in words) / len(words) if words else 0.0
+            if word_share < 0.95:
+                missing.append(
+                    {"type": "text", "value": f"{hits}/{len(sentences)} sentences, {word_share:.0%} of words"}
+                )
         stamp = record.get("timestamp")
         if stamp:
             local_date = datetime.fromisoformat(str(stamp)).astimezone(LONDON).date().isoformat()
             if not any(setup_.normalise(form) in text for form in stores_.written_forms(local_date)):
                 missing.append({"type": "date", "value": local_date})
         for kind, value, forms in record_field_values(record):
-            if not any(setup_.normalise(form) in text for form in forms):
+            # "todo" is held as "To Do": compared without spaces and punctuation.
+            if not any(squash(setup_.normalise(form)) in squashed for form in forms):
                 missing.append({"type": kind, "value": value})
         rows.append(
             {
@@ -968,16 +1017,14 @@ class R3Round(R2Round):
         inputs = native_inputs(picked, entries)
         small_inspection(self.stores / "wcat-b-small", picked, records, wcat | provenance, inputs)
         small_inspection(self.stores / "ceiling-small", picked, records, counts | provenance, inputs)
-        from wcatbench.pipeline import memory_r2_stored as stored_
-
         write_small_audits(
             self.stores / "wcat-b-small",
             self.dataset,
             self.size,
             native,
             records,
-            stored_.wcat(wcat_root).items,
-            store_check(records, stored_.wcat(wcat_root).items),
+            wcat_rows(wcat_root),
+            store_check(records, wcat_rows(wcat_root)),
         )
         write_small_audits(
             self.stores / "ceiling-small",
