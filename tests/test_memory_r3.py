@@ -1363,6 +1363,12 @@ def describe_dry_stage():
         with pytest.raises(PermanentError, match="session jail"):
             round_py.session_wcat_version(round_)
 
+    def it_labels_a_main_build_by_its_pinned_commits(tmp_path: Path):
+        setup = r3.WcatSetup("3.10.32", tmp_path, tmp_path / "bin", tmp_path / "store", tmp_path / "home")
+        assert setup.label == "wcat 3.10.32"
+        (tmp_path / "pins.json").write_text(json.dumps({"label": "wcat main 269beff4eb + cli-core 325c136f97"}))
+        assert setup.label == "wcat main 269beff4eb + cli-core 325c136f97"
+
     def it_blocks_a_stage_over_the_pilot_size_without_a_reviewed_pilot(world: dict[str, Path]):
         round_py = round_script()
         r3.link_view(world["native"], r3.STORES / "1x" / "ceiling" / "archive")

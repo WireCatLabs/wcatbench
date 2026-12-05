@@ -323,6 +323,14 @@ class WcatSetup:
     def pinned(self) -> bool:
         return bool(self.version) and (self.prefix / "node_modules/@wirecat/wirecat/package.json").exists()
 
+    @property
+    def label(self) -> str:
+        """What the row is called in every table: a build from main names its commits (its pins.json), since its
+        package version is the last release's (coordinator, 2026-12-05)."""
+        pins = self.prefix / "pins.json"
+        found = json.loads(pins.read_text()).get("label") if pins.exists() else None
+        return str(found) if found else f"wcat {self.version}"
+
 
 IDK_ANSWER = "I don't know."
 MEM0_USER_SUFFIX = {"mem0-default": "-default", "mem0-raw": "-raw"}

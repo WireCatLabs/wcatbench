@@ -310,7 +310,10 @@ def wcat_preflight(round_: r3.R3Round, rows: list[str]) -> dict[str, dict[str, A
         if skill == r3.placeholder_skill_sha256():
             raise PermanentError(f"{name}: its skill is the placeholder (sha256 {skill}): pin the release first")
         out[name] = {
-            "version": setup.version,
+            "version": setup.version if setup.label == f"wcat {setup.version}" else setup.label,
+            "label": setup.label,
+            "package_version": setup.version,
+            "prefix": str(setup.prefix),
             "store": str(setup.store),
             "home": str(home),
             "skill_from": setup.skill_from or name,
