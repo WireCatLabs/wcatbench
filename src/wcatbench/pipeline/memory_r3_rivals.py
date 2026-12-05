@@ -1280,6 +1280,11 @@ def openviking_build(dataset: Path, size: str) -> dict[str, Any]:
         "corpus": corpus,
         "settings": {"ov": str(viking.OV), "embedding": viking.EMBEDDING, "vlm": viking.VLM},
     }
+    if built["exit"] != 0:
+        # A refused add (a stopped build's lock, 2026-12-05) must not leave a build.json that reads as a store.
+        (root / "build.json").unlink(missing_ok=True)
+        (root / "build-failed.json").write_text(json.dumps(built, ensure_ascii=False, indent=1))
+        raise PermanentError(f"OpenViking add exited {built['exit']}: see {root / 'add.log'}")
     (root / "build.json").write_text(json.dumps(built, ensure_ascii=False, indent=1))
     return built
 

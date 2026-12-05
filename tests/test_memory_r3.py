@@ -655,6 +655,21 @@ def describe_openviking_sign_in():
         with pytest.raises(PermanentError, match="the owner places it first"):
             rivals.openviking_build(tmp_path, "1x")
 
+    def it_leaves_no_build_record_when_the_add_was_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        root = tmp_path / "openviking"
+        monkeypatch.setattr(rivals, "corpus_target", lambda *_: {"md5": "0" * 32})
+        monkeypatch.setattr(rivals, "openviking_root", lambda _size: root)
+        monkeypatch.setattr(rivals.viking, "check_auth_copies", lambda _root: None)
+        monkeypatch.setattr(rivals.viking, "paths", lambda _root: {"auth": tmp_path})
+        monkeypatch.setattr(rivals.viking, "stop", lambda _root: None)
+        root.mkdir()
+        (root / "build.json").write_text("{}")
+        monkeypatch.setattr(rivals.viking, "build", lambda *_: {"exit": 1})
+        with pytest.raises(PermanentError, match="add exited 1"):
+            rivals.openviking_build(tmp_path, "1x")
+        assert not (root / "build.json").exists()
+        assert json.loads((root / "build-failed.json").read_text())["exit"] == 1
+
     def it_runs_the_full_build_without_a_passing_pilot_only_under_the_named_waiver(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ):
