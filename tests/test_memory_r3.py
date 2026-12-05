@@ -315,6 +315,26 @@ def describe_secondary_tables():
             assert all(not p.lower().startswith(key + ".") for p in planted if key)
         assert bank.planted("k1", "s") == bank.planted("k1", "s")
 
+    def it_shows_the_latest_key_its_tied_alternates_and_their_sources(world: dict[str, Path], tmp_path: Path):
+        from wcatbench.pipeline import memory_r3_judge as judge3
+
+        bank = judge3.R3Bank(r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view"))
+        qid = next(q for q in bank.keys if bank.keys[q].get("answers"))
+        other = next(r for r in bank.records if r not in bank.keys[qid].get("sources", []))
+        bank.keys[qid] |= {
+            "answers": [bank.keys[qid]["answers"][0], "the tied value"],
+            "alternates": [{"value": "the tied value", "records": [other]}],
+            "stale_answers": ["the old value"],
+        }
+        sheet = bank.sheet(qid, [("A001", "the tied value")])
+        assert sheet["alternates"] == ["the tied value"]
+        assert sheet["stale_values"] == ["the old value"]
+        assert len(sheet["key_sources"]) == len(bank.keys[qid].get("sources", [])) + 1
+        assert "the tied value" not in [p.split(".")[0] for p in bank.planted(qid, "s")]
+        text = judge3.JUDGE_TEXT.read_text()
+        assert "`alternates`" in text
+        assert "ends with the key's value" in text
+
     def it_gives_the_empty_store_row_wcat_bs_home_over_a_store_with_no_database(world: dict[str, Path], tmp_path: Path):
         view = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
         round_ = r3.R3Round(dataset=view, size="1x", agent=None)

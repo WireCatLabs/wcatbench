@@ -86,7 +86,11 @@ class R3Bank(judge.Bank):
     def sheet(self, qid: str, answers: list[tuple[str, str]]) -> dict[str, Any]:
         key = self.keys[qid]
         slot = self.slot(qid)
-        sources = [self.records[s] for s in key.get("sources", []) if s in self.records]
+        # KEYS-LATEST (owner, 2026-12-05): answers = [latest value, *real-tie alternates], each alternate with the
+        # records that state it, so an answer citing an alternate's record has a key source too.
+        tied = [a for a in key.get("alternates") or [] if isinstance(a, dict)]
+        cited = [*key.get("sources", []), *(r for a in tied for r in a.get("records") or [])]
+        sources = [self.records[s] for s in dict.fromkeys(cited) if s in self.records]
         flags = list(judge.FLAGS.get(str(slot.get("type", "")), []))
         if key.get("stale_answers") and "update" not in flags:
             flags.append("update")
@@ -100,6 +104,7 @@ class R3Bank(judge.Bank):
             "question": qid,
             "asked": self.questions[qid]["text"],
             "key": key["answers"][0] if key.get("answers") else NO_DATA,
+            "alternates": [str(a) for a in key.get("answers", [])[1:]],
             "required": self.required(qid),
             "stale_values": list(key.get("stale_answers", [])),
             "rules": [str(r) for r in slot.get("judge_rules") or []],

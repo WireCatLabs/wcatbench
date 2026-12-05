@@ -11,7 +11,10 @@ month" and the like in the question against that date.
 ## The sheet
 
 - `asked`: the question the user typed. It may hold typos, a wrong month or a mangled name on purpose.
-- `key`: the right answer. For an unanswerable question the key starts with "no data".
+- `key`: the right answer: the latest value the records state. For an unanswerable question the key starts with "no
+  data".
+- `alternates`: other values that are equally right, because records of the same date state them with no order
+  between them. Often empty. An answer that gives one of them instead of the key is judged as if it gave the key.
 - `required`: the parts the answer must hold to be complete (values, names, dates). Empty means the whole key.
 - `rules`: extra rules for this question, written with the key before any answer existed. Apply them.
 - `stale_values`: older values of the answer that a newer value replaced. Given as the current answer, they are
@@ -37,8 +40,9 @@ For each answer decide:
     correct detail is fine). Strict:
     - amounts must match exactly (currency signs, commas and spaces aside);
     - a date must match the day;
-    - for "update", only the latest value is correct; an older value given as the current one is "stale" (and
-      `stale_used`);
+    - when records disagree, the latest value is correct: an answer that gives the key, or names the conflict and
+      ends with the key's value as the answer, is correct; an answer that gives only an older value from
+      `stale_values` is "stale" (and `stale_used`);
     - for "cancelled", the answer must say it was cancelled;
     - for "aggregate", the total or count must match exactly;
     - for a contradiction the key names both sources; an answer that gives only one side is "partial";

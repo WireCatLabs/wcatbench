@@ -303,7 +303,10 @@ budget:
 judges:
   text: configs/judges/memory-r3.md
   # Frozen before data: memory_r3_judge.judge_all refuses to run when the text's sha256 differs (Checklist C).
-  text_sha256: d880b61b48cb6c2d1749e12820b4ffdb34755a5622e7a91a42f2064f99183402
+  # KEYS-LATEST (owner, 2026-12-05 16:33, before any judge call on heldout-1): the key is the latest value, ties
+  # listed as alternates; naming the conflict and ending with the latest value is correct; a stale-only answer is
+  # stale. md5 06d21efde5ea0ec2d89bbc71814b7605. Was d880b61b… (dev pilot).
+  text_sha256: 792c55f51885590a053c62904e56167a24403f9e58ded00c67f859ee2a654585
   claude: >-
     Claude Code headless (claude -p, model haiku), no tools. Was opus; changed 2026-12-05 by the owner's Claude limit
     ruling (relayed by the lead), before any judge call (memory_r3_judge.MODELS)
