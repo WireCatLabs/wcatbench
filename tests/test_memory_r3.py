@@ -561,6 +561,18 @@ def describe_pilot_counts():
         assert round_py.v3_calls(result)["calls"] == {"memory": 3, "orientation": 6, "over_stop": False}
         assert round_py.v3_calls({"calls": {"memory": 1}}) == {"calls": {"memory": 1}}
 
+    def it_carries_the_wcat_stores_per_kind_check_into_the_tables(tmp_path: Path):
+        round_py = round_script()
+        store = tmp_path / "wcat-b-fix" / "store"
+        store.mkdir(parents=True)
+        assert round_py.wcat_reachable(SimpleNamespace(wcat_root=store)) is None
+        check = {"kinds": {"event": {"rows": 2, "without": 1}}, "gaps": {"cancelled_events": 1}, "records": []}
+        (store.parent / "store-check.json").write_text(json.dumps(check))
+        assert round_py.wcat_reachable(SimpleNamespace(wcat_root=store)) == {
+            "kinds": {"event": {"rows": 2, "without": 1}},
+            "gaps": {"cancelled_events": 1},
+        }
+
     def it_lets_each_row_answer_to_its_own_newest_pilot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         round_py = round_script()
         dev = tmp_path / "dev"

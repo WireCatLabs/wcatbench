@@ -195,6 +195,16 @@ def pilot_gate(args: argparse.Namespace, runs: Path, rows: list[str], questions:
     return problems
 
 
+def wcat_reachable(round_: Any) -> dict[str, Any] | None:
+    """The store's per-kind check (store-check.json beside the store: rows reachable by meaning, where tasks and notes
+    landed, the known gaps), for the page's wcat row notes."""
+    check = round_.wcat_root.parent / "store-check.json"
+    if not check.exists():
+        return None
+    data = json.loads(check.read_text())
+    return {k: data[k] for k in ("kinds", "chunks", "reachable_by_meaning", "landed", "gaps", "store") if k in data}
+
+
 def v3_calls(result: dict[str, Any]) -> dict[str, Any]:
     """The pilot gate reads `calls`: give it v3's counts (refusals cost 0, guide reads are orientation), not round
     2's, with the stop recomputed from them."""
@@ -396,6 +406,7 @@ def stage(args: argparse.Namespace, agent_: Any = None, judge: Any = None) -> in
             scored, {q: bank.slot(q).get("rank_bucket") for q in questions}, rows, answerable
         ),
         "sg_store": {k: v for k, v in stored.items() if k != "per_question"},
+        "wcat_reachable": wcat_reachable(round_) if "wcat-b" in rows else None,
         "stage_table": report3.stage_table(results, scored, answerable, rows, stored),
         "skills": r3.skill_problems(results),
         "metrics": report3.session_metrics(results, rows),
