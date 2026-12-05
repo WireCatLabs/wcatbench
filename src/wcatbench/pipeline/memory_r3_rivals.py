@@ -496,9 +496,7 @@ def mem0_relay(dataset: Path, row: str, folder: Path | None = None) -> Tool:
     user = mem0_user(dataset, row)
     if folder is not None:
         stores_.mem0_finished(folder, user)
-        mem0_cli_version()
-    if not MEM0_CLI.exists():
-        raise PermanentError(f"mem0-cli is not installed at {MEM0_CLI}")
+    mem0_cli_version()
     tool = mem0_.relay_tool(user, MEM0_ACCOUNT)
     return dataclasses.replace(
         tool, argv=(str(MEM0_CLI),), forbidden=tool.forbidden - {"--filter"}, rewrite=pin_filter(user)
@@ -1258,3 +1256,17 @@ def bank_build(round_: Any) -> dict[str, Any]:
     """One curation session over the ceiling's view of the native files, as round 2 built its bank."""
     store = round_.stores / "memory-bank-src"
     return bank_.build(round_.dataset, store, round_.ceiling_root(), bank_prompt(round_.dataset))
+
+
+def bank_build_small(round_: Any) -> dict[str, Any]:
+    """Curate the representative export in a sibling folder. The round-2 builder keeps its full-build default."""
+    units, records = r3.small_records(round_.dataset)
+    record_ids = {record["id"] for record in records}
+    native = round_.stores / "memory-bank-src-small" / "native"
+    entries = r3.small_native(round_.native, native, record_ids)
+    ceiling = round_.stores / "memory-bank-src-small" / "raw"
+    r3.link_view(native, ceiling)
+    store = round_.stores / "memory-bank-src-small"
+    built = bank_.build(round_.dataset, store, ceiling, bank_prompt(round_.dataset))
+    inspection = r3.small_inspection(store, units, records, built, r3.native_inputs(units, entries))
+    return {"build": built, "inspection": str(inspection)}

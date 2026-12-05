@@ -2,7 +2,7 @@
 
   uv run python -I scripts/memory-r3/round.py tools    --size 1x
   uv run python -I scripts/memory-r3/round.py view     --size 1x --set dev
-  uv run python -I scripts/memory-r3/round.py build    --size 1x [--pilot]
+  uv run python -I scripts/memory-r3/round.py build    --size 1x [--pilot] [--small]
   uv run python -I scripts/memory-r3/round.py sg-store --size 1x --set dev --rows wcat-b,ceiling
   uv run python -I scripts/memory-r3/round.py mem0-plan --size 1x
   uv run python -I scripts/memory-r3/round.py mem0-cost-smoke --size 1x --slug luna --model openai/gpt-6-luna (2 adds)
@@ -11,9 +11,10 @@
   uv run python -I scripts/memory-r3/round.py mem0-cost-choose --size 1x
   uv run python -I scripts/memory-r3/round.py mem0-build --size 1x --rows mem0-default   (needs the choice's go)
   uv run python -I scripts/memory-r3/round.py openviking-pilot --size 1x
-  uv run python -I scripts/memory-r3/round.py openviking-build --size 1x
-  uv run python -I scripts/memory-r3/round.py bank-build --size 1x
-  uv run python -I scripts/memory-r3/round.py stage    --size 1x --set dev --name pilot --rows ... --questions q1,q2
+  uv run python -I scripts/memory-r3/round.py openviking-build --size 1x [--small]
+  uv run python -I scripts/memory-r3/round.py bank-build --size 1x [--small]
+  uv run python -I scripts/memory-r3/round.py stage --size 1x --set dev --name pilot --rows ... --questions q1,q2
+      [--sessions N]
 
 A stage over the pilot's question count needs a pilot of its rows whose pilot.json checks passed and whose
 PILOT-REVIEW.md (a fresh reviewer) says GO per row (SG-pilot). Every stage runs SG-store first on every row's own
@@ -202,6 +203,11 @@ def stage(args: argparse.Namespace, agent_: Any = None, judge: Any = None) -> in
     if args.set.startswith("gate-dropped") and not set(rows) <= GATE_DROPPED_ROWS:
         raise SystemExit(f"the gate-dropped stratum runs only {sorted(GATE_DROPPED_ROWS)} (lead A1)")
     questions = args.questions.split(",")
+    sessions = getattr(args, "sessions", None)
+    if sessions is not None and not 2 <= sessions <= 5:
+        raise SystemExit("--sessions must be from 2 through 5")
+    if sessions is not None:
+        questions = questions[:sessions]
     base = r3.RUNS / args.size / args.set
     folder = base / args.name
     folder.mkdir(parents=True, exist_ok=True)
@@ -224,6 +230,10 @@ def stage(args: argparse.Namespace, agent_: Any = None, judge: Any = None) -> in
     finally:
         stop_relay(round_, rows)
     (folder / "results.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in results))
+    if sessions is not None:
+        for result in results:
+            if r3.ROWS[result["row"]].kind != "idk":
+                r3.session_bundle(folder, round_, result)
     sheets, mapping = joint_sheets(bank, results, questions, f"{args.set}-{args.name}")
     (folder / "sheets.json").write_text(json.dumps(sheets, ensure_ascii=False, indent=1))
     (folder / "blind-map.json").write_text(json.dumps(mapping, ensure_ascii=False, indent=1))
@@ -336,12 +346,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--size", required=True)
     parser.add_argument(
-        "--small", action="store_true", help="mem0-build: the small load (1 unit per kind, up to 15) and its bundle"
+        "--small",
+        action="store_true",
+        help="build steps: one unit per kind in a sibling -small folder and inspection bundle",
     )
     parser.add_argument("--set", default="dev", help="dev, heldout, or a question folder under questions/")
     parser.add_argument("--pilot", action="store_true", help="the pilot's native export (native/pilot)")
     parser.add_argument("--rows", default="")
     parser.add_argument("--questions", default="")
+    parser.add_argument("--sessions", type=int, help="stage: run only the first 2 through 5 questions per row")
     parser.add_argument("--name", default="pilot", help="stage: the run's folder name")
     parser.add_argument("--stages", default="", help="owner-sample: the batch-1 run folders, comma-separated")
     parser.add_argument("--slug", default="", help="mem0-cost, mem0-cost-estimate: the model's pilot (luna, dsflash)")
@@ -362,7 +375,8 @@ def main(argv: list[str] | None = None) -> int:
     elif args.step == "view":
         print(r3.dataset_view(corpus_of(args.size), questions_of(args.set), view_of(args)))
     elif args.step == "build":
-        print(json.dumps(round_of(args).build(), ensure_ascii=False)[:2000])
+        round_ = round_of(args)
+        print(json.dumps(round_.build_small() if args.small else round_.build(), ensure_ascii=False)[:2000])
     elif args.step == "sg-store":
         round_ = round_of(args)
         result = sg_store(args, round_, rows_of(args), round_.stores / f"sg-store-{args.set}")
@@ -398,18 +412,30 @@ def main(argv: list[str] | None = None) -> int:
     elif args.step == "openviking-pilot":
         print(json.dumps(rivals.openviking_pilot(round_of(args).dataset, args.size), indent=1)[:2000])
     elif args.step == "openviking-build":
+        round_ = round_of(args)
+        if args.small:
+            units, records = r3.small_records(round_.dataset)
+            root = round_.stores / "openviking-b-small"
+            try:
+                built = viking.build(round_.dataset, root, 0, lambda _records: units)
+            finally:
+                viking.stop(root)
+            print(json.dumps(built, indent=1)[:2000])
+            held = {unit["id"]: {"files_written": built.get("files", 0)} for unit in units}
+            print("inspection bundle:", r3.small_inspection(root, units, records, built, held))
+            return 0
         estimate = rivals.openviking_root(f"pilot-{args.size}") / "pilot-estimate.json"
         if not estimate.exists() or not json.loads(estimate.read_text()).get("runs"):
             print(f"no passing pilot estimate at {estimate}: the row does not run (round config openviking_build)")
             return 2
-        round_ = round_of(args)
         root = rivals.openviking_root(args.size)
         try:
             print(json.dumps(viking.build(round_.dataset, root, 0, r3.units), indent=1)[:2000])
         finally:
             viking.stop(root)
     elif args.step == "bank-build":
-        print(json.dumps(rivals.bank_build(round_of(args)), indent=1)[:2000])
+        round_ = round_of(args)
+        print(json.dumps(rivals.bank_build_small(round_) if args.small else rivals.bank_build(round_), indent=1)[:2000])
     elif args.step == "owner-sample":
         return owner_sample(args)
     elif args.step == "owner-agreement":

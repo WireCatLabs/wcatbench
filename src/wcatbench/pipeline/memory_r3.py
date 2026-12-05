@@ -357,6 +357,75 @@ def units(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(out, key=lambda u: u["timestamp"])
 
 
+def small_records(dataset: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The representative small load and the records it contains, using the rivals' shared selection rule."""
+    from wcatbench.pipeline.memory_r3_rivals import small_units
+
+    picked = small_units(units(archive.load(dataset)))
+    wanted = {rid for unit in picked for rid in unit["records"]}
+    return picked, [record for record in archive.load(dataset) if record["id"] in wanted]
+
+
+def small_native(native: Path, into: Path, record_ids: set[str]) -> list[dict[str, Any]]:
+    """Hard-link precisely the native import inputs used by a representative load into its isolated build folder."""
+    if into.exists():
+        shutil.rmtree(into)
+    entries = [entry for entry in imports_of(native) if set(entry.get("records") or []) & record_ids]
+    # Sync entries carry no records but finish imports selected above.
+    entries += [entry for entry in imports_of(native) if entry.get("command") == ["files", "sync"] and entries]
+    for entry in entries:
+        path = entry.get("path")
+        if not path:
+            continue
+        source = native / str(path)
+        target = into / str(path)
+        if source.is_dir():
+            shutil.copytree(source, target, copy_function=os.link)
+        elif source.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            os.link(source, target)
+    into.mkdir(parents=True, exist_ok=True)
+    (into / "imports.json").write_text(json.dumps(entries, ensure_ascii=False, indent=1))
+    return entries
+
+
+def small_inspection(
+    folder: Path, units_: list[dict[str, Any]], records: list[dict[str, Any]], build: dict[str, Any], held: Any = None
+) -> Path:
+    """Write a local-only audit bundle for a small load. `held` is store-specific evidence already read locally."""
+    by_id = {record["id"]: record for record in records}
+    body = {
+        "build": build,
+        "units": [
+            {
+                "id": unit["id"],
+                "kind": unit["metadata"]["kind"],
+                "records": unit["records"],
+                "text": [context_text(by_id[rid]) for rid in unit["records"] if rid in by_id],
+                "held": held.get(unit["id"]) if isinstance(held, dict) else held,
+            }
+            for unit in units_
+        ],
+    }
+    path = folder / "inspection.json"
+    folder.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(body, ensure_ascii=False, indent=1))
+    return path
+
+
+def native_inputs(units_: list[dict[str, Any]], entries: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """The native files and import entries that supplied each selected unit."""
+    out: dict[str, dict[str, Any]] = {}
+    for unit in units_:
+        records = set(unit["records"])
+        used = [entry for entry in entries if records & set(entry.get("records") or [])]
+        out[unit["id"]] = {
+            "native_files": [str(entry["path"]) for entry in used if entry.get("path")],
+            "import_entries": used,
+        }
+    return out
+
+
 # Session folders.
 
 KEEP = ("result.json", "prompt.txt", "system-prompt.txt", "stdout.txt", "stderr.txt", "transcript.db.gz")
@@ -412,6 +481,61 @@ def tool_outputs(state_db: Path) -> list[str]:
         return [t for (t,) in db.execute("SELECT coalesce(content, '') FROM messages WHERE role = 'tool' ORDER BY id")]
     finally:
         db.close()
+
+
+def transcript_calls(state_db: Path) -> list[dict[str, str]]:
+    """Tool calls reconstructed from Hermes' saved transcript, never from an agent-provided summary."""
+    if not state_db.exists():
+        return []
+    db = sqlite3.connect(f"file:{state_db}?mode=ro", uri=True)
+    try:
+        rows = db.execute(
+            "SELECT coalesce(tool_calls, '') FROM messages WHERE role = 'assistant' ORDER BY id"
+        ).fetchall()
+    finally:
+        db.close()
+    calls: list[dict[str, str]] = []
+    for (raw,) in rows:
+        try:
+            items = json.loads(raw) if raw else []
+        except json.JSONDecodeError:
+            continue
+        for item in items if isinstance(items, list) else []:
+            function = item.get("function") if isinstance(item, dict) else {}
+            function = function if isinstance(function, dict) else {}
+            name = str(function.get("name") or item.get("name") or "?")
+            arguments = function.get("arguments") or item.get("arguments") or ""
+            try:
+                parsed = json.loads(arguments) if isinstance(arguments, str) else arguments
+            except json.JSONDecodeError:
+                parsed = arguments
+            command = parsed.get("command") if isinstance(parsed, dict) else None
+            if isinstance(command, list):
+                command = " ".join(map(str, command))
+            calls.append({"tool": name, "command": str(command or "")})
+    return calls
+
+
+def session_bundle(folder: Path, round_: R3Round, result: dict[str, Any]) -> Path:
+    """Persist a pilot-session review bundle after pruning has compressed its transcript."""
+    row, question = str(result["row"]), str(result["question"])
+    trial = round_.trial(ROWS[row], question)
+    with transcript(trial) as home:
+        calls = transcript_calls(home / "state.db")
+    store = round_.stores / row
+    build_paths = (store / "build.json", store / "built.json")
+    builds = [json.loads(path.read_text()) for path in build_paths if path.exists()]
+    bundle = {
+        "prompt": (trial / "prompt.txt").read_text(),
+        "tool_calls": {"count": len(calls), "calls": calls},
+        "answer": result["answer"],
+        "store_path": str(store),
+        "tool_versions": {"provider": result.get("provider"), "model": result.get("model"), "build": builds},
+    }
+    path = folder / "bundles" / row / f"{question}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(bundle, ensure_ascii=False, indent=1))
+    return path
 
 
 @dataclass
@@ -529,6 +653,25 @@ class R3Round(R2Round):
         r2.settle(self.wcat_root / "home" / ".local/share/WireCat" / "wirecat.db")
         self.templates()
         return {"wcat": built, "ceiling": counts}
+
+    def build_small(self) -> dict[str, Any]:
+        """Build wcat-b and the ceiling in sibling `-small` folders from one unit per record kind."""
+        from wcatbench.pipeline import memory_r3_stores as stores_
+
+        if self.native is None:
+            raise PermanentError("no native export for small build")
+        picked, records = small_records(self.dataset)
+        record_ids = {record["id"] for record in records}
+        native = self.stores / "wcat-b-small" / "native"
+        entries = small_native(self.native, native, record_ids)
+        wcat_root = self.stores / "wcat-b-small" / "store"
+        wcat = stores_.R3WcatBuild(wcat_root, self.PREFIX, WCAT_BIN, r2.NODE, ENGINES, MODELS).build(native)
+        ceiling = self.stores / "ceiling-small" / "archive"
+        counts = link_view(native, ceiling)
+        inputs = native_inputs(picked, entries)
+        small_inspection(self.stores / "wcat-b-small", picked, records, wcat, inputs)
+        small_inspection(self.stores / "ceiling-small", picked, records, counts, inputs)
+        return {"wcat": wcat, "ceiling": counts}
 
     def templates(self) -> None:
         target = self.stores / "wcat-b" / "homes" / "wcat-b"

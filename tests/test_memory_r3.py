@@ -505,6 +505,19 @@ def describe_prune():
         with gzip.open(trial / "transcript.db.gz") as packed:
             assert packed.read(16).startswith(b"SQLite format 3")
 
+    def it_writes_a_pilot_bundle_from_the_saved_transcript(tmp_path: Path):
+        trial = tmp_path / "sessions" / "trials" / "ceiling" / "k1"
+        trial.mkdir(parents=True)
+        (trial / "prompt.txt").write_text("exact prompt\n")
+        memory_r2_canary.write_state(trial / "hermes-home-after" / "state.db", [turn(["rg boiler archive/"])])
+        round_ = SimpleNamespace(stores=tmp_path / "stores", trial=lambda _row, _question: trial)
+        result = {"row": "ceiling", "question": "k1", "answer": "Friday", "provider": "fake", "model": "fake"}
+        path = r3.session_bundle(tmp_path / "run", round_, result)
+        bundle = json.loads(path.read_text())
+        assert bundle["prompt"] == "exact prompt\n"
+        assert bundle["tool_calls"] == {"count": 1, "calls": [{"tool": "terminal", "command": "rg boiler archive/"}]}
+        assert bundle["answer"] == "Friday"
+
 
 def turn(commands: list[str], outputs: list[str] | None = None) -> dict[str, Any]:
     return {
@@ -985,6 +998,17 @@ def describe_store_reading():
 
 
 def describe_rivals():
+    def it_writes_a_small_input_bundle_with_one_unit_per_kind(world: dict[str, Path], tmp_path: Path):
+        dataset = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
+        units, records = r3.small_records(dataset)
+        native = tmp_path / "wcat-b-small" / "native"
+        entries = r3.small_native(world["native"], native, {record["id"] for record in records})
+        bundle = r3.small_inspection(tmp_path / "wcat-b-small", units, records, {"complete": True}, entries)
+        written = json.loads(bundle.read_text())
+        assert {unit["kind"] for unit in written["units"]} == {"note", "payment", "message"}
+        assert all(unit["text"] for unit in written["units"])
+        assert (native / "imports.json").exists()
+
     def it_shares_one_mem0_store_between_the_dev_and_held_out_views(world: dict[str, Path], tmp_path: Path):
         dev = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "1x-dev")
         other = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "1x-heldout")
@@ -1322,6 +1346,7 @@ def describe_mem0_cost_pilot():
     ):
         dataset = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
         units = r3.units(rivals.archive.load(dataset))
+        assert len(rivals.small_units(units * 10)) == rivals.SMALL_UNITS == 15
         picked = rivals.small_units(units, n=3)
         kinds = {u["metadata"]["kind"] for u in units}
         assert len({u["metadata"]["kind"] for u in picked}) == min(3, len(kinds))
@@ -1436,7 +1461,9 @@ def describe_mem0_cost_pilot():
                 rewrite("search", ["search", "x", *bad])
         # Through the relay: the CLI the agent runs gets the pinned filter, and a bad one never reaches it.
         cli = tmp_path / "mem0"
-        cli.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
+        cli.write_text(
+            "#!/bin/sh\n[ \"$1\" = --version ] && echo 'Mem0 CLI v0.2.13' && exit 0\nprintf '%s\\n' \"$@\"\n"
+        )
         cli.chmod(0o755)
         monkeypatch.setattr(rivals, "MEM0_CLI", cli)
         monkeypatch.setattr(rivals.mem0_, "service_key", lambda *a: "k" * 40)
