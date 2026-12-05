@@ -737,8 +737,10 @@ def describe_preflight() -> None:
         assert "e1e1e1e101: fact id" in found
         assert "e1e1e1e102: recorder header" in found
         assert "e1e1e1e103: says the attribute name 'background'" in found
-        assert "e1e1e1e104: speaker label" in found
-        assert not any(p.startswith("e1e1e1e105") for p in found)
+        prefix = problems("L1-prefix", small)
+        assert prefix == ["e1e1e1e104: speaker label"]
+        classes = json.loads((SCRIPTS.parents[1] / "configs/rounds/memory-r3-checks.json").read_text())["classes"]
+        assert [classes["checks"][c] for c in ("L1", "G1", "G2", "L1-prefix")] == ["report-only"] * 3 + ["blocking"]
 
     def it_g1_finds_emoji_kisses_empty_turns_and_doubled_mail_lines(small: dict[str, Path]) -> None:
         clean = "Kate Morgan: morning, shall we start\nTom Hale: yes"

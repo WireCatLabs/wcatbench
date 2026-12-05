@@ -58,15 +58,8 @@ def l1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
     if not data.corpus:
         return write(data, result("L1", False, 0, None, 0, [], skipped="no corpus yet"))
     problems, found = [], Counter()
-    # Coordinator 2026-12-05: a chat message never opens with a speaker label; a transcript's turns do by format.
-    cast = {str(p.get("name")) for p in data.world.get("people") or []}
-    cast |= {str(r.get("author")) for r in data.corpus if " " in str(r.get("author") or "")}
     for record in data.corpus:
         text = visible_text(record)
-        opening = str(record.get("text") or "").lstrip().split(":", 1)[0]
-        if record["kind"] == "message" and opening in cast and ":" in str(record.get("text") or "")[:80]:
-            found["speaker label"] += 1
-            problems.append(f"{record['id']}: speaker label")
         for name, rx in LEAKS.items():
             if rx.search(text):
                 found[name] += 1
@@ -75,6 +68,22 @@ def l1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
             found["attribute name 'background'"] += 1
             problems.append(f"{record['id']}: says the attribute name 'background'")
     return write(data, result("L1", not problems, 0, dict(found), len(data.corpus), problems))
+
+
+def l1_prefix(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
+    """A chat message that opens with "<Full Name>: " (coordinator 2026-12-05): a bug in our writer, not a text
+    oddity, so it blocks while the rest of L1 reports (owner ruling 2026-12-05). A transcript's turns do by format."""
+    data = load(size_dir, sealed_dir)
+    if not data.corpus:
+        return write(data, result("L1-prefix", False, 0, None, 0, [], skipped="no corpus yet"))
+    cast = {str(p.get("name")) for p in data.world.get("people") or []}
+    cast |= {str(r.get("author")) for r in data.corpus if " " in str(r.get("author") or "")}
+    problems = []
+    for record in data.corpus:
+        body = str(record.get("text") or "").lstrip()
+        if record["kind"] == "message" and ":" in body[:80] and body.split(":", 1)[0] in cast:
+            problems.append(f"{record['id']}: speaker label")
+    return write(data, result("L1-prefix", not problems, 0, None, len(data.corpus), problems))
 
 
 def said_background(data: Round, record: dict[str, Any]) -> bool:

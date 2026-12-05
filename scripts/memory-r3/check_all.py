@@ -86,6 +86,7 @@ def registry(embed: bool) -> dict[str, object]:
         "T2": m["unique"].t2,
         "D1": m["domain"].d1,
         "L1": m["preflight"].l1,
+        "L1-prefix": m["preflight"].l1_prefix,
         "G1": m["preflight"].g1,
         "G2": m["preflight"].g2,
         "S1": m["preflight"].s1,
