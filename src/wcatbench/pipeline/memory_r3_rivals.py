@@ -125,7 +125,8 @@ def corpus_target(dataset: Path, size: str) -> dict[str, str]:
     final = (FINAL_DATA / "corpus" / size / "corpus.jsonl").resolve()
     if corpus != final:
         raise PermanentError(f"the build reads {corpus}, not the final corpus {final}")
-    ready = final.parent / "READY.json"
+    # The export's READY.json sits at its root (data/v3-rw/READY.json) and keys md5s by path from there.
+    ready = FINAL_DATA / "READY.json"
     if not ready.exists():
         raise PermanentError(f"{ready} is missing: the final corpus is not frozen")
     data = corpus.read_bytes()

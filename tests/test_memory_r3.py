@@ -1537,11 +1537,12 @@ def describe_mem0_cost_pilot():
         (final / "corpus.jsonl").write_bytes((dataset / "corpus.jsonl").read_bytes())
         with pytest.raises(PermanentError, match=r"READY\.json"):
             rivals.mem0_target(final, "1x", lambda: good)
-        (final / "READY.json").write_text(json.dumps({"md5": {"corpus/1x/corpus.jsonl": "0" * 32}}))
+        ready = tmp_path / "final" / "READY.json"
+        ready.write_text(json.dumps({"md5": {"corpus/1x/corpus.jsonl": "0" * 32}}))
         with pytest.raises(PermanentError, match="froze"):
             rivals.mem0_target(final, "1x", lambda: good)
         md5 = hashlib.md5((final / "corpus.jsonl").read_bytes(), usedforsecurity=False).hexdigest()
-        (final / "READY.json").write_text(json.dumps({"md5": {"corpus/1x/corpus.jsonl": md5}}))
+        ready.write_text(json.dumps({"md5": {"corpus/1x/corpus.jsonl": md5}}))
         with pytest.raises(PermanentError, match="not org"):
             rivals.mem0_target(final, "1x", lambda: good | {"project_id": "proj_other"})
         assert rivals.mem0_target(final, "1x", lambda: good)["md5"] == md5
