@@ -324,7 +324,9 @@ judges:
   text_sha256: c97e7e7085ddce7f0199117953fd36c99abd2b3a69361b4b2f2c99a211d7c4c4
   # Prompt pilot (owner, 2026-12-05, dev only, before any pilot session): `stage --judge-mode value` judges the value
   # only, the same for prompts A and B (B does not ask for a source). The same text but the `answers` line. md5
-  # f0a805409998125d66ae20b238f9f90e.
+  # f0a805409998125d66ae20b238f9f90e. Lead's decision (2026-12-05 17:05, before any heldout judging): every heldout
+  # stage, A and B, is judged with this text (`--judge-mode value`); text_sha256 above stays unused for heldout.
+  # source_ok stays a separate field.
   text_value_sha256: fc678baa9bdeb9934f480bd1a15846c181a2b953d9c26d0cdc31908b86f97c43
   claude: >-
     Claude Code headless (claude -p, model haiku), no tools. Was opus; changed 2026-12-05 by the owner's Claude limit
