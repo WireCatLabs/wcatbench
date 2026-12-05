@@ -589,6 +589,32 @@ def round_script() -> ModuleType:
 
 
 def describe_sg_store():
+    def it_feeds_every_text_store_the_shared_context_rendering(world: dict[str, Path], tmp_path: Path):
+        from wcatbench.pipeline import memory_r2_openviking as viking
+
+        dataset = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
+        records = rivals.archive.load(dataset)
+        units = r3.units(records)
+        messages = {
+            rid: message["content"]
+            for unit in units
+            for rid, message in zip(unit["records"], unit["messages"], strict=True)
+        }
+        written = tmp_path / "openviking"
+        written.mkdir()
+        viking.write_files(dataset, written, r3.units)
+        files = "\n".join(path.read_text() for path in written.iterdir())
+        keys = json.loads((dataset / "key.json").read_text())
+        keys.append({"question_id": "all-context", "sources": [record["id"] for record in records]})
+        (dataset / "key.json").write_text(json.dumps(keys))
+        context = r3.key_context(dataset, "all-context")
+        for item in records:
+            text = r3.context_text(item)
+            assert messages[item["id"]] == text
+            assert text in files
+            assert text in context
+            assert item["timestamp"][:10] in text
+
     def it_passes_the_ceiling_and_fails_an_empty_store(world: dict[str, Path], tmp_path: Path):
         dataset = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
         round_ = SimpleNamespace(dataset=dataset, size="1x", ceiling_root=lambda: tmp_path / "ceiling")
@@ -774,6 +800,28 @@ def describe_dry_stage():
         result = json.loads((trial / "result.json").read_text())
         assert result["r3"]["evidence_seen_at"] == 1
         assert result["prompt_version"] == r3.PROMPT_VERSION
+        preflight = json.loads((folder / "stage-preflight.json").read_text())
+        assert preflight["judge_text_sha256"]
+        assert preflight["corpus_md5"] == hashlib.md5(world["corpus"].read_bytes(), usedforsecurity=False).hexdigest()
+        assert set(preflight["prompt_sha256"]) == {"ceiling", "gate-key", "gate-none"}
+
+    def it_refuses_prompt_drift_and_records_local_tool_versions(
+        world: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        round_py = round_script()
+        dataset = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "preflight-view")
+        round_ = SimpleNamespace(
+            dataset=dataset,
+            prompt=lambda row, question: f"fixed\n{row.name}\n{question}\n{'drift' if row.name == 'gate-key' else ''}",
+            tool_sentence=lambda row: row.name,
+        )
+        monkeypatch.setattr(round_py.judge3, "frozen_text", lambda: "judge-sha")
+        with pytest.raises(PermanentError, match="outside their tool line"):
+            round_py.stage_preflight(round_, ["ceiling", "gate-key"], ["k1"], FakeAgent())
+        round_.prompt = lambda row, question: f"fixed\n{round_.tool_sentence(row)}\n{question}"
+        found = round_py.stage_preflight(round_, ["ceiling", "gate-key"], ["k1"], FakeAgent())
+        assert found["tool_versions"] == {}
+        assert found["judge_text_sha256"] == "judge-sha"
 
     def it_blocks_a_stage_over_the_pilot_size_without_a_reviewed_pilot(world: dict[str, Path]):
         round_py = round_script()
@@ -858,13 +906,16 @@ def describe_wcat_build():
         build = stores_.R3WcatBuild(
             tmp_path / "store", tmp_path / "wcat", tmp_path / "bin", tmp_path / "node", engines.parent
         )
-        built = build.build(world["native"])
+        corpus = {"corpus": "/final/corpus.jsonl", "md5": "0" * 32, "sha256": "1" * 64}
+        built = build.build(world["native"], corpus)
         assert fake.calls[0] == ["models", "download", "embeddinggemma"]
         assert fake.calls[1] == ["files", "folders", "add", "/native/notes/vault", "--format", "obsidian"]
         assert ["slk", "work", "store", "import", "/native/slack/work/seed.json"] in fake.calls
         assert fake.calls[-2:] == [["slk", "work", "conversations", "rebuild"], ["sync", "--timeout", "30m"]]
         assert built["entries"] == 4
         assert built["records_expected"] == 8
+        assert built["corpus"] == corpus
+        assert built["settings"]["embedding_model"] == "embeddinggemma"
         assert (tmp_path / "store" / "home" / ".local/share/WireCat/engines/unpdf").is_dir()
         assert (tmp_path / "store" / "status.csv").read_text().count(",done,") == 4
         (tmp_path / "store" / "built.json").unlink()
@@ -1434,6 +1485,8 @@ def describe_mem0_cost_pilot():
         monkeypatch.setattr(rivals, "FINAL_DATA", tmp_path / "final")
         with pytest.raises(PermanentError, match="not the final corpus"):
             rivals.mem0_target(dataset, "1x", lambda: good)
+        with pytest.raises(PermanentError, match="not the final corpus"):
+            rivals.full_build_target(dataset, "1x")
         final = tmp_path / "final" / "corpus" / "1x"
         final.mkdir(parents=True)
         (final / "corpus.jsonl").write_bytes((dataset / "corpus.jsonl").read_bytes())
@@ -1447,6 +1500,12 @@ def describe_mem0_cost_pilot():
         with pytest.raises(PermanentError, match="not org"):
             rivals.mem0_target(final, "1x", lambda: good | {"project_id": "proj_other"})
         assert rivals.mem0_target(final, "1x", lambda: good)["md5"] == md5
+        assert rivals.full_build_target(final, "1x") == {
+            "corpus": str((final / "corpus.jsonl").resolve()),
+            "md5": md5,
+            "sha256": hashlib.sha256((final / "corpus.jsonl").read_bytes()).hexdigest(),
+        }
+        assert rivals.full_build_target(dataset, "1x", small=True) is None
 
     def it_pins_the_user_inside_every_filter_the_agent_sends(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         rewrite = rivals.pin_filter("r3-1x-abc")

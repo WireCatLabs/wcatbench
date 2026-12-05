@@ -106,10 +106,22 @@ class R3WcatBuild:
             reply = {"error": (lines[-1] if lines else "")[-400:]}
         return done.returncode, reply, round(time.perf_counter() - started, 1)
 
-    def build(self, native: Path) -> dict[str, Any]:
+    def build(self, native: Path, corpus: dict[str, str] | None = None) -> dict[str, Any]:
         done = self.root / "built.json"
         if done.exists():
-            return dict(json.loads(done.read_text()))
+            built = dict(json.loads(done.read_text()))
+            if corpus is not None and built.get("corpus") != corpus:
+                built["corpus"] = corpus
+                built.setdefault(
+                    "settings",
+                    {
+                        "wcat_bin": str(self.bin / "wcat-wirecat"),
+                        "node": str(self.node),
+                        "embedding_model": "embeddinggemma",
+                    },
+                )
+                done.write_text(json.dumps(built, ensure_ascii=False, indent=1))
+            return built
         self.home.mkdir(parents=True, exist_ok=True)
         # files-cli reads PDFs offline only with the unpdf engine in place; it lands in the store's WireCat folder,
         # which every session sees through its overlay.
@@ -174,7 +186,14 @@ class R3WcatBuild:
             "pins": json.loads((self.prefix / "pins.json").read_text())
             if (self.prefix / "pins.json").exists()
             else None,
+            "settings": {
+                "wcat_bin": str(self.bin / "wcat-wirecat"),
+                "node": str(self.node),
+                "embedding_model": "embeddinggemma",
+            },
         }
+        if corpus is not None:
+            built["corpus"] = corpus
         done.write_text(json.dumps(built, ensure_ascii=False, indent=1))
         return built
 

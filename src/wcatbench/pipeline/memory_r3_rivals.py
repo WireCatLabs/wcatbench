@@ -119,13 +119,12 @@ MEM0_PROJECT = "proj_Q9UTUgWILzOEI4vy0sNfNt1nPIMGwEzEUWj1xTWc"
 FINAL_DATA = Path(os.environ.get("WCATBENCH_R3_FINAL_DATA", str(r3.ROOT / "data" / "v3-rw")))
 
 
-def mem0_target(dataset: Path, size: str, ping: Callable[[], dict[str, Any]]) -> dict[str, Any]:
-    """What a paid build must be built from and into, or an error: the final corpus (its md5 equal to READY.json's)
-    and the round's org and project (one /v1/ping/)."""
+def corpus_target(dataset: Path, size: str) -> dict[str, str]:
+    """The final corpus a full round-3 build may read, with the digest its READY file froze."""
     corpus = (dataset / "corpus.jsonl").resolve()
     final = (FINAL_DATA / "corpus" / size / "corpus.jsonl").resolve()
     if corpus != final:
-        raise PermanentError(f"the Mem0 build reads {corpus}, not the final corpus {final}")
+        raise PermanentError(f"the build reads {corpus}, not the final corpus {final}")
     ready = final.parent / "READY.json"
     if not ready.exists():
         raise PermanentError(f"{ready} is missing: the final corpus is not frozen")
@@ -134,11 +133,22 @@ def mem0_target(dataset: Path, size: str, ping: Callable[[], dict[str, Any]]) ->
     frozen = (json.loads(ready.read_text()).get("md5") or {}).get(f"corpus/{size}/corpus.jsonl")
     if md5 != frozen:
         raise PermanentError(f"{corpus} has md5 {md5}, READY.json froze {frozen}")
+    return {"corpus": str(corpus), "md5": md5, "sha256": hashlib.sha256(data).hexdigest()}
+
+
+def mem0_target(dataset: Path, size: str, ping: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+    """What a paid build must be built from and into, or an error: the final corpus and the round's project."""
+    target = corpus_target(dataset, size)
     found = ping()
     where = {"org_id": found.get("org_id"), "project_id": found.get("project_id")}
     if where != {"org_id": MEM0_ORG, "project_id": MEM0_PROJECT}:
         raise PermanentError(f"the Mem0 key opens {where}, not org {MEM0_ORG} project {MEM0_PROJECT}")
-    return {"corpus": str(corpus), "md5": md5, "sha256": hashlib.sha256(data).hexdigest()} | where
+    return target | where
+
+
+def full_build_target(dataset: Path, size: str, small: bool = False, pilot: bool = False) -> dict[str, str] | None:
+    """Reject a non-final corpus for every full build. Small and pilot loads remain inspection-only."""
+    return None if small or pilot else corpus_target(dataset, size)
 
 
 def build_preflight(root: Path, dataset: Path, units: list[dict[str, Any]], cap: float | None = None) -> float:
@@ -1221,6 +1231,22 @@ def openviking_pilot(dataset: Path, size: str, units: int = OPENVIKING_PILOT_UNI
     return out
 
 
+def openviking_build(dataset: Path, size: str) -> dict[str, Any]:
+    """Build the full OpenViking store only from the frozen corpus and retain its local configuration."""
+    corpus = corpus_target(dataset, size)
+    root = openviking_root(size)
+    try:
+        built = viking.build(dataset, root, 0, r3.units)
+    finally:
+        viking.stop(root)
+    built |= {
+        "corpus": corpus,
+        "settings": {"ov": str(viking.OV), "embedding": viking.EMBEDDING, "vlm": viking.VLM},
+    }
+    (root / "build.json").write_text(json.dumps(built, ensure_ascii=False, indent=1))
+    return built
+
+
 BANK_PROMPT = (
     "This is an existing project. Follow `{upstream}/docs/brownfield-adaptation-protocol.md` (the dapi/memory-bank "
     "repository at commit {commit} is in `{upstream}/`; there is no network).\n\n"
@@ -1255,7 +1281,17 @@ def bank_prompt(dataset: Path, world: Path | None = None) -> str:
 def bank_build(round_: Any) -> dict[str, Any]:
     """One curation session over the ceiling's view of the native files, as round 2 built its bank."""
     store = round_.stores / "memory-bank-src"
-    return bank_.build(round_.dataset, store, round_.ceiling_root(), bank_prompt(round_.dataset))
+    corpus = corpus_target(round_.dataset, round_.size)
+    built = bank_.build(round_.dataset, store, round_.ceiling_root(), bank_prompt(round_.dataset))
+    built |= {
+        "corpus": corpus,
+        "settings": {
+            "memory_bank_commit": memory_bank.COMMIT,
+            "prompt_sha256": hashlib.sha256(bank_prompt(round_.dataset).encode()).hexdigest(),
+        },
+    }
+    (store / "build.json").write_text(json.dumps(built, ensure_ascii=False, indent=1))
+    return built
 
 
 def bank_build_small(round_: Any) -> dict[str, Any]:

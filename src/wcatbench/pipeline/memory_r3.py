@@ -648,8 +648,21 @@ class R3Round(R2Round):
 
         if self.native is None or not (self.native / "imports.json").exists():
             raise PermanentError(f"no native export at {self.native} (imports.json missing)")
+        from wcatbench.pipeline.memory_r3_rivals import full_build_target
+
+        corpus = full_build_target(self.dataset, self.size)
         counts = link_view(self.native, self.ceiling_root())
-        built = stores_.R3WcatBuild(self.wcat_root, self.PREFIX, WCAT_BIN, r2.NODE, ENGINES, MODELS).build(self.native)
+        ceiling_record = {
+            "corpus": corpus,
+            "settings": {"source": "native export", "view": "hard-linked files"},
+            "counts": counts,
+        }
+        ceiling_path = self.stores / "ceiling" / "build.json"
+        ceiling_path.parent.mkdir(parents=True, exist_ok=True)
+        ceiling_path.write_text(json.dumps(ceiling_record, ensure_ascii=False, indent=1))
+        built = stores_.R3WcatBuild(self.wcat_root, self.PREFIX, WCAT_BIN, r2.NODE, ENGINES, MODELS).build(
+            self.native, corpus
+        )
         r2.settle(self.wcat_root / "home" / ".local/share/WireCat" / "wirecat.db")
         self.templates()
         return {"wcat": built, "ceiling": counts}

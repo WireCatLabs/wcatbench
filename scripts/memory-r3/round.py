@@ -25,13 +25,17 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import random
+import subprocess  # nosec B404
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
 from wcatbench.agents.hermes import HermesAgent
+from wcatbench.core.errors import PermanentError
 from wcatbench.core.relay import Relay
 from wcatbench.pipeline import memory_r2 as r2
 from wcatbench.pipeline import memory_r2_archive as archive_
@@ -198,6 +202,65 @@ def joint_sheets(
     return sheets, mapping
 
 
+def prompt_hashes(round_: r3.R3Round, rows: list[str], questions: list[str]) -> dict[str, dict[str, str]]:
+    """Hash every prompt after proving rows vary only at the declared tool sentence."""
+    out: dict[str, dict[str, str]] = {}
+    for question in questions:
+        common: str | None = None
+        for name in rows:
+            row = r3.ROWS[name]
+            prompt = round_.prompt(row, question)
+            stripped = prompt.replace(round_.tool_sentence(row), "{tool}", 1)
+            if common is None:
+                common = stripped
+            elif stripped != common:
+                raise PermanentError(f"round-3 prompts for {question} differ outside their tool line")
+            out.setdefault(name, {})[question] = hashlib.sha256(prompt.encode()).hexdigest()
+    return out
+
+
+def local_tool_version(command: Path, flag: str = "--version") -> str:
+    """Check a locally installed agent tool without inheriting an account or network configuration."""
+    if not command.exists():
+        raise PermanentError(f"tool is not installed at {command}")
+    with tempfile.TemporaryDirectory(prefix="wcat-r3-tool-") as home:
+        done = subprocess.run(  # noqa: S603  # nosec B603
+            [str(command), flag],
+            env={"HOME": home, "PATH": "/usr/bin:/bin", "DBUS_SESSION_BUS_ADDRESS": "disabled:"},
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    text = (done.stdout + done.stderr).strip()
+    if done.returncode or not text:
+        raise PermanentError(f"{command} {flag} failed: {text[-300:]}")
+    return text
+
+
+def stage_preflight(round_: r3.R3Round, rows: list[str], questions: list[str], agent_: Any) -> dict[str, Any]:
+    """Freeze stage inputs before a session can make a result depend on a changed tool or prompt."""
+    active = [name for name in rows if r3.ROWS[name].kind != "idk"]
+    hashes = prompt_hashes(round_, active, questions)
+    versions: dict[str, str] = {}
+    for name in active:
+        kind = r3.ROWS[name].kind
+        if kind == "mem0":
+            versions[name] = rivals.mem0_cli_version()
+        elif kind == "openviking":
+            versions[name] = local_tool_version(viking.OV)
+        elif kind == "wcat":
+            versions[name] = local_tool_version(r3.WCAT_BIN / "wcat-wirecat")
+    corpus = (round_.dataset / "corpus.jsonl").read_bytes()
+    return {
+        "prompt_sha256": hashes,
+        "tool_versions": versions,
+        "agent": {"provider": getattr(agent_, "provider", "unknown"), "model": getattr(agent_, "model", "unknown")},
+        "judge_text_sha256": judge3.frozen_text(),
+        "corpus_md5": hashlib.md5(corpus, usedforsecurity=False).hexdigest(),
+    }
+
+
 def stage(args: argparse.Namespace, agent_: Any = None, judge: Any = None) -> int:
     rows = rows_of(args)
     if args.set.startswith("gate-dropped") and not set(rows) <= GATE_DROPPED_ROWS:
@@ -213,6 +276,13 @@ def stage(args: argparse.Namespace, agent_: Any = None, judge: Any = None) -> in
     folder.mkdir(parents=True, exist_ok=True)
     # Sessions per stage: run 2 of a set must not reuse run 1's cached sessions.
     round_ = round_of(args, agent_, run=folder / "sessions")
+    try:
+        preflight = stage_preflight(round_, rows, questions, round_.agent)
+    except PermanentError as error:
+        (folder / "BLOCKED.md").write_text(f"# Stage blocked before any session\n\n- preflight: {error}\n")
+        print(error)
+        return 2
+    (folder / "stage-preflight.json").write_text(json.dumps(preflight, ensure_ascii=False, indent=1))
     bank = judge3.R3Bank(round_.dataset)
     blocked = [f"key lint: {p}" for p in judge3.key_lint(bank, questions)]
     blocked += [f"SG-pilot: {p}" for p in pilot_gate(args, base, rows, questions)]
@@ -428,11 +498,7 @@ def main(argv: list[str] | None = None) -> int:
         if not estimate.exists() or not json.loads(estimate.read_text()).get("runs"):
             print(f"no passing pilot estimate at {estimate}: the row does not run (round config openviking_build)")
             return 2
-        root = rivals.openviking_root(args.size)
-        try:
-            print(json.dumps(viking.build(round_.dataset, root, 0, r3.units), indent=1)[:2000])
-        finally:
-            viking.stop(root)
+        print(json.dumps(rivals.openviking_build(round_.dataset, args.size), indent=1)[:2000])
     elif args.step == "bank-build":
         round_ = round_of(args)
         print(json.dumps(rivals.bank_build_small(round_) if args.small else rivals.bank_build(round_), indent=1)[:2000])
