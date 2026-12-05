@@ -293,7 +293,24 @@ def session_metrics(results: list[dict[str, Any]], rows: list[str]) -> dict[str,
             }
             for name in names
         }
-    return {"rows": rows_out, "sessions": sessions}
+    return {"definitions": METRIC_DEFINITIONS, "rows": rows_out, "sessions": sessions}
+
+
+METRIC_DEFINITIONS = {
+    "tool_calls": "tool invocations the agent made (one per tool call in the transcript, any tool)",
+    "memory_calls": "the counted memory total (memory_r3_count `counted`): each run of a memory program (rg, jq, "
+    "grep, cat… as the shim saw it exec) inside the tool calls, so one shell call that runs `rg …; jq …` counts 2; "
+    "a refused call counts 0; reads of the row's own guide files beyond 4 free count 1 each. It can exceed "
+    "tool_calls. The budget of 10 is scored on it (CALLS-1)",
+    "memory_chars": "characters returned by the tool calls that held a memory command",
+    "memory_seconds": "seconds spent in those tool calls",
+    "wall_seconds": "the whole session, start to answer",
+    "input_tokens": "the model's input tokens over the session, cached ones included",
+    "cached_input_tokens": "the part of input_tokens read from the prompt cache",
+    "output_tokens": "the model's output tokens over the session",
+    "load_start_1m": "the machine's 1-minute load average when the session started",
+    "load_end_1m": "the same when it ended",
+}
 
 
 def joint_problems(maps: list[dict[str, dict[str, str]]], rows: list[str]) -> list[str]:
