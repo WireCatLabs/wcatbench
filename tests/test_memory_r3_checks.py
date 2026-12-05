@@ -117,6 +117,30 @@ def describe_check_all() -> None:
         for name in ("V1", "A1", "A2", "A4", "A5", "N3", "PII-2", "U1", "T2"):
             assert run(name, small)["pass"], (name, run(name, small)["problems"][:3])
 
+    def it_gives_every_check_a_class_in_the_config() -> None:
+        classes = json.loads((SCRIPTS.parents[1] / "configs/rounds/memory-r3-checks.json").read_text())["classes"]
+        assert set(CHECKS) <= set(classes["checks"])
+
+    def it_fails_the_run_on_a_blocking_check_only(small: dict[str, Path], monkeypatch: Any) -> None:
+        script_payments(small, card_of=20)
+        monkeypatch.setattr(sys, "argv", ["check_all", "--root", str(small["root"]), "--only", "R8"])
+        assert CHECK_ALL.main() == 0
+        summary = json.loads((small["root"] / "checks" / "1x" / "summary.json").read_text())
+        assert summary == [summary[0] | {"id": "R8", "class": "report-only", "state": "FAIL"}]
+
+    def it_splits_a_check_by_rule(small: dict[str, Path]) -> None:
+        kind = {"structural": "blocking", "tagged lift": "report-only"}
+        out = {"pass": False, "n": 5, "problem_counts_by_rule": {"structural": 0, "tagged lift": 3}}
+        rows = {r["class"]: r["state"] for r in CHECK_ALL.classify("GV-3", out, kind)}
+        assert rows == {"blocking": "PASS", "report-only": "FAIL"}
+        crashed = {"pass": False, "n": 0, "problems": ["crashed: KeyError"]}
+        assert {r["state"] for r in CHECK_ALL.classify("GV-3", crashed, kind)} == {"FAIL"}
+
+    def it_stops_when_an_input_is_missing_under_the_root(small: dict[str, Path], monkeypatch: Any) -> None:
+        (small["root"] / "world" / "world.json").unlink()
+        monkeypatch.setattr(sys, "argv", ["check_all", "--root", str(small["root"]), "--only", "A1"])
+        assert CHECK_ALL.main() == 3
+
     def it_skips_nesting_and_the_gate_until_their_inputs_exist(small: dict[str, Path]) -> None:
         for name in ("N1", "N2", "N4", "N5", "B1"):
             assert run(name, small).get("skipped"), name
@@ -522,14 +546,14 @@ def describe_scripted_bands() -> None:
         seed_money_stratum(small, ["a_01", "a_02", "a_03", "a_04"], "zebra crossing note")
         out = run("GV-3", small)
         assert any("zebra" in p and "money" in p for p in out["problems"])
-        failing = out["value"]["failing cells (reported)"]
+        failing = out["value"]["tagged lift"]["failing cells (reported)"]
         assert any(c["pattern"] == "zebra" and c["kinds"] for c in failing)
 
     def it_gv3_passes_a_word_whose_evidence_sits_in_two_arcs(small: dict[str, Path]) -> None:
         seed_money_stratum(small, ["a_01", "a_02"], "zebra crossing note")
         out = run("GV-3", small)
         assert not any("zebra" in p for p in out["problems"])
-        cells = out["value"]["top 10 n-gram cells by lift (reported)"]
+        cells = out["value"]["tagged lift"]["top 10 n-gram cells by lift (reported)"]
         assert any(c["pattern"] == "zebra" and c["arcs"] == 2 for c in cells)
 
     def it_gv3_fails_a_pattern_pooled_across_strata_too_thin_alone(small: dict[str, Path]) -> None:
@@ -551,6 +575,28 @@ def describe_scripted_bands() -> None:
                         tags.write(json.dumps({"record": rec["id"], "fact": fact, "role": "states"}) + "\n")
         out = run("GV-3", small)
         assert any("the figure" in p and "all strata pooled" in p for p in out["problems"])
+
+    def it_gv3_blocks_a_sender_only_evidence_carries_and_passes_it_when_noise_shares_it(
+        small: dict[str, Path],
+    ) -> None:
+        with (small["sealed"] / "specs.jsonl").open("a") as specs, (small["sealed"] / "tags.jsonl").open("a") as tags:
+            for n in range(12):
+                unit = f"u-auto-{n}"
+                specs.write(json.dumps({"unit": unit, "kind": "mail", "arc": f"a_0{n % 4 + 1}"}) + "\n")
+                meta = {"mail_type": "auto", "sender": "ms-org-zz", "native": {}}
+                mail = record(f"b7b7b7b7{n:02d}", "Your order", kind="mail", unit=unit, writer="script", metadata=meta)
+                append_record(small["size_dir"], mail)
+                tags.write(json.dumps({"record": mail["id"], "fact": "f_02", "role": "states"}) + "\n")
+        out = run("GV-3", small)
+        assert out["problem_counts_by_rule"]["structural"] >= 1
+        assert any(p.startswith("sender 'ms-org-zz'") for p in out["problems"]), out["problems"][:5]
+        for n in range(3):
+            meta = {"mail_type": "auto", "sender": "ms-org-zz", "native": {}}
+            noise = record(
+                f"b8b8b8b8{n:02d}", "Your order", kind="mail", unit=f"u-n-{n}", writer="script", metadata=meta
+            )
+            append_record(small["size_dir"], noise)
+        assert not any("ms-org-zz" in p for p in run("GV-3", small)["problems"])
 
     def it_gv3_counts_a_version_chain_once(small: dict[str, Path]) -> None:
         seed_money_stratum(small, ["a_01", "a_02", "a_03"], "zebra crossing note", units=3)
@@ -574,7 +620,7 @@ def describe_scripted_bands() -> None:
             edit_record(small, f"c2c2c2c2{n:02d}", lambda row, n=n: row.update(text=f"paid £{n}7 for lunch"))
         out = run("GV-3", small)
         assert not any("£ amount" in p for p in out["problems"]), out["problems"]
-        passed = out["value"]["value-form cells passed on their kind's floor (reported)"]
+        passed = out["value"]["tagged lift"]["value-form cells passed on their kind's floor (reported)"]
         assert any(c["pattern"] == "£ amount" for c in passed)
 
     def it_gv3_fails_a_value_repeated_in_background_beside_its_evidence(small: dict[str, Path]) -> None:

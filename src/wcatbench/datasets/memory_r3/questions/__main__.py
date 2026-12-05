@@ -22,7 +22,7 @@ SEED = 20261204
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="memory_r3.questions")
-    steps = ["pick", "write", "errors", "leak", "gate", "audit", "replace", "finalize", "seal", "n1-audit"]
+    steps = ["pick", "reprofile", "write", "errors", "leak", "gate", "audit", "replace", "finalize", "seal", "n1-audit"]
     parser.add_argument("step", choices=steps)
     parser.add_argument("--set", dest="part", choices=qsets.names(), default="dev")
     parser.add_argument("--size", choices=["1x", "10x"], default="1x")
@@ -36,6 +36,7 @@ def main(argv: list[str] | None = None) -> None:
     # Callers are looked up when a step runs, not bound at import, so a test can stand in for the models.
     run = {
         "pick": lambda: pipeline.pick(root, args.seed),
+        "reprofile": lambda: pipeline.reprofile(root),
         "write": lambda: pipeline.write(root, args.part, cards, writer.call),
         "errors": lambda: pipeline.errors(root, args.part, writer.call),
         "leak": lambda: pipeline.leak(root, args.part, writer.call),

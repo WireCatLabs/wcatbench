@@ -413,3 +413,41 @@ def describe_key_exports() -> None:
         rows = json.loads((done["root"] / "questions" / "dev" / "key.json").read_text())
         assert all({"stale_answers", "stale_kinds", "evidence_rank", "rank_bucket"} <= set(r) for r in rows)
         assert "rank_buckets" in done["final-dev"]
+
+
+def drop_tags(root: Path, fact: str) -> None:
+    path = root / "sealed" / "tags.jsonl"
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows if r["fact"] != fact))
+
+
+def first_answerable(root: Path, part: str) -> dict[str, Any]:
+    items = json.loads((pipeline.set_dir(root, part) / "plan.json").read_text())["items"]
+    return next(i for i in items if i.get("fact") and not i.get("variant_of"))
+
+
+def describe_reprofile() -> None:
+    def it_keeps_the_picks_and_counts_items_that_lost_their_evidence(tmp_path: Path) -> None:
+        root = make_round(tmp_path / "r")["root"]
+        pipeline.pick(root, 7, SIZES)
+        dev, held = first_answerable(root, "dev"), first_answerable(root, "heldout-1")
+        data = pipeline.round_data(root)
+        for item in (dev, held):
+            for fid in [item["fact"], *(f["fact"] for f in qkeys.contradicting(data, data.facts[item["fact"]]))]:
+                drop_tags(root, fid)
+        report = pipeline.reprofile(root)
+        assert report["dev"]["lost all evidence"] >= 1
+        assert dev["id"] in report["dev"]["lost ids"]
+        assert report["heldout-1"]["lost all evidence"] >= 1
+        assert held["id"] not in json.dumps(report)
+        lost = root / "sealed" / "reprofile-lost.json"
+        assert held["id"] in json.loads(lost.read_text())["heldout-1"]
+        plan = pipeline.set_dir(root, "heldout-1") / "plan.json"
+        assert stat.S_IMODE(lost.stat().st_mode) == stat.S_IMODE(plan.stat().st_mode) == 0o600
+        after = first_answerable(root, "dev")
+        assert after["fact"] == dev["fact"]
+        assert after["profile"]["evidence"] == []
+
+    def it_refuses_the_original_data_root() -> None:
+        with pytest.raises(SystemExit, match="copied root"):
+            pipeline.reprofile(pipeline.DATA)

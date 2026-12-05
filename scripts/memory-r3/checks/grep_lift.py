@@ -20,12 +20,13 @@ from scipy.stats import binomtest
 
 from wcatbench.datasets.memory_r3.questions.data import Round, group_of, visible_text
 
-from .common import config, load, result, write
+from .common import config, heldout_ids, load, result, write
 from .giveaway import (
     GREP_FIXED,
     GREP_VALUE_FORMS,
     NGRAM,
     VALUE_FIXED,
+    arc_of,
     copy_only_ids,
     evidence_ids,
     is_llm_written,
@@ -111,6 +112,85 @@ class ValueForms:
             if near >= self.rules["min_near"] and near / ev_hits > self.rules["max_near_share"]:
                 return f"{kind} {near}/{ev_hits} evidence values appear in background only in their own arc"
         return None
+
+
+def structural(data: Round, evidence: set[str], copies: set[str], rules: dict[str, Any]) -> tuple[Any, list[str]]:
+    """Owner amendment 2026-12-05: the shortcuts a search can use cheaply. A kind, sender, chat, payee type, calendar
+    title form, mail template or word n-gram of a script-written record is a tell when (nearly) only evidence carries
+    it, measured per record against every other record of its kind, untagged noise included."""
+    rows = [r for r in data.corpus if r["id"] not in copies]
+    people = {str(p.get("name")) for p in data.world.get("people") or []}
+    name_words = {w.lower() for n in people for w in n.split()}
+    carriers: dict[tuple[str, str, str], list[str]] = {}
+    for r in rows:
+        group = group_of(r)
+        carriers.setdefault(("all kinds", "kind", group), []).append(r["id"])
+        for feature, value in features(r, people, name_words):
+            carriers.setdefault((group, feature, value), []).append(r["id"])
+        if not is_llm_written(r):
+            words = NGRAM.findall(visible_text(r).lower())
+            grams = {" ".join(words[i : i + k]) for k in (1, 2, 3) for i in range(len(words) - k + 1)}
+            for gram in grams:
+                carriers.setdefault((group, "script template words", gram), []).append(r["id"])
+    sizes = Counter(group_of(r) for r in rows)
+    ev_sizes = Counter(group_of(r) for r in rows if r["id"] in evidence)
+    sizes["all kinds"], ev_sizes["all kinds"] = len(rows), sum(ev_sizes.values())
+    sealed = heldout_ids(data)
+    tested, open_rows, problems = 0, [], []
+    for (group, feature, value), ids in carriers.items():
+        if len(ids) < rules["min_hits"]:
+            continue
+        tested += 1
+        ev = [i for i in ids if i in evidence]
+        if not ev:
+            continue
+        share = len(ev) / len(ids)
+        base = ev_sizes[group] / sizes[group]
+        arcs = {arc_of(data, data.records[i]) for i in ev}
+        row = {
+            "group": group,
+            "feature": feature,
+            "value": value,
+            "records": len(ids),
+            "evidence": len(ev),
+            "share": round(share, 3),
+            "lift": round(share / base, 2) if base else 0.0,
+            "arcs": len(arcs),
+        }
+        hidden = sorted(set(ev) & sealed)
+        if not hidden:
+            open_rows.append(row)
+        if share >= rules["structural_share"] and row["lift"] > rules["max_lift"] and len(arcs) >= rules["min_arcs"]:
+            problems.append(
+                f"{feature} {value!r} in {group}: {len(ev)}/{len(ids)} records are evidence, lift {row['lift']}, "
+                f"{len(arcs)} arcs" + (f" [sealed: {' '.join(hidden)}]" if hidden else "")
+            )
+    open_rows.sort(key=lambda r: (-r["share"], -r["records"]))
+    value = {
+        "compare": "evidence records against every other record of the kind, untagged noise included",
+        "features tested": tested,
+        "top 20 by evidence share, rows without held-out evidence (reported)": open_rows[:20],
+    }
+    return value, problems
+
+
+def features(record: dict[str, Any], people: set[str], name_words: set[str]) -> list[tuple[str, str]]:
+    meta = record.get("metadata") or {}
+    native = meta.get("native") or {}
+    out = [("sender", str(meta.get("sender") or record.get("author")))]
+    if meta.get("template"):
+        out.append(("mail template", str(meta["template"])))
+    if record["kind"] == "message":
+        chat = native.get("channel_id") or native.get("chat_id") or native.get("chat_name") or record.get("unit")
+        out.append(("chat", str(chat)))
+    if record["kind"] == "payment":
+        payee = "person" if str(meta.get("counterparty")) in people else "organisation"
+        out.append(("payee type", f"{meta.get('payment_type')} {meta.get('direction')} to {payee}"))
+    if record["kind"] == "calendar":
+        words = NGRAM.findall(str(meta.get("title") or "").lower())
+        form = ["#" if any(c.isdigit() for c in w) else "<name>" if w in name_words else w for w in words]
+        out.append(("calendar title form", " ".join(form)))
+    return out
 
 
 def unit_key(data: Round, record: dict[str, Any]) -> str:
@@ -329,8 +409,18 @@ def gv3(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
         "ngrams": f"top {rules['ngram_top']} cells by lift, gated when binomial p < {rules['ngram_alpha']} / n",
         "pooled": f"each pattern across strata, same lift and arcs, binomial p < {rules['pooled_alpha']} / patterns",
     }
+    structural_value, structural_problems = structural(data, evidence, copies, rules)
+    value = {"structural": structural_value, "tagged lift": value}
+    threshold["structural"] = (
+        f"evidence share >= {rules['structural_share']}, lift > {rules['max_lift']}, >= {rules['min_hits']} records, "
+        f">= {rules['min_arcs']} arcs"
+    )
     report = f"{ev_n} evidence records, below {rules['min_evidence']}" if ev_n < rules["min_evidence"] else None
-    return write(data, result("GV-3", not problems, threshold, value, len(strata.rows), problems, report))
+    every = structural_problems + problems
+    out = result("GV-3", not every, threshold, value, len(strata.rows), every, report)
+    return write(
+        data, out | {"problem_counts_by_rule": {"structural": len(structural_problems), "tagged lift": len(problems)}}
+    )
 
 
 def is_value_form(family: str, name: str) -> bool:

@@ -53,10 +53,13 @@ def pilot(tmp_path: Path) -> Path:
 
 
 def describe_check_all_cli() -> None:
-    def it_reads_root_and_pilot_and_exits_1_on_a_failure(pilot: Path) -> None:
+    def it_reads_root_and_pilot_and_exits_1_on_a_blocking_failure(pilot: Path) -> None:
+        rid = json.loads((pilot / "pilot" / "corpus" / "1x" / "corpus.jsonl").read_text().splitlines()[0])["id"]
+        (pilot / "pilot" / "native" / "1x").mkdir(parents=True)
+        (pilot / "pilot" / "native" / "1x" / "mail.json").write_text(json.dumps({"records": [rid]}))
         done = check_all("--root", str(pilot), "--pilot", "--size", "1x", "--no-embed")
         assert done.returncode == 1
-        assert "failing:" in done.stdout
+        assert re.search(r"BLOCKING: \d+ checked, [1-9]\d* failing: .*T2", done.stdout), done.stdout[-600:]
         assert (pilot / "pilot" / "checks" / "1x" / "summary.json").exists()
 
     def it_exits_0_when_the_checks_it_runs_pass(pilot: Path) -> None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -19,16 +20,27 @@ def b1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
     if not keys:
         return write(data, result("B1", False, rules, None, 0, [], skipped="no question set yet (G9)"))
     value, problems = {}, []
+    by_rule: Counter[str] = Counter()
+    missing = 0
     for part in qsets.names():
         mine = [k for k in set_keys(data, part) if not k.get("variant_of")]
         if not mine:
             continue
+        # A keys.json left from another corpus names records this corpus lacks; the gate drops them, so rank 1 would
+        # fall and the set could pass on stale keys.
+        lost = sum(1 for k in mine for e in k.get("evidence") or [] if e not in data.records)
+        if lost:
+            missing += lost
+            by_rule["evidence ids in the corpus"] += 1
+            problems.append(f"{part}: {lost} key evidence ids are not in the corpus (keys.json from another corpus?)")
         verdict = gate.evaluate(data, mine, rules)["set"]
         value[part] = {k: v for k, v in verdict.items() if k != "problems"}
         problems += [f"{part}: {p}" for p in verdict["problems"]]
+        by_rule.update(verdict["failed_rules"])
     # §6.4: the set must pass at 1x and is reported at 10x.
     report = "10x: reported, the gate decides at 1x" if data.size == "10x" else None
-    return write(data, result("B1", not problems, rules, value, len(keys), problems, report))
+    out = result("B1", not problems, rules, value, len(keys), problems, report)
+    return write(data, out | {"problem_counts_by_rule": dict(by_rule), "missing evidence ids": missing})
 
 
 def q1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:

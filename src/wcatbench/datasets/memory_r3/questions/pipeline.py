@@ -1,6 +1,8 @@
 """The question pipeline, one step per command (DESIGN §6, §7.2, G9-G10):
 
     pick      seeded arc partition and plan of both sets (writes sealed/partition.json)
+    reprofile after a corpus rewrite, on a copied root: same picks by fact id, profiles and evidence from the new
+              records (then build the keys again before gate, check_all B1 or A1)
     write     question writer per set (dev: Codex, held-out: Claude)
     errors    the third call: typos, speech-to-text errors, misremembering
     leak      answer-leak gate (IDEA-21): drop a question that holds its answer or that the other family answers
@@ -35,7 +37,7 @@ from wcatbench.datasets.memory_r3.questions import keys as qkeys
 from wcatbench.datasets.memory_r3.questions import leak as answer_leak
 from wcatbench.datasets.memory_r3.questions import picker, writer
 from wcatbench.datasets.memory_r3.questions import sets as qsets
-from wcatbench.datasets.memory_r3.questions.data import Round, size_dir
+from wcatbench.datasets.memory_r3.questions.data import DATA, Round, size_dir
 
 BATCH = 20
 # Lead 2026-12-04: 12 per family keeps the full write under about 1.5 h. A 429 stops the run (llm.BlockedError);
@@ -93,6 +95,45 @@ def pick(root: Path, seed: int, sizes: dict[str, dict[str, int]] | None = None) 
         "variants": len(plan["variants"]),
     }
     save(root / "questions" / "pick-report.json", report, sealed=False)
+    return report
+
+
+def reprofile(root: Path) -> dict[str, Any]:
+    """After a corpus rewrite: each plan item keeps its pick (the fact id) and gets its profile, evidence included,
+    from the new records. Counts only; held-out ids that lost all evidence go to sealed/reprofile-lost.json (600)."""
+    if root.resolve() == DATA.resolve():
+        raise SystemExit(f"reprofile rewrites plans in place: run it on a copied root, not {DATA}")
+    data = round_data(root)
+    report: dict[str, Any] = {}
+    sealed_lost: dict[str, list[str]] = {}
+    for part in qsets.names():
+        path = set_dir(root, part) / "plan.json"
+        if not path.exists():
+            continue
+        plan = json.loads(path.read_text())
+        changed, lost, lures_lost = 0, [], 0
+        for item in plan["items"]:
+            if item.get("fact") is None:
+                lures = (item.get("unanswerable") or {}).get("lure_facts") or []
+                lures_lost += bool(lures) and not any(data.value_records(f) for f in lures)
+                continue
+            fact = data.facts.get(item["fact"])
+            profile = qkeys.profile(data, fact) if fact else {"evidence": []}
+            if profile["evidence"] != (item.get("profile") or {}).get("evidence"):
+                changed += 1
+            if not profile["evidence"]:
+                lost.append(str(item["id"]))
+            item["profile"] = profile
+        save(path, plan, sealed=private(part))
+        report[part] = {"items": len(plan["items"]), "new evidence": changed, "lost all evidence": len(lost)}
+        report[part]["unanswerable with every lure fact gone"] = lures_lost
+        if private(part):
+            sealed_lost[part] = lost
+        elif lost:
+            report[part]["lost ids"] = lost
+    if any(sealed_lost.values()):
+        save(root / "sealed" / "reprofile-lost.json", sealed_lost, sealed=True)
+        report["held-out lost ids"] = str(root / "sealed" / "reprofile-lost.json")
     return report
 
 
