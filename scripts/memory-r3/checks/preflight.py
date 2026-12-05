@@ -58,8 +58,15 @@ def l1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
     if not data.corpus:
         return write(data, result("L1", False, 0, None, 0, [], skipped="no corpus yet"))
     problems, found = [], Counter()
+    # Coordinator 2026-12-05: a chat message never opens with a speaker label; a transcript's turns do by format.
+    cast = {str(p.get("name")) for p in data.world.get("people") or []}
+    cast |= {str(r.get("author")) for r in data.corpus if " " in str(r.get("author") or "")}
     for record in data.corpus:
         text = visible_text(record)
+        opening = str(record.get("text") or "").lstrip().split(":", 1)[0]
+        if record["kind"] == "message" and opening in cast and ":" in str(record.get("text") or "")[:80]:
+            found["speaker label"] += 1
+            problems.append(f"{record['id']}: speaker label")
         for name, rx in LEAKS.items():
             if rx.search(text):
                 found[name] += 1

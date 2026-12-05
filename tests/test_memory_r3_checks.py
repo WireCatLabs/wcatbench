@@ -662,6 +662,7 @@ def describe_scripted_bands() -> None:
         assert noise["correction"] > 0
         assert value["by_kind counts: evidence, other, units (reported)"]
         assert "by_kind value-shape share (reported)" in value
+        assert set(value["by digit (reported)"]) == {"with a digit", "without a digit"}
 
     def it_gv1_fails_a_family_or_kind_far_below_half_but_not_all() -> None:
         giveaway = sys.modules["r3checks.giveaway"]
@@ -722,6 +723,8 @@ def transcript(rid: str, text: str, **extra: Any) -> dict[str, Any]:
 def describe_preflight() -> None:
     def it_l1_finds_leaked_labels_and_a_background_attribute_said_aloud(small: dict[str, Path]) -> None:
         append_record(small["size_dir"], record("e1e1e1e101", "As an AI I would say f0444 is done"))
+        append_record(small["size_dir"], record("e1e1e1e104", "Kate Morgan: running late"))
+        append_record(small["size_dir"], transcript("e1e1e1e105", "Kate Morgan: running late"))
         append_record(small["size_dir"], transcript("e1e1e1e102", "Kate Morgan: rec-zoom bit on the survey"))
         with (small["sealed"] / "ledger.jsonl").open("a") as out:
             fact = {"fact": "f_bg1", "arc": "a_01", "subject": "s_kitchen", "attribute": "background"}
@@ -734,6 +737,8 @@ def describe_preflight() -> None:
         assert "e1e1e1e101: fact id" in found
         assert "e1e1e1e102: recorder header" in found
         assert "e1e1e1e103: says the attribute name 'background'" in found
+        assert "e1e1e1e104: speaker label" in found
+        assert not any(p.startswith("e1e1e1e105") for p in found)
 
     def it_g1_finds_emoji_kisses_empty_turns_and_doubled_mail_lines(small: dict[str, Path]) -> None:
         clean = "Kate Morgan: morning, shall we start\nTom Hale: yes"

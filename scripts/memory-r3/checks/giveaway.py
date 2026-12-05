@@ -19,7 +19,7 @@ from sklearn.model_selection import StratifiedGroupKFold
 from sklearn.preprocessing import OneHotEncoder
 
 from checks.roles import ks
-from wcatbench.datasets.memory_r3.questions.data import AS_OF, Round, group_of, when
+from wcatbench.datasets.memory_r3.questions.data import AS_OF, Round, group_of, visible_text, when
 
 from .common import config, load, result, write
 
@@ -193,6 +193,14 @@ def gv1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
         rules,
     )
     value["cues_by_role (reported)"] = role_cues(data, evidence, copies)
+    # Lead 2026-12-05: stratified by "has a digit", so the number tell (audit R-3) is read apart from the rest.
+    by_digit: dict[str, Any] = {}
+    for label, wanted in (("with a digit", True), ("without a digit", False)):
+        idx = [i for i, r in enumerate(records) if bool(re.search(r"\d", visible_text(r))) == wanted]
+        by_digit[label] = _auc(
+            _matrix(data, [records[i] for i in idx], FAMILIES), y[idx], [groups[i] for i in idx], rules
+        )
+    value["by digit (reported)"] = by_digit
     by_kind: dict[str, Any] = {}
     for kind in sorted({group_of(r) for r in records}):
         idx = [i for i, r in enumerate(records) if group_of(r) == kind]
