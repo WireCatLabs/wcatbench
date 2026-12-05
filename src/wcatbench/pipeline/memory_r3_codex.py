@@ -21,6 +21,7 @@ import json
 import os
 import subprocess  # nosec B404
 import time
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -254,14 +255,24 @@ def graphiti_build(root: Path, units: list[dict[str, Any]]) -> dict[str, Any]:
     done = graphiti_run(root, "build", "--units", str(path), "--model", GRAPHITI_MODEL)
     with (root / "build.log").open("a") as log:
         log.write(done.stdout + done.stderr)
+    tail = done.stdout[done.stdout.rfind("\n{") + 1 :] if "\n{" in done.stdout else done.stdout
+    with suppress(json.JSONDecodeError):
+        run = json.loads(tail.strip() or "{}")
+        with (root / "runs.jsonl").open("a") as ledger:
+            ledger.write(json.dumps(run | {"exit": done.returncode, "at": datetime.now(UTC).isoformat()}) + "\n")
     if done.returncode == 75:
         raise PermanentError(f"Graphiti stopped at a chunk (limit, disk or pause); rerun to resume: {root}")
     if done.returncode:
         raise PermanentError(f"Graphiti build failed ({done.returncode}); see {root / 'build.log'}")
-    tail = done.stdout[done.stdout.rfind("\n{") + 1 :] if "\n{" in done.stdout else done.stdout
     result: dict[str, Any] = json.loads(tail.strip() or "{}")
     if result.get("stopped"):
         raise PermanentError(f"Graphiti stopped: {result['stopped']}; rerun to resume: {root}")
+    # Each run reports only its own calls; a resumed build's cost is the sum over every run, stopped ones included.
+    runs = [json.loads(line) for line in (root / "runs.jsonl").read_text().splitlines() if line.strip()]
+    totals = [run.get("llm") or {} for run in runs]
+    result["llm"] = {key: sum(int(t.get(key) or 0) for t in totals) for key in {k for t in totals for k in t}}
+    result["seconds"] = sum(int(run.get("seconds") or 0) for run in runs)
+    result["runs"] = len(runs)
     return result
 
 

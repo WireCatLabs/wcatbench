@@ -54,6 +54,25 @@ def test_graphiti_items_go_to_the_units_that_named_them(tmp_path: Path, monkeypa
     assert extracted == {"u1": ["Ann pays rent"], "u2": ["Ann pays rent"]}
 
 
+def test_a_resumed_graphiti_build_sums_the_calls_of_every_run(tmp_path: Path, monkeypatch: Any) -> None:
+    replies = iter(
+        [
+            (75, {"units": 2, "llm": {"calls": 7}, "seconds": 30, "stopped": "Codex limit: 429"}),
+            (0, {"units": 2, "llm": {"calls": 5}, "seconds": 20}),
+        ]
+    )
+
+    def run(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+        code, reply = next(replies)
+        return subprocess.CompletedProcess(args, code, "episodes\n" + json.dumps(reply, indent=1) + "\n", "")
+
+    monkeypatch.setattr(codex_, "graphiti_run", run)
+    with pytest.raises(PermanentError, match="rerun to resume"):
+        codex_.graphiti_build(tmp_path, codex_.hs_items([dict(u) for u in UNITS]))
+    result = codex_.graphiti_build(tmp_path, codex_.hs_items([dict(u) for u in UNITS]))
+    assert (result["llm"], result["seconds"], result["runs"]) == ({"calls": 12}, 50, 2)
+
+
 def test_a_failed_hindsight_retain_is_never_marked_built(tmp_path: Path, monkeypatch: Any) -> None:
     class Client:
         def request(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
