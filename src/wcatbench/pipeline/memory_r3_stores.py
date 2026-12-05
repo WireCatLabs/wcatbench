@@ -569,7 +569,12 @@ def exporters(round_: Any, user_of: Callable[[str], tuple[str, str]]) -> dict[st
         return Held(stored_.openviking(round_.stores / "openviking-b"))
 
     return {
-        "wcat-b": lambda: Held(stored_.wcat(round_.wcat_root)),
+        "wcat-b": lambda: Held(
+            setup_.Exported(
+                stored_.wcat(round_.wcat_root).items + r3.wcat_transcripts(round_.wcat_root),
+                "sqlite rows of wirecat.db, and each transcript's cues joined in order",
+            )
+        ),
         "ceiling": lambda: Held(setup_.Exported(tree_items(round_.ceiling_root()), "files of the export, as read")),
         "memory-bank-src": lambda: Held(
             setup_.Exported(

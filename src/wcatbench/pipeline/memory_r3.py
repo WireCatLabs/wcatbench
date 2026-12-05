@@ -587,6 +587,27 @@ EPOCH_MS = (1_000_000_000_000, 2_000_000_000_000)
 EPOCH_S = (1_000_000_000, 2_000_000_000)
 
 
+def wcat_transcripts(store: Path) -> list[str]:
+    """wcat keeps a transcript as one row per cue, so a six-word run across two cues matched no single row (heldout-1,
+    a Zoom transcript, 2026-12-05). The store's own cues, joined in its order, one item per transcript."""
+    out = []
+    for database in sorted((store / "home").rglob("wirecat.db")):
+        db = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
+        try:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'meeting_transcript_rows'").fetchone():
+                continue
+            joined: dict[int, list[str]] = {}
+            for transcript_id, speaker, text in db.execute(
+                "SELECT meeting_transcript_id, coalesce(speaker_name, ''), coalesce(text, '') "
+                "FROM meeting_transcript_rows ORDER BY meeting_transcript_id, position"
+            ):
+                joined.setdefault(transcript_id, []).append(f"{speaker}: {text}" if speaker else text)
+            out += ["\n".join(cues) for cues in joined.values()]
+        finally:
+            db.close()
+    return out
+
+
 def wcat_rows(store: Path) -> list[str]:
     """Each row of every wirecat.db in the store as text, with its epoch times also written as London dates.
     Round 2's export (memory_r2_stored.wcat) keeps only text columns, so a message's date, an integer, never showed
@@ -612,18 +633,9 @@ def wcat_rows(store: Path) -> list[str]:
                         elif isinstance(value, int) and EPOCH_S[0] <= value < EPOCH_S[1]:
                             words.append(datetime.fromtimestamp(value, LONDON).date().isoformat())
                     out.append(" ".join(words))
-            # wcat keeps a transcript as one row per cue, so a six-word run across two cues matched no single row
-            # (heldout-1, a Zoom transcript, 2026-12-05). The store's own cues, joined in its order, are one item more.
-            if "meeting_transcript_rows" in tables:
-                joined: dict[int, list[str]] = {}
-                for transcript_id, speaker, text in db.execute(
-                    "SELECT meeting_transcript_id, coalesce(speaker_name, ''), coalesce(text, '') "
-                    "FROM meeting_transcript_rows ORDER BY meeting_transcript_id, position"
-                ):
-                    joined.setdefault(transcript_id, []).append(f"{speaker}: {text}" if speaker else text)
-                out += ["\n".join(cues) for cues in joined.values()]
         finally:
             db.close()
+    out += wcat_transcripts(store)
     if not out:
         raise FileNotFoundError(f"no wirecat.db rows under {store / 'home'}")
     return out
