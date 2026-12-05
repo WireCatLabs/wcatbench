@@ -47,6 +47,7 @@ from wcatbench.pipeline import memory_r2_stored as stored_
 from wcatbench.pipeline import memory_r3 as r3
 from wcatbench.pipeline import memory_r3_count as count_
 from wcatbench.pipeline import memory_r3_judge as judge3
+from wcatbench.pipeline import memory_r3_local as local_
 from wcatbench.pipeline import memory_r3_report as report3
 from wcatbench.pipeline import memory_r3_rivals as rivals
 from wcatbench.pipeline import memory_r3_stores as stores_
@@ -564,6 +565,7 @@ def main(argv: list[str] | None = None) -> int:
             "openviking-build",
             "openviking-signout",
             "bank-build",
+            "local-build",
             "stage",
             "owner-sample",
             "owner-agreement",
@@ -608,6 +610,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--recheck", type=int, default=0, help="mem0-cost-smoke: read attempt N again without sending anything"
     )
+    parser.add_argument("--tool", default="", help="local-build: qmd, basic-memory or mempalace")
     parser.add_argument("--user", default="", help="mem0-cost-smoke, mem0-cost: a new Mem0 user id (r3-cost-...)")
     args = parser.parse_args(argv)
     if args.step == "tools":
@@ -702,6 +705,11 @@ def main(argv: list[str] | None = None) -> int:
     elif args.step == "bank-build":
         round_ = round_of(args)
         print(json.dumps(rivals.bank_build_small(round_) if args.small else rivals.bank_build(round_), indent=1)[:2000])
+    elif args.step == "local-build":
+        if args.tool not in local_.LOCAL_TOOLS:
+            print(f"--tool must be one of {sorted(local_.LOCAL_TOOLS)}")
+            return 2
+        print(json.dumps(local_.build(round_of(args), args.tool, args.small), ensure_ascii=False, indent=1)[:3000])
     elif args.step == "owner-sample":
         return owner_sample(args)
     elif args.step == "owner-agreement":
