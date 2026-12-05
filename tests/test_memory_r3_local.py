@@ -82,6 +82,13 @@ def test_by_record_reads_only_what_the_tool_indexed(tmp_path: Path) -> None:
     assert local_.by_record(local_.manifest_of(source), held) == {"r1": ["Boiler service at 09:30"], "r2": [""]}
 
 
+def test_a_full_build_refuses_under_15_gb_free(tmp_path: Path, monkeypatch: Any) -> None:
+    monkeypatch.setattr(local_.shutil, "disk_usage", lambda path: SimpleNamespace(free=14 * 1024**3))
+    local_.disk_gate(tmp_path, small=True)
+    with pytest.raises(PermanentError, match="needs 15 GB"):
+        local_.disk_gate(tmp_path, small=False)
+
+
 def test_build_refuses_a_tool_that_writes_into_the_shared_folder(tmp_path: Path, monkeypatch: Any) -> None:
     source, units = folder(tmp_path)
 

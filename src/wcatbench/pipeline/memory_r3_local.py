@@ -348,6 +348,14 @@ MP_TOOL = LocalTool(
 )
 
 LOCAL_TOOLS = {tool.name: tool for tool in (QMD_TOOL, BM_TOOL, MP_TOOL)}
+# The coordinator's floor for any 1x build (2026-12-05): other sessions fill /home too.
+MIN_FREE_FULL = 15 * 1024**3
+
+
+def disk_gate(stores: Path, small: bool) -> None:
+    free = shutil.disk_usage(stores if stores.exists() else stores.parent).free
+    if not small and free < MIN_FREE_FULL:
+        raise PermanentError(f"{free / 1024**3:.1f} GB free under {stores}; a full build needs 15 GB")
 
 
 def frozen_small(round_: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -372,6 +380,7 @@ def build(round_: Any, name: str, small: bool) -> dict[str, Any]:
     from wcatbench.pipeline.memory_r2_archive import load
 
     tool = LOCAL_TOOLS[name]
+    disk_gate(round_.stores, small)
     corpus = rivals.corpus_target(round_.dataset, round_.size)
     if small:
         units, records = frozen_small(round_)

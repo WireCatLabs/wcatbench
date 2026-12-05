@@ -180,7 +180,10 @@ GRAPHITI_DIM = os.environ.get("WCATBENCH_R3_GRAPHITI_EMBEDDING_DIM", "1024")
 GRAPHITI_SETTINGS = {
     "llm": f"{GRAPHITI_MODEL} (Graphiti's default) through the owner's CLIProxyAPI on the Codex subscription",
     "client": "OpenAIClient (Responses API, strict schemas; round 2 AM-18)",
-    "embedder": f"{GRAPHITI_EMBEDDING} ({GRAPHITI_DIM}) at {GRAPHITI_EMBEDDINGS} (named choice, see module)",
+    "embedder": (
+        f"{GRAPHITI_EMBEDDING} ({GRAPHITI_DIM}) at {GRAPHITI_EMBEDDINGS}: the round's private Ollama, shared with "
+        "OpenViking (coordinator ruling A, 2026-12-05; Graphiti's own default is OpenAI's paid API)"
+    ),
     "search": "hybrid RRF, no cross-encoder (default recipe)",
     "graph": "embedded FalkorDB Lite",
     "ingest": "add_episode_bulk, one episode per unit, reference_time = unit date, 10 per chunk",
@@ -268,6 +271,7 @@ def build(round_: Any, name: str, small: bool) -> dict[str, Any]:
     from wcatbench.pipeline.memory_r2_archive import load
 
     spec = ROWS[name]
+    local_.disk_gate(round_.stores, small)
     corpus = rivals.corpus_target(round_.dataset, round_.size)
     if small:
         units, records = local_.frozen_small(round_)
