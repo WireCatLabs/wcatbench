@@ -42,9 +42,46 @@ STOP_MESSAGE = f"The memory call limit is reached ({GUARD}). Answer from what yo
 R3_MEMORY_CLIS = MEMORY_CLIS | {"slk", "zm", "wcat-slk", "wcat-zm"}
 R3_GUIDE_READERS = READERS | SHELLS
 
+# CALLS-1, batch-1 (2026-12-05): bash 5.1+ sends a small heredoc through a pipe, and round 2's shim reads stdin only
+# when it is a regular file, so `python3 - <<PY` over raw/ ran free and three sessions passed 30 transcript calls with
+# no stop. A script runner whose program comes on stdin reads the pipe whole, classifies it and hands it on.
+_R2_STDIN = '''def stdin_text():
+    """A heredoc or a redirected file is a regular file: read it in place, so the program still gets all of it."""
+    try:
+        if stat.S_ISREG(os.fstat(0).st_mode):
+            return os.pread(0, 200000, 0).decode(errors="replace")
+    except OSError:
+        pass
+    return ""
+'''
+_R3_STDIN = '''PIPED = None
+
+
+def stdin_text():
+    """A heredoc or a redirected file is a regular file: read it in place, so the program still gets all of it. A
+    program on a pipe (a heredoc under bash 5.1+) is read whole and handed on."""
+    global PIPED
+    try:
+        mode = os.fstat(0).st_mode
+        if stat.S_ISREG(mode):
+            return os.pread(0, 200000, 0).decode(errors="replace")
+        named = [a for a in args if not a.startswith("-")]
+        if stat.S_ISFIFO(mode) and (not named or args[:1] == ["-"]) and "-c" not in args and "-m" not in args:
+            PIPED = sys.stdin.buffer.read()
+            return PIPED[:200000].decode(errors="replace")
+    except OSError:
+        pass
+    return ""
+'''
+_R2_RUN = "done = subprocess.run([REAL, *args], env=env, capture_output=True)"
+_R3_RUN = "done = subprocess.run([REAL, *args], env=env, capture_output=True, input=PIPED)"
+if _R2_STDIN.replace("{", "{{").replace("}", "}}") not in SHIM or _R2_RUN not in SHIM:
+    raise RuntimeError("round 2's shim changed: memory_r3_calls patches it by its exact text")
+R3_SHIM = SHIM.replace(_R2_STDIN.replace("{", "{{").replace("}", "}}"), _R3_STDIN).replace(_R2_RUN, _R3_RUN)
+
 
 def shim_text(name: str, real: str) -> str:
-    return SHIM.format(
+    return R3_SHIM.format(
         name=name,
         real=real,
         memory_clis=sorted(R3_MEMORY_CLIS),

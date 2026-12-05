@@ -13,6 +13,8 @@ import mailbox
 import os
 import shutil
 import sqlite3
+import subprocess  # nosec B404
+import sys
 import zipfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -566,6 +568,20 @@ def describe_counts():
         assert "(30)" in calls3.STOP_MESSAGE
         assert "'slk'" in text
         assert "'awk'" in text
+
+    def it_counts_a_heredoc_script_on_a_pipe_and_still_runs_it(tmp_path: Path):
+        shims, raw, out = tmp_path / "shim", tmp_path / "raw", tmp_path / "out"
+        raw.mkdir()
+        out.mkdir()
+        (raw / "a.txt").write_text("valve\n")
+        calls3.install_shims(shims, "/nonexistent", {"python3": sys.executable})
+        text = (shims / "python3").read_text().replace('"/out/', f'"{out}/')
+        (shims / "python3").write_text(text)
+        script = f"{shims}/python3 - <<'PY'\nprint(open('{raw}/a.txt').read().strip())\nPY\n"
+        env = {"PATH": "/usr/bin:/bin", "WCATBENCH_MEMORY_ROOTS": str(raw)}
+        done = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, check=True)
+        assert done.stdout.strip() == "valve"
+        assert json.loads((out / "shim-state.json").read_text())["memory"] == 1
 
     def it_scores_the_budget_from_the_transcript_where_the_shim_misses_a_stdin_script():
         # CALLS-1: `python3 - <<PY` reading memory files is free to the shim but a counted call in the transcript.
