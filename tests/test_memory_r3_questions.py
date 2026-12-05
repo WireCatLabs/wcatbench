@@ -478,3 +478,21 @@ def describe_reprofile() -> None:
     def it_refuses_the_original_data_root() -> None:
         with pytest.raises(SystemExit, match="copied root"):
             pipeline.reprofile(pipeline.DATA)
+
+
+def describe_error_pass_rewrite() -> None:
+    drafts = {
+        "qa": "what was the final amount I paid for the school residential",
+        "qb": "what time was the farm trip meant to start on the original date",
+    }
+
+    def it_keeps_a_rewrite_of_its_own_draft() -> None:
+        got = "what was the final amout I paid for the school residental"
+        assert pipeline._own_rewrite("qa", got, drafts) == got
+
+    def it_refuses_a_sibling_question_returned_under_its_id() -> None:
+        got = "what time was the farm trip meant start on the original date"
+        assert pipeline._own_rewrite("qa", got, drafts) == drafts["qa"]
+
+    def it_falls_back_to_the_draft_when_nothing_came_back() -> None:
+        assert pipeline._own_rewrite("qa", None, drafts) == drafts["qa"]

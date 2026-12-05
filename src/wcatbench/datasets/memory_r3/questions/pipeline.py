@@ -189,7 +189,8 @@ def errors(root: Path, part: str, caller: writer.Caller = writer.call) -> dict[s
             folder / "raw" / f"errors-{batch[0]['id']}.txt",
             caller,
         )
-        final |= {i["id"]: got.get(i["id"], drafts[i["id"]]) for i in batch}
+        batch_drafts = {i["id"]: drafts[i["id"]] for i in batch}
+        final |= {i["id"]: _own_rewrite(i["id"], got.get(i["id"]), batch_drafts) for i in batch}
     save(folder / "errors.json", final, private(part))
     double = sorted(
         i["id"] for i in items if i["id"] in final and i["v3_type"] not in COMPOSITE and TWO_ASKS.search(final[i["id"]])
@@ -205,6 +206,24 @@ TWO_ASKS = re.compile(
     r"who|when|where|what|which|how|why)\b",
     re.I,
 )
+
+
+def _words(text: str) -> set[str]:
+    return set(re.findall(r"[a-z]{4,}", text.lower()))
+
+
+def _overlap(a: str, b: str) -> float:
+    wa, wb = _words(a), _words(b)
+    return len(wa & wb) / max(1, len(wa | wb))
+
+
+def _own_rewrite(qid: str, got: str | None, drafts: dict[str, str]) -> str:
+    # The error pass once returned another item's question under this id (q77f0ae98 got q7f60eee4's), which paired a
+    # key with the wrong question. A rewrite closer to a sibling's draft than to its own is refused.
+    if not got:
+        return drafts[qid]
+    own = _overlap(got, drafts[qid])
+    return drafts[qid] if any(_overlap(got, d) > own for k, d in drafts.items() if k != qid) else got
 
 
 def _has_errors(item: dict[str, Any]) -> bool:
