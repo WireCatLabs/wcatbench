@@ -589,7 +589,7 @@ def exporters(round_: Any, user_of: Callable[[str], tuple[str, str]]) -> dict[st
         return Held(setup_.Exported([t for t in held.values() if t], f"{tool.name}'s indexed text, from its store"))
 
     return {
-        **{name: functools.partial(wcat, name) for name in ("wcat-b", "wcat-b-newskill", "wcat-b-new")},
+        **{name: functools.partial(wcat, name) for name in ("wcat-b", "wcat-b-newskill", "wcat-b-new", "wcat-b-fixed")},
         **{name: functools.partial(local, name) for name in ("basic-memory-md", "mempalace-md")},
         "ceiling": lambda: Held(setup_.Exported(tree_items(round_.ceiling_root()), "files of the export, as read")),
         "memory-bank-src": lambda: Held(

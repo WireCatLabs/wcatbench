@@ -530,6 +530,50 @@ def describe_secondary_tables():
         assert found["wcat-b-newskill"]["skill_source_sha256"] == memory_r2.folder_digest(source)
         assert found["wcat-b-newskill"]["skill_written_by"] == "3.10.40"
 
+    def it_runs_the_fixed_arm_on_its_own_build_store_and_skill(
+        world: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setattr(r3, "TOOLS", tmp_path / "tools")
+        monkeypatch.setattr(r3, "WCAT_NEW_VERSION", "3.10.40")
+        monkeypatch.setattr(r3, "WCAT_FIXED_VERSION", "")
+        view = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
+        round_ = r3.R3Round(dataset=view, size="1x", agent=None)
+        fixed, new = r3.ROWS["wcat-b-fixed"], r3.ROWS["wcat-b-new"]
+        new_before = round_.wcat_setup(new)
+        store = r3.STORES / "1x" / "wcat-b-fixed" / "store"
+        (store / "home" / ".local/share/WireCat").mkdir(parents=True)
+        (store / "home" / ".local/share/WireCat" / "wirecat.db").write_text("db")
+        assert round_.wcat_setup(fixed).store == store
+        with pytest.raises(PermanentError, match="wcat-b-fixed: wcat \\(no version\\) is not installed"):
+            round_.wcat_home(fixed)
+
+        monkeypatch.setattr(r3, "WCAT_FIXED_VERSION", "main-fixed")
+        prefix, wrappers = r3.wcat_tools("main-fixed")
+        (prefix / "node_modules/@wirecat/wirecat").mkdir(parents=True)
+        (prefix / "node_modules/@wirecat/wirecat/package.json").write_text('{"version": "3.10.41"}')
+
+        def install_skill(into: Path, row: Any = None) -> dict[str, Any]:
+            for folder in r3.WCAT_SKILL_FOLDERS:
+                (into / folder).mkdir(parents=True)
+                (into / folder / "SKILL.md").write_text(f"skill of {round_.wcat_setup(row).prefix.name}")
+            return {}
+
+        monkeypatch.setattr(round_, "install_skill", install_skill)
+        setup = round_.wcat_setup(fixed)
+        assert (setup.version, setup.prefix, setup.bin) == ("3.10.41", prefix, wrappers)
+        assert round_.wcat_mounts(fixed) == ((prefix, "/opt/wcat"), (wrappers, "/opt/wcat/node_modules/.bin"))
+        home = round_.wcat_home(fixed)
+        assert home == store.parent / "homes" / "wcat-b-fixed"
+        assert (home / ".agents/skills/wcat/SKILL.md").read_text() == "skill of wcat-main-fixed"
+        tools = round_.tools(fixed, tmp_path / "run" / "trials" / "wcat-b-fixed" / "q1")
+        assert (store / "home" / ".local/share/WireCat", memory_r2.DB_INSIDE) in tools.overlays
+        assert round_.wcat_setup(new) == new_before
+
+        other = tmp_path / "elsewhere" / "store"
+        monkeypatch.setattr(r3, "WCAT_FIXED_STORE", str(other))
+        assert round_.wcat_setup(fixed).store == other
+        assert round_.wcat_setup(fixed).home == other.parent / "homes" / "wcat-b-fixed"
+
 
 def describe_human_agreement():
     def it_draws_a_blind_stratified_sample_and_scores_each_judge(tmp_path: Path):

@@ -265,10 +265,15 @@ ROWS = {
     # vectors; new minus newskill is the release and its sync. Each has its own binary, store and home (WcatSetup).
     "wcat-b-newskill": Row("wcat-b-newskill", "wcat", skill=True),
     "wcat-b-new": Row("wcat-b-new", "wcat", skill=True),
+    # The search fixes the owner judged general (NEED-3048, 2026-12-05) on their own build and store copy; wcat-b-new
+    # and newskill stay the "before code fixes" line.
+    "wcat-b-fixed": Row("wcat-b-fixed", "wcat", skill=True),
 }
 # Release day pins the version here (or in the variable) and syncs wcat-b-new's store; "" refuses the rows that use it.
 WCAT_NEW_VERSION = os.environ.get("WCATBENCH_R3_WCAT_NEW_VERSION", "")
 WCAT_NEW_STORE = os.environ.get("WCATBENCH_R3_WCAT_NEW_STORE", "")
+WCAT_FIXED_VERSION = os.environ.get("WCATBENCH_R3_WCAT_FIXED_VERSION", "")
+WCAT_FIXED_STORE = os.environ.get("WCATBENCH_R3_WCAT_FIXED_STORE", "")
 # newskill's skill by hand from the release commit's skills/wcat folder (lead, 2026-12-05); unset, it is copied from
 # wcat-b-new's installed home.
 WCAT_NEWSKILL_SOURCE = os.environ.get("WCATBENCH_R3_WCAT_NEWSKILL_SOURCE", "")
@@ -1313,8 +1318,9 @@ class R3Round(R2Round):
         LAUNCHER.mkdir(parents=True, exist_ok=True)
         write_executable(LAUNCHER / "wcat", LAUNCHER_TEXT)
         relocated_bin(self.PREFIX, WCAT_BIN)
-        if WCAT_NEW_VERSION and (wcat_tools(WCAT_NEW_VERSION)[0] / "node_modules").exists():
-            relocated_bin(*wcat_tools(WCAT_NEW_VERSION))
+        for version in (WCAT_NEW_VERSION, WCAT_FIXED_VERSION):
+            if version and (wcat_tools(version)[0] / "node_modules").exists():
+                relocated_bin(*wcat_tools(version))
         real = {
             "wcat": f"{r2.LAUNCHER_INSIDE}/wcat",
             "node": "/opt/node/bin/node",
@@ -1353,6 +1359,12 @@ class R3Round(R2Round):
         home = self.stores / "wcat-b" / "homes" / "wcat-b"
         old = WcatSetup(WCAT_VERSION, self.PREFIX, WCAT_BIN, self.wcat_root, home)
         name = row.name if row else "wcat-b"
+        if name == "wcat-b-fixed":
+            store = Path(WCAT_FIXED_STORE) if WCAT_FIXED_STORE else self.stores / "wcat-b-fixed" / "store"
+            prefix, wrappers = wcat_tools(WCAT_FIXED_VERSION)
+            return WcatSetup(
+                installed_version(prefix) or WCAT_FIXED_VERSION, prefix, wrappers, store, store.parent / "homes" / name
+            )
         if name not in ("wcat-b-new", "wcat-b-newskill"):
             return old
         store = Path(WCAT_NEW_STORE) if WCAT_NEW_STORE else self.stores / "wcat-b-new" / "store"
