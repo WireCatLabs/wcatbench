@@ -318,6 +318,12 @@ def wcat_preflight(round_: r3.R3Round, rows: list[str]) -> dict[str, dict[str, A
             # wcat-b's home holds the skill 3.10.29 wrote; 3.10.31's differs only in this line (r3-harness, 2026-12-05).
             "skill_written_by": skill_version(home),
         }
+        if Path(setup.skill_from).is_dir():
+            out[name]["skill_source_sha256"] = r2.folder_digest(Path(setup.skill_from))
+    # newskill measures the skill alone: its skill must be wcat-b-new's to the byte.
+    pair = [out[n]["skill_sha256"] for n in ("wcat-b-newskill", "wcat-b-new") if n in out]
+    if len(pair) == 2 and pair[0] != pair[1]:
+        raise PermanentError(f"wcat-b-newskill's skill {pair[0]} is not wcat-b-new's {pair[1]}")
     return out
 
 

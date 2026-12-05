@@ -161,6 +161,9 @@ ROWS = {
 # Release day pins the version here (or in the variable) and syncs wcat-b-new's store; "" refuses the rows that use it.
 WCAT_NEW_VERSION = os.environ.get("WCATBENCH_R3_WCAT_NEW_VERSION", "")
 WCAT_NEW_STORE = os.environ.get("WCATBENCH_R3_WCAT_NEW_STORE", "")
+# newskill's skill by hand from the release commit's skills/wcat folder (lead, 2026-12-05); unset, it is copied from
+# wcat-b-new's installed home.
+WCAT_NEWSKILL_SOURCE = os.environ.get("WCATBENCH_R3_WCAT_NEWSKILL_SOURCE", "")
 # wcat-b-newskill's skill until the release ships one: the stage gate refuses a row whose skill hashes to this.
 PLACEHOLDER_SKILL = "---\nname: wcat\ndescription: placeholder until the next wcat release ships its skill\n---\n"
 
@@ -173,6 +176,13 @@ WCAT_HOME_LOCK = threading.RLock()
 def wcat_tools(version: str) -> tuple[Path, Path]:
     """A pinned version's install and the relocated copy of its wrappers the sessions mount."""
     return TOOLS / f"wcat-{version}", TOOLS / "r3" / f"wcat-{version}-bin"
+
+
+def with_version_line(skill: str, version: str) -> str:
+    """The SKILL.md `wcat skill install` writes: the source's, with `version: "<v>"` first under `metadata:`."""
+    if not re.search(r"^metadata:\s*$", skill, re.M):
+        raise PermanentError("the skill source has no `metadata:` block for the version line")
+    return re.sub(r"^metadata:\s*\n", f'metadata:\n  version: "{version}"\n', skill, count=1, flags=re.M)
 
 
 def placeholder_skill_sha256() -> str:
@@ -1220,7 +1230,7 @@ class R3Round(R2Round):
         if name == "wcat-b-newskill":
             # The old binary with the new release's skill, on the new store.
             new = self.wcat_setup(self.ROW_SET["wcat-b-new"])
-            skill_from = "wcat-b-new" if new.pinned else "placeholder"
+            skill_from = (WCAT_NEWSKILL_SOURCE or "wcat-b-new") if new.pinned else "placeholder"
             return dataclasses.replace(old, store=store, home=homes / name, skill_from=skill_from)
         return WcatSetup(WCAT_NEW_VERSION, *wcat_tools(WCAT_NEW_VERSION), store, homes / name)
 
@@ -1241,11 +1251,14 @@ class R3Round(R2Round):
         with WCAT_HOME_LOCK:
             stamp = setup.home.with_name(f"{setup.home.name}.made.json")
             source = self.wcat_setup(self.ROW_SET[setup.skill_from]) if setup.skill_from in self.ROW_SET else None
+            folder_source = setup.skill_from not in ("", "placeholder") and source is None
+            stamped = WCAT_NEW_VERSION if folder_source else source.version if source else ""
             want = {
                 "version": setup.version,
                 "store": str(setup.store),
                 "skill_from": setup.skill_from,
-                "skill_from_version": source.version if source else "",
+                "skill_from_version": stamped,
+                "skill_from_sha256": r2.folder_digest(Path(setup.skill_from)) if folder_source else "",
             }
             if setup.home.exists():
                 if not stamp.exists():
@@ -1274,6 +1287,10 @@ class R3Round(R2Round):
                         shutil.rmtree(target)
                     if source is not None:
                         shutil.copytree(self.wcat_home(self.ROW_SET[setup.skill_from]) / folder, target)
+                    elif folder_source:
+                        shutil.copytree(Path(setup.skill_from), target)
+                        skill = target / "SKILL.md"
+                        skill.write_text(with_version_line(skill.read_text(), stamped))
                     else:
                         target.mkdir(parents=True)
                         (target / "SKILL.md").write_text(PLACEHOLDER_SKILL)

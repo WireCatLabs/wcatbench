@@ -473,6 +473,24 @@ def describe_secondary_tables():
         assert (home / ".claude/skills/wcat/SKILL.md").read_text() == "skill of 3.10.40"
         assert round_.wcat_setup(skill).prefix == round_.PREFIX
 
+        source = tmp_path / "commit" / "skills" / "wcat"
+        (source / "topics").mkdir(parents=True)
+        (source / "SKILL.md").write_text("---\nname: wcat\nmetadata:\n  openclaw:\n    x: 1\n---\nbody\n")
+        (source / "topics" / "search.md").write_text("search")
+        monkeypatch.setattr(r3, "WCAT_NEWSKILL_SOURCE", str(source))
+        assert round_.wcat_home(skill) == home
+        written = (home / ".agents/skills/wcat/SKILL.md").read_text()
+        assert written == '---\nname: wcat\nmetadata:\n  version: "3.10.40"\n  openclaw:\n    x: 1\n---\nbody\n'
+        assert (home / ".claude/skills/wcat/topics/search.md").read_text() == "search"
+        with pytest.raises(PermanentError, match="is not wcat-b-new's"):
+            round_script().wcat_preflight(round_, ["wcat-b-newskill", "wcat-b-new"])
+        for folder in r3.WCAT_SKILL_FOLDERS:
+            shutil.rmtree(round_.wcat_home(new) / folder)
+            shutil.copytree(home / folder, round_.wcat_home(new) / folder)
+        found = round_script().wcat_preflight(round_, ["wcat-b-newskill", "wcat-b-new"])
+        assert found["wcat-b-newskill"]["skill_source_sha256"] == memory_r2.folder_digest(source)
+        assert found["wcat-b-newskill"]["skill_written_by"] == "3.10.40"
+
 
 def describe_human_agreement():
     def it_draws_a_blind_stratified_sample_and_scores_each_judge(tmp_path: Path):
