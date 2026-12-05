@@ -1138,7 +1138,6 @@ def describe_mem0_cost_pilot():
                 FakeMem0(status="FAILED", model="gpt-6-luna"),
                 FakeMem0(raw=True, model="gpt-6-luna"),
                 FakeMem0(model="deepseek/deepseek-v4.1-flash"),
-                FakeMem0(),
             ]
         ):
             with pytest.raises(PermanentError):
@@ -1148,6 +1147,9 @@ def describe_mem0_cost_pilot():
         assert "out of quota" in failed["problems"][0]
         good = FakeMem0(model="gpt-6-luna")
         assert rivals.cost_smoke(dataset, tmp_path / "c9", "luna", "openai/gpt-6-luna", store=good, poll=0)["ok"]
+        unnamed = rivals.cost_smoke(dataset, tmp_path / "c8", "luna", "openai/gpt-6-luna", store=FakeMem0(), poll=0)
+        assert unnamed["ok"]
+        assert unnamed["model_proof"].startswith("none from Mem0")
 
     def it_reads_a_limited_memory_list_again_and_rechecks_without_sending(world: dict[str, Path], tmp_path: Path):
         dataset = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")

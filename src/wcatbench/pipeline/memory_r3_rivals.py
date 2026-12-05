@@ -570,8 +570,6 @@ def extraction_check(
     if memories and raw > len(memories) / 2:
         problems.append(f"{raw} of {len(memories)} memories are the text as sent, not extracted facts")
     problems += [f"the feed names model {n}, not {model}" for n in named if not same_model(n, model)]
-    if not named:
-        problems.append(f"neither the event feed nor the memories name a model: {model} is not confirmed")
     example: dict[str, Any] = {}
     for unit in units:
         own = [m for m in memories if str((m.get("metadata") or {}).get("rid")) == unit["id"]]
@@ -592,6 +590,9 @@ def extraction_check(
         "raw_copies": raw,
         "event_types": dict(sorted(kinds.items())),
         "models_named": named,
+        # Mem0 names no model on events or memories (smoke 7, 2026-12-05): the lead's amendment takes the owner's
+        # BYOK setting plus the spend on the wirecat-bench key as the proof, checked on OpenRouter before a build.
+        "model_proof": "named by Mem0" if named else "none from Mem0: owner BYOK setting + spend on the key",
         "example": example,
         "problems": problems,
         "ok": not problems,
