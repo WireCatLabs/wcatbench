@@ -21,7 +21,6 @@ import json
 import os
 import subprocess  # nosec B404
 import time
-from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -44,6 +43,10 @@ HS_SETTINGS = {
     "text_search": "native, english (default)",
     "llm_width": f"{hindsight_.WIDTH} (round 2 AM-6: its default 32 made Codex refuse calls)",
     "torch": "CPU wheels (the default wheel pulls CUDA; this machine has no GPU)",
+    "reranker_bucket_batching": "on (default off): same results in the same order, 57 s a recall instead of 99 s here "
+    "(round 2 AM-11 addendum)",
+    "zero_fact_units": "kept as shipped: a unit with no extracted fact keeps no chunk, so recall cannot find it; "
+    "build.json counts them (review r3-more-small-codex FIND-3)",
 }
 # Round 2's multilingual choices; v3 runs Hindsight's English defaults.
 HS_DROPPED = (
@@ -123,6 +126,12 @@ def hs_build(root: Path, units: list[dict[str, Any]], wait: int = 12 * 3600) -> 
                 handle.flush()
                 logger.info("Hindsight retain sent {}/{} units", n + len(batch), len(todo))
         final = hindsight_.settle(client, wait, started)
+        if final.get("failed_operations"):
+            # Units are marked sent when posted, so a failed retain would never be resent (review FIND-1). Remove
+            # their rows from status.csv and rerun; the same document id replaces the document.
+            raise PermanentError(
+                f"Hindsight: {final['failed_operations']} retain operations failed; not marked built: {root}"
+            )
         return {
             "version": client.request("GET", "/version"),
             "units": len(units),
@@ -139,10 +148,13 @@ def hs_build(root: Path, units: list[dict[str, Any]], wait: int = 12 * 3600) -> 
         client.close()
 
 
-def hs_held(root: Path, units: list[dict[str, Any]]) -> dict[str, list[str]]:
-    """Per unit: its document's stored chunks and the memories Hindsight lists for that document."""
+def hs_held(root: Path, units: list[dict[str, Any]]) -> tuple[dict[str, list[str]], dict[str, list[str]], int]:
+    """Per unit: everything stored for its document (memories and chunks), the memories alone, and how many chunk
+    reads failed. Chunks are raw text Hindsight keeps beside what it extracted (review FIND-5)."""
     client = hindsight_.api()
     out: dict[str, list[str]] = {}
+    extracted: dict[str, list[str]] = {}
+    failed = 0
     try:
         for unit in units:
             uid = str(unit["id"])
@@ -157,14 +169,19 @@ def hs_held(root: Path, units: list[dict[str, Any]]) -> dict[str, list[str]]:
                 offset += len(rows)
                 if not rows or offset >= int(page.get("total") or 0):
                     break
-            with suppress(Exception):
+            extracted[uid] = [text for text in texts if text]
+            try:
                 reply = client.request("GET", hindsight_.bank_path(f"/documents/{uid}/chunks"))
+            except Exception as error:  # noqa: BLE001
+                failed += 1
+                logger.warning("Hindsight chunks of {} not read: {}", uid, type(error).__name__)
+            else:
                 listed = (reply.get("items") or reply.get("chunks") or []) if isinstance(reply, dict) else reply
                 texts += [str(c.get("text") or c.get("chunk_text") or "") for c in listed]
             out[uid] = [text for text in texts if text]
     finally:
         client.close()
-    return out
+    return out, extracted, failed
 
 
 GRAPHITI_HOME = local_.TOOLS / "graphiti-0.32.1"
@@ -188,6 +205,9 @@ GRAPHITI_SETTINGS = {
     "search": "hybrid RRF, no cross-encoder (default recipe)",
     "graph": "embedded FalkorDB Lite",
     "ingest": "add_episode_bulk, one episode per unit, reference_time = unit date, 10 per chunk",
+    "concurrency": "3 (SEMAPHORE_LIMIT and max_coroutines; default 20): the proxy answered 'overloaded' above it in "
+    "round 2",
+    "resume": "a redone chunk first removes its episodes left by a failed run (review r3-more-small-codex FIND-2)",
     "telemetry": "off",
 }
 
@@ -245,17 +265,22 @@ def graphiti_build(root: Path, units: list[dict[str, Any]]) -> dict[str, Any]:
     return result
 
 
-def graphiti_held(root: Path, units: list[dict[str, Any]]) -> dict[str, list[str]]:
+def graphiti_held(root: Path, units: list[dict[str, Any]]) -> tuple[dict[str, list[str]], dict[str, list[str]], int]:
+    """Per unit: everything that names its episode, and the extracted facts alone. Episode text is the raw unit
+    Graphiti keeps; an entity summary is shared by every unit that mentions the entity (review FIND-5)."""
     done = graphiti_run(root, "export")
     if done.returncode:
         raise PermanentError(f"Graphiti export failed ({done.returncode}): {done.stderr[-300:]}")
     out: dict[str, list[str]] = {str(u["id"]): [] for u in units}
+    extracted: dict[str, list[str]] = {str(u["id"]): [] for u in units}
     for line in done.stdout.splitlines():
         if line.startswith("{"):
             item = json.loads(line)
             for unit in item.get("units") or []:
                 out.setdefault(str(unit), []).append(str(item["text"]))
-    return out
+                if item.get("kind") == "fact":
+                    extracted.setdefault(str(unit), []).append(str(item["text"]))
+    return out, extracted, 0
 
 
 ROWS = {
@@ -287,20 +312,28 @@ def build(round_: Any, name: str, small: bool) -> dict[str, Any]:
     if name == "hindsight":
         try:
             result = hs_build(root, units)
-            held = hs_held(root, units)
+            held, extracted, failed_reads = hs_held(root, units)
         finally:
             hindsight_.stop(root)
     else:
         result = graphiti_build(root, units)
-        held = graphiti_held(root, units)
+        held, extracted, failed_reads = graphiti_held(root, units)
     built = {
         "row": spec["row"],
         "version": spec["version"],
         "settings": spec["settings"],
         "feed": "the v3 units Mem0 gets (memory_r3.units, AM-4), one per item or episode, oldest first",
         "units_stored": sum(bool(texts) for texts in held.values()),
+        "units_with_extracted": sum(bool(texts) for texts in extracted.values()),
+        "failed_reads": failed_reads,
         "at": datetime.now(UTC).isoformat(),
-        "disk_bytes": sum(p.stat().st_size for p in root.rglob("*") if p.is_file()),
+        "code": local_.code_version(),
+        # Store data only: not Postgres binaries (home/.pg0/installation) or compile caches (review FIND-7).
+        "disk_bytes": sum(
+            p.stat().st_size
+            for p in root.rglob("*")
+            if p.is_file() and not {"installation", ".SuiteSparse", ".cache"} & set(p.relative_to(root).parts)
+        ),
         "corpus": corpus["corpus"],
         "corpus_md5": corpus["md5"],
     } | result
@@ -312,10 +345,13 @@ def build(round_: Any, name: str, small: bool) -> dict[str, Any]:
         return built
     inspection = r3.small_inspection(root, units, records, built, {uid: {"held": t} for uid, t in held.items()})
     items = [text for texts in held.values() for text in texts]
+    only = [text for texts in extracted.values() for text in texts]
     provenance = {key: built[key] for key in ("corpus", "corpus_md5", "slice", "slice_sha256")}
-    (root / "store-check.json").write_text(
-        json.dumps(r3.store_check(records, items) | provenance, ensure_ascii=False, indent=1)
-    )
+    check = r3.store_check(records, items) | {"extracted_only": r3.store_check(records, only)}
+    (root / "store-check.json").write_text(json.dumps(check | provenance, ensure_ascii=False, indent=1))
     coverage = r3.small_coverage(round_.dataset, records, items, per_record(units, held))
+    coverage["extracted_only"] = r3.small_coverage(round_.dataset, records, only, per_record(units, extracted))[
+        "coverage"
+    ]
     (root / "coverage.json").write_text(json.dumps(coverage | provenance, ensure_ascii=False, indent=1))
     return {"build": built, "inspection": str(inspection)}

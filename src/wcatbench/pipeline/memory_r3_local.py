@@ -366,6 +366,7 @@ MP_TOOL = LocalTool(
         "llm": "off (--no-llm): its init refinement needs a local Ollama model or an API key; neither is set up",
         "embedding_model": "minilm (default), one shared copy of Chroma's ONNX model (tools/r3-more/mp-chroma)",
         "mode": "projects (default)",
+        "device": "cpu (MEMPALACE_EMBEDDING_DEVICE): no CUDA here; build seconds are CPU seconds, qmd's are GPU",
         "onnx_telemetry": ONNX_TELEMETRY,
     },
     env=mp_env,
@@ -382,6 +383,18 @@ def disk_gate(stores: Path, small: bool) -> None:
     free = shutil.disk_usage(stores if stores.exists() else stores.parent).free
     if not small and free < MIN_FREE_FULL:
         raise PermanentError(f"{free / 1024**3:.1f} GB free under {stores}; a full build needs 15 GB")
+
+
+def code_version() -> dict[str, Any]:
+    """The harness commit a bundle was built with; a bundle once predated its reviewed commit (review FIND-6)."""
+    from wcatbench.pipeline.memory_r2_provenance import REPO
+
+    def git(*args: str) -> str:
+        return subprocess.run(  # noqa: S603  # nosec B603
+            [shutil.which("git") or "/usr/bin/git", *args], cwd=REPO, capture_output=True, text=True, check=False
+        ).stdout.strip()
+
+    return {"commit": git("rev-parse", "HEAD"), "dirty": bool(git("status", "--porcelain", "--untracked-files=no"))}
 
 
 def frozen_small(round_: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -450,6 +463,7 @@ def build(round_: Any, name: str, small: bool) -> dict[str, Any]:
         ),
         "env": {key: value for key, value in tool.env(root).items() if key not in ("PATH", "HOME")},
         "at": datetime.now(UTC).isoformat(),
+        "code": code_version(),
         "corpus": corpus["corpus"],
         "corpus_md5": corpus["md5"],
     } | result

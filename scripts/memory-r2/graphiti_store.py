@@ -155,6 +155,13 @@ async def build(store: Path, units_file: Path, model: str, limit: int) -> dict:
                 for u in chunk
             ]
             try:
+                # add_episode_bulk saves episodes before it extracts, so a failed or killed chunk leaves them behind
+                # and a redo would add them again under new uuids (review r3-more-small-codex FIND-2).
+                left, _, _ = await g.driver.clone(database=GROUP).execute_query(
+                    "MATCH (n:Episodic) WHERE n.name IN $names RETURN n.uuid AS uuid", names=[u["id"] for u in chunk]
+                )
+                for record in left:
+                    await g.remove_episode(record["uuid"], group_id=GROUP)
                 await g.add_episode_bulk(episodes, group_id=GROUP)
                 state, detail = "done", ""
             except Exception as error:  # noqa: BLE001
@@ -223,11 +230,13 @@ async def episode(store: Path, uuid: str) -> dict:
 
 # `units` names the episodes (one per unit, named by the unit id) each item came from, so coverage can count a value
 # only inside its own evidence records; round 2 reads `text` alone.
+# `kind` separates the raw episode text Graphiti keeps from what it extracted (facts, entity summaries), so coverage
+# can say which one held a value (review r3-more-small-codex FIND-5).
 EXPORT = (
-    "MATCH (n:Episodic) RETURN n.content AS text, [n.name] AS units",
-    "MATCH ()-[e:RELATES_TO]->() RETURN e.fact AS text, e.episodes AS episodes",
+    "MATCH (n:Episodic) RETURN n.content AS text, [n.name] AS units, 'episode' AS kind",
+    "MATCH ()-[e:RELATES_TO]->() RETURN e.fact AS text, e.episodes AS episodes, 'fact' AS kind",
     "MATCH (n:Entity) OPTIONAL MATCH (ep:Episodic)-[:MENTIONS]->(n) "
-    "RETURN n.name + ': ' + coalesce(n.summary, '') AS text, collect(ep.name) AS units",
+    "RETURN n.name + ': ' + coalesce(n.summary, '') AS text, collect(ep.name) AS units, 'entity' AS kind",
 )
 
 
@@ -244,7 +253,7 @@ async def export(store: Path) -> int:
         for record in records:
             if record.get("text"):
                 units = record.get("units") or [unit_of.get(uuid) for uuid in record.get("episodes") or []]
-                line = {"text": record["text"], "units": [unit for unit in units if unit]}
+                line = {"text": record["text"], "units": [unit for unit in units if unit], "kind": record.get("kind")}
                 print(json.dumps(line, ensure_ascii=False))
                 count += 1
     await g.close()

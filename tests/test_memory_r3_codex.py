@@ -40,15 +40,34 @@ def test_a_unit_with_nothing_stored_misses_in_its_own_records() -> None:
 
 def test_graphiti_items_go_to_the_units_that_named_them(tmp_path: Path, monkeypatch: Any) -> None:
     lines = [
-        {"text": "episode one", "units": ["u1"]},
-        {"text": "Ann pays rent", "units": ["u1", "u2"]},
-        {"text": "orphan node", "units": []},
+        {"text": "episode one", "units": ["u1"], "kind": "episode"},
+        {"text": "Ann pays rent", "units": ["u1", "u2"], "kind": "fact"},
+        {"text": "Ann: a tenant", "units": ["u2"], "kind": "entity"},
+        {"text": "orphan node", "units": [], "kind": "entity"},
     ]
     out = "\n".join(json.dumps(line) for line in lines)
     monkeypatch.setattr(
         codex_, "graphiti_run", lambda root, *args: subprocess.CompletedProcess(args, 0, out + "\n", "")
     )
-    assert codex_.graphiti_held(tmp_path, UNITS) == {"u1": ["episode one", "Ann pays rent"], "u2": ["Ann pays rent"]}
+    held, extracted, _ = codex_.graphiti_held(tmp_path, UNITS)
+    assert held == {"u1": ["episode one", "Ann pays rent"], "u2": ["Ann pays rent", "Ann: a tenant"]}
+    assert extracted == {"u1": ["Ann pays rent"], "u2": ["Ann pays rent"]}
+
+
+def test_a_failed_hindsight_retain_is_never_marked_built(tmp_path: Path, monkeypatch: Any) -> None:
+    class Client:
+        def request(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+            return {}
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(codex_, "hs_start", lambda root: None)
+    monkeypatch.setattr(codex_.hindsight_, "api", Client)
+    monkeypatch.setattr(codex_.hindsight_, "settle", lambda client, wait, started: {"failed_operations": 2})
+    units = codex_.hs_items([dict(unit) for unit in UNITS])
+    with pytest.raises(PermanentError, match="2 retain operations failed"):
+        codex_.hs_build(tmp_path, units)
 
 
 def test_a_stopped_graphiti_build_is_never_marked_built(tmp_path: Path, monkeypatch: Any) -> None:
