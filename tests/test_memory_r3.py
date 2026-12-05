@@ -636,6 +636,30 @@ def describe_openviking_sign_in():
         assert not allowed.exists()
         assert viking.remove_auth_copy(root) is None
 
+    def it_copies_a_sign_in_at_mode_600_and_prints_only_the_path(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ):
+        from importlib.machinery import SourceFileLoader
+
+        path = Path(__file__).resolve().parents[1] / "bin" / "openviking-signin"
+        loader = SourceFileLoader("openviking_signin", str(path))
+        spec = importlib.util.spec_from_loader("openviking_signin", loader)
+        assert spec
+        signin = importlib.util.module_from_spec(spec)
+        loader.exec_module(signin)
+        source = tmp_path / "codex" / "auth.json"
+        source.parent.mkdir()
+        source.write_text('{"tokens": "fake-secret-value"}')
+        destination = tmp_path / "openviking-b-small" / "conf" / "codex_auth.json"
+        monkeypatch.setattr(signin, "SOURCE", source)
+        monkeypatch.setattr(signin, "DESTINATION", destination)
+        assert signin.main() == 0
+        assert destination.read_bytes() == source.read_bytes()
+        assert destination.stat().st_mode & 0o777 == 0o600
+        out = capsys.readouterr().out
+        assert out == f"{destination} mode 0o600\n"
+        assert "fake-secret-value" not in out
+
 
 def describe_sg_store():
     def it_feeds_every_text_store_the_shared_context_rendering(world: dict[str, Path], tmp_path: Path):

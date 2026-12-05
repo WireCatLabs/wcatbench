@@ -117,7 +117,10 @@ def env(root: Path) -> dict[str, str]:
         "OPENVIKING_CONFIG_FILE": str(p["conf"]),
         "OPENVIKING_CLI_CONFIG_FILE": str(p["cli"]),
         "OPENVIKING_CODEX_AUTH_PATH": str(p["auth"]),
-        "OPENVIKING_CODEX_BOOTSTRAP_PATH": str(Path.home() / ".codex" / "auth.json"),
+        # Round 3 has the owner place the copy himself (openviking-signin); then the server must not import again.
+        **(
+            {} if p["auth"].exists() else {"OPENVIKING_CODEX_BOOTSTRAP_PATH": str(Path.home() / ".codex" / "auth.json")}
+        ),
     }
 
 
@@ -263,7 +266,7 @@ def relay_tool(root: Path) -> Tool:
     start(root)
     environment = env(root)
     for name in ("OPENVIKING_CODEX_AUTH_PATH", "OPENVIKING_CODEX_BOOTSTRAP_PATH", "OPENVIKING_CONFIG_FILE"):
-        environment.pop(name)
+        environment.pop(name, None)
     environment["COLUMNS"] = "160"
     environment["NO_COLOR"] = "1"
     return Tool(

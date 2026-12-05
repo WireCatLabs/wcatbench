@@ -497,6 +497,9 @@ def main(argv: list[str] | None = None) -> int:
             units, records, _ = r3.small_slice(round_.dataset, round_.size)
             root = round_.stores / "openviking-b-small"
             viking.check_auth_copies(root)
+            if not viking.paths(root)["auth"].exists():
+                print(f"no sign-in at {viking.paths(root)['auth']}: the owner runs bin/openviking-signin first")
+                return 2
             try:
                 built = viking.build(round_.dataset, root, 0, lambda _records: units)
             finally:
