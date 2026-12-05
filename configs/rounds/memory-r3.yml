@@ -328,6 +328,15 @@ judges:
   # stage, A and B, is judged with this text (`--judge-mode value`); text_sha256 above stays unused for heldout.
   # source_ok stays a separate field.
   text_value_sha256: fc678baa9bdeb9934f480bd1a15846c181a2b953d9c26d0cdc31908b86f97c43
+  # Key lines (coordinator, 2026-12-05, option b). The main tables stay on key-latest. After every row has run:
+  #   1. a failure analysis per row and stage, classes (a)-(d), method in failures.md;
+  #   2. one blind arbiter over the union of every row's (d) misses: record ids only, no answers or results;
+  #   3. every row rescored on that line (`stage --keys <line> --score-into key-review-final`): only the questions
+  #      whose judged fields changed are judged again, with the same text, third reads and a pooled main-b line.
+  # arbiter-d (624072a7, bank and ceiling only) is INTERIM: kept in key-review-d/, labelled so, never the final line.
+  key_lines:
+    interim: {arbiter: arbiter-d, key: key-latest-d.json c1c45bb8, keys: keys-latest-d.json 44f5521e, folder: key-review-d}
+    final: {when: after every row has run, folder: key-review-final}
   claude: >-
     Claude Code headless (claude -p, model haiku), no tools. Was opus; changed 2026-12-05 by the owner's Claude limit
     ruling (relayed by the lead), before any judge call (memory_r3_judge.MODELS)
