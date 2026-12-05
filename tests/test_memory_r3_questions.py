@@ -270,10 +270,11 @@ def describe_domain_quota() -> None:
         assert sizes["heldout-1"] == {"answerable": 40, "unanswerable": 7}
         assert sizes["heldout-2"] == {"answerable": 20, "unanswerable": 3}
         assert sizes["dev"] == {"answerable": 60, "unanswerable": 10}
+        assert sizes["heldout-3"] == {"answerable": 40, "unanswerable": 5}
         needs = picker.group_needs(sizes)
-        assert needs["heldout"].total == 75
-        assert needs["heldout"].quota == {"work": 38, "private": 37}
-        assert sum(needs["heldout"].types.values()) == 75
+        assert needs["heldout"].total == 115
+        assert needs["heldout"].quota == {"work": 58, "private": 57}
+        assert sum(needs["heldout"].types.values()) == 115
         assert needs["dev"].quota == {"work": 30, "private": 30}
 
     def it_takes_no_more_of_a_domain_once_its_quota_is_full() -> None:

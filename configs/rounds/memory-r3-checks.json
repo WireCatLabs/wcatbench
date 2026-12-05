@@ -114,9 +114,10 @@
       "dev": {"answerable": 60, "unanswerable": 10},
       "heldout-1": {"answerable": 40, "unanswerable": 7},
       "heldout-2": {"answerable": 20, "unanswerable": 3},
-      "heldout-spare": {"answerable": 15, "unanswerable": 0}
+      "heldout-spare": {"answerable": 15, "unanswerable": 0},
+      "heldout-3": {"answerable": 40, "unanswerable": 5}
     },
-    "why": "owner rulings 2026-12-04: held-out batch 1 = 40 answerable (20 work, 20 private) + unanswerable scaled from 22/132 (7); batch 2 = 20 (10/10) + 3, sealed apart; a sealed spare pool of 15 for top-ups and the 10x drop rule; dev 60 + 10. Domains 50/50 by count per set; §6.3 marginals scale to each set; at most 3 held-out questions per arc across all held-out sets."
+    "why": "owner rulings 2026-12-04: held-out batch 1 = 40 answerable (20 work, 20 private) + unanswerable scaled from 22/132 (7); batch 2 = 20 (10/10) + 3, sealed apart; a sealed spare pool of 15 for top-ups and the 10x drop rule; dev 60 + 10. Domains 50/50 by count per set; §6.3 marginals scale to each set; at most 3 held-out questions per arc across all held-out sets. Lead 2026-12-05: heldout-3 = 40 + 5, a fresh sealed set no row has run on, the clean test after wcat changes."
   },
   "answer_leak": {"step": "after errors, before the BM25 gate", "script": "question text holds a non-weak answer form (number, date, name, word stems)", "model": "the family that did not write the set, question only, no archive", "drop_if": "the reply holds every required form", "replace": "from spare arcs, same type and domain", "report": "questions/<set>-leak.json (totals) and dropped_by_leak_gate in the finalize summary", "why": "IDEA-21, owner approval 2026-12-04: a question answerable without memory measures nothing"},
   "key_exports": {"stale_forms": "superseded, earlier version, cancelled (cancellation keys), other side of a contradiction; kinds in stale_kinds", "evidence_rank": "BM25 rank of the evidence for the final question at 1x (gate-1x)", "rank_buckets": ["1", "2-5", "6-30", "31+ or not found"], "why": "IDEA-28 stale value given as current as its own error; IDEA-25 accuracy by lexical overlap"},
