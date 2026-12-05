@@ -580,8 +580,18 @@ def exporters(round_: Any, user_of: Callable[[str], tuple[str, str]]) -> dict[st
             )
         )
 
+    def local(row: str) -> Held:
+        """Basic Memory's notes or MemPalace's drawers, read from the store the way its build's audit reads them."""
+        from wcatbench.pipeline import memory_r3_local as local_
+
+        tool = next(t for t in local_.LOCAL_TOOLS.values() if t.row == row)
+        root = round_.stores / row
+        held = tool.export(root, root / local_.VIEW)
+        return Held(setup_.Exported([t for t in held.values() if t], f"{tool.name}'s indexed text, from its store"))
+
     return {
         **{name: functools.partial(wcat, name) for name in ("wcat-b", "wcat-b-newskill", "wcat-b-new")},
+        **{name: functools.partial(local, name) for name in ("basic-memory-md", "mempalace-md")},
         "ceiling": lambda: Held(setup_.Exported(tree_items(round_.ceiling_root()), "files of the export, as read")),
         "memory-bank-src": lambda: Held(
             setup_.Exported(

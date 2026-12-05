@@ -4,6 +4,7 @@ stage with a mocked agent and judge. No CLI, network or model runs here."""
 from __future__ import annotations
 
 import csv
+import dataclasses
 import email.message
 import gzip
 import hashlib
@@ -408,6 +409,40 @@ def describe_secondary_tables():
             assert isinstance(r3.own_skill(each), str)
             assert bool(r3.own_skill(each)) == each.skill
         assert r3.prompt_hash(variant="b") == "ba85d187730438f96b111018e41b7ad231e778b3f8ec142472ae25cbca25f4bf"
+
+    def it_runs_basic_memory_and_mempalace_by_their_cli_over_an_overlay_of_their_store(
+        world: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        skills = tmp_path / "skills"
+        (skills / "memory-continue").mkdir(parents=True)
+        (skills / "memory-continue" / "SKILL.md").write_text("---\nname: memory-continue\n---\nbody")
+        (tmp_path / "search.md").write_text("# MemPalace Search\n")
+        bm = dataclasses.replace(r3.LOCAL_RIVALS["bm"], skills=(skills / "memory-continue",))
+        mp = dataclasses.replace(r3.LOCAL_RIVALS["mempalace"], skills=(tmp_path / "search.md",))
+        monkeypatch.setattr(r3, "RIVAL_OF_KIND", {bm.kind: bm, mp.kind: mp})
+        monkeypatch.setattr(r3, "RIVAL_BIN", tmp_path / "rival-bin")
+        view = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
+        round_ = r3.R3Round(dataset=view, size="1x", agent=None)
+        launcher = (r3.RIVAL_BIN / "1x" / "bm").read_text()
+        assert f"HOME={r3.STORES / '1x' / 'basic-memory-md' / 'home'}" in launcher
+        assert "ORT_DISABLE_TELEMETRY=1" in launcher
+        assert launcher.endswith(f'exec {bm.venv}/bin/bm "$@"\n')
+        row = r3.ROWS["mempalace-md"]
+        tools = round_.tools(row, tmp_path / "run" / "trials" / "mempalace-md" / "q1")
+        store = r3.STORES / "1x" / "mempalace-md"
+        assert (store, str(store)) in tools.overlays
+        assert (mp.venv, str(mp.venv)) in tools.read_only_at
+        assert (round_.rival_bin(), r3.RIVAL_BIN_INSIDE) in tools.read_only_at
+        assert tools.env["ORT_DISABLE_TELEMETRY"] == "1"
+        written = tmp_path / "run" / "trials" / "mempalace-md" / "q1" / "home" / ".agents" / "skills" / "mempalace"
+        assert (written / "SKILL.md").read_text() == r3.MP_SKILL_FRONT + "# MemPalace Search\n"
+        assert r3.own_skill(row) == "mempalace"
+        assert r3.own_skill(r3.ROWS["basic-memory-md"]) == "memory-continue"
+        assert round_.tool_sentence(r3.ROWS["basic-memory-md"]).endswith("are in Basic Memory (command `bm`).")
+        found = round_script().rival_preflight(["basic-memory-md", "ceiling"])
+        assert list(found) == ["basic-memory-md"]
+        assert list(found["basic-memory-md"]["skill_files"]) == ["memory-continue/SKILL.md"]
+        assert "MCP-native" in found["basic-memory-md"]["label"]
 
     def it_gives_the_empty_store_row_wcat_bs_home_over_a_store_with_no_database(world: dict[str, Path], tmp_path: Path):
         view = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
