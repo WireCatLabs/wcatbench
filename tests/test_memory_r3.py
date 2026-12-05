@@ -1083,6 +1083,27 @@ def describe_dry_stage():
 
 
 def describe_scoring():
+    def it_builds_the_stage_table_from_the_store_gate_the_transcripts_and_the_verdicts():
+        results = [
+            {"row": "a", "question": "q1", "r3": {"evidence_seen_at": 2}},
+            {"row": "a", "question": "q2", "r3": {"evidence_seen_at": None}},
+            {"row": "a", "question": "q3", "r3": {"evidence_seen_at": 7}},
+            {"row": "a", "question": "q4", "r3": {"evidence_seen_at": 1}},
+        ]
+        scored = {("a", "q1"): True, ("a", "q2"): True, ("a", "q3"): False, ("a", "q4"): True}
+        stored = {"rows": {"a": {"hits": 2, "answerable": 3}}}
+        table = report3.stage_table(results, scored, {"q1", "q2", "q3"}, ["a"], stored)["a"]
+        assert table == {
+            "answerable": 3,
+            "in_store": 2,
+            "in_store_checkable": 3,
+            "evidence_seen": 2,
+            "right": 2,
+            "seen_and_right": 1,
+            "seen_not_right": 1,
+            "not_seen_but_right": 1,
+        }
+
     def it_reports_wilson_intervals_and_a_paired_bootstrap_difference():
         scored = {("a", f"q{i}"): i < 6 for i in range(10)} | {("b", f"q{i}"): i < 3 or i == 9 for i in range(10)}
         out = report3.intervals(scored, [f"q{i}" for i in range(10)], ["a", "b"], resamples=2000)

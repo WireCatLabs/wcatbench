@@ -173,6 +173,40 @@ def split_scores(
     return out
 
 
+def stage_table(
+    results: list[dict[str, Any]],
+    scored: dict[Key, bool],
+    answerable: set[str],
+    rows: list[str],
+    stored: dict[str, Any] | None,
+) -> dict[str, dict[str, Any]]:
+    """Per row, the answerable questions at each stage: the key's value in the store (SG-store, a row total: a
+    held-out gate keeps no per-question list), the evidence seen in the session's tool output at any call, and
+    answered right; with the cross counts between seen and right (lead, 2026-12-05)."""
+    out: dict[str, dict[str, Any]] = {}
+    gate_rows = (stored or {}).get("rows") or {}
+    for row in rows:
+        seen = {
+            r["question"]
+            for r in results
+            if r["row"] == row and r["question"] in answerable and (r.get("r3") or {}).get("evidence_seen_at")
+        }
+        asked = {r["question"] for r in results if r["row"] == row} & answerable
+        right = {q for q in asked if scored.get((row, q), False)}
+        gate = gate_rows.get(row) or {}
+        out[row] = {
+            "answerable": len(asked),
+            "in_store": gate.get("hits"),
+            "in_store_checkable": gate.get("answerable") if "hits" in gate else None,
+            "evidence_seen": len(seen & asked),
+            "right": len(right),
+            "seen_and_right": len(seen & right),
+            "seen_not_right": len((seen & asked) - right),
+            "not_seen_but_right": len(right - seen),
+        }
+    return out
+
+
 def wilson(right: int, n: int, z: float = 1.959964) -> list[float]:
     """The Wilson 95% interval of a share."""
     if not n:

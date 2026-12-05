@@ -378,6 +378,7 @@ def stage(args: argparse.Namespace, agent_: Any = None, judge: Any = None) -> in
             scored, {q: bank.slot(q).get("rank_bucket") for q in questions}, rows, answerable
         ),
         "sg_store": stored,
+        "stage_table": report3.stage_table(results, scored, answerable, rows, stored),
         "skills": r3.skill_problems(results),
         "metrics": report3.session_metrics(results, rows),
         "width": {"workers": round_.workers, "backoffs": list(getattr(round_, "backoffs", []))},
