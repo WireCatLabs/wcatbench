@@ -22,6 +22,7 @@ import gzip
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess  # nosec B404
@@ -368,25 +369,34 @@ def units(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(out, key=lambda u: u["timestamp"])
 
 
-def small_records(dataset: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def small_records(dataset: Path, prefer: set[str] | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """The representative small load and the records it contains, using the rivals' shared selection rule."""
     from wcatbench.pipeline.memory_r3_rivals import small_units
 
-    picked = small_units(units(archive.load(dataset)))
+    picked = small_units(units(archive.load(dataset)), prefer=prefer)
     wanted = {rid for unit in picked for rid in unit["records"]}
     return picked, [record for record in archive.load(dataset) if record["id"] in wanted]
 
 
 def small_slice(dataset: Path, size: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
     """Freeze the shared small selection and reject it if the final corpus changed."""
+    from wcatbench.pipeline import memory_r3_stores as stores_
     from wcatbench.pipeline.memory_r3_rivals import corpus_target
 
     corpus = corpus_target(dataset, size)
-    picked, records = small_records(dataset)
+    plan = stores_.widened(archive.load_plan(dataset))
+    preferred = {str(rid) for slot in plan.values() for rid in slot.get("evidence") or []}
+    picked, records = small_records(dataset, preferred)
+    selected = {str(record["id"]) for record in records}
     path = STORES / size / "small-slice.json"
     body = {
         "units": [unit["id"] for unit in picked],
         "records": [record["id"] for record in records],
+        "dev_keys": len(plan),
+        "dev_keys_all_evidence": sum(
+            bool(slot.get("evidence")) and set(map(str, slot.get("evidence") or [])) <= selected
+            for slot in plan.values()
+        ),
         "corpus": corpus["corpus"],
         "corpus_md5": corpus["md5"],
     }
@@ -400,6 +410,24 @@ def small_slice(dataset: Path, size: str) -> tuple[list[dict[str, Any]], list[di
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(body, ensure_ascii=False, indent=1) + "\n")
     return picked, records, body
+
+
+def units_from_small_slice(dataset: Path, size: str, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Read the frozen small selection so every small store loads the same units."""
+    from wcatbench.pipeline.memory_r3_rivals import corpus_target
+
+    corpus = corpus_target(dataset, size)
+    path = STORES / size / "small-slice.json"
+    if not path.exists():
+        raise PermanentError(f"small slice is missing at {path}")
+    saved = json.loads(path.read_text())
+    if saved.get("corpus_md5") != corpus["md5"]:
+        raise PermanentError(f"{path}: corpus md5 differs from the current frozen corpus")
+    by_id = {unit["id"]: unit for unit in units(records)}
+    wanted = [str(unit) for unit in saved.get("units") or []]
+    if len(wanted) != len(set(wanted)) or set(wanted) - by_id.keys():
+        raise PermanentError(f"{path}: unit ids do not match the current corpus")
+    return [by_id[unit] for unit in wanted]
 
 
 def slice_provenance(dataset: Path, size: str, native: Path) -> dict[str, Any]:
@@ -529,21 +557,83 @@ def native_inputs(units_: list[dict[str, Any]], entries: list[dict[str, Any]]) -
 
 
 def store_check(records: list[dict[str, Any]], items: list[str]) -> dict[str, Any]:
-    """Record the fields a small store actually retained, rather than trusting its input ledger."""
+    """Check record values, allowing stores to rewrite the harness's presentation."""
+    from wcatbench.pipeline import memory_r3_stores as stores_
     from wcatbench.pipeline import setup_gates as setup_
 
     text = "\n".join(setup_.normalise(item) for item in items)
     rows = []
     for record in records:
-        wanted = [str(record.get("text") or ""), record.get("timestamp", "")[:10], *fields(record)]
-        wanted = [value for value in wanted if value.strip()]
-        missing = [value for value in wanted if setup_.normalise(value) not in text]
-        rows.append({"id": record["id"], "given": wanted, "found": not missing, "missing": missing})
+        missing: list[dict[str, str]] = []
+        sentences = [
+            setup_.normalise(part)
+            for part in re.split(r"(?<=[.!?])\s+|\n+", str(record.get("text") or ""))
+            if len(part.strip()) >= 20
+        ]
+        hits = sum(sentence in text for sentence in sentences)
+        text_share = hits / len(sentences) if sentences else None
+        if text_share is not None and text_share < 0.9:
+            missing.append({"type": "text", "value": f"{hits}/{len(sentences)} sentences"})
+        stamp = record.get("timestamp")
+        if stamp:
+            local_date = datetime.fromisoformat(str(stamp)).astimezone(LONDON).date().isoformat()
+            if not any(setup_.normalise(form) in text for form in stores_.written_forms(local_date)):
+                missing.append({"type": "date", "value": local_date})
+        for kind, value, forms in record_field_values(record):
+            if not any(setup_.normalise(form) in text for form in forms):
+                missing.append({"type": kind, "value": value})
+        rows.append(
+            {
+                "id": record["id"],
+                "text_share": round(text_share, 3) if text_share is not None else None,
+                "found": not missing,
+                "missing": missing,
+            }
+        )
     return {
         "records_given": len(records),
         "records_found": sum(row["found"] for row in rows),
         "records": rows,
     }
+
+
+def record_field_values(record: dict[str, Any]) -> list[tuple[str, str, list[str]]]:
+    """Values a native record exposes apart from its prose and timestamp."""
+    from wcatbench.pipeline import memory_r3_stores as stores_
+
+    meta = record.get("metadata") or {}
+    values: list[tuple[str, str, list[str]]] = []
+
+    def add(kind: str, value: Any, forms: list[str] | None = None) -> None:
+        value = str(value or "").strip()
+        if value:
+            values.append((kind, value, forms or [value]))
+
+    kind = record.get("kind")
+    if kind == "payment":
+        add("amount", meta.get("amount"), stores_.written_forms(str(meta.get("amount") or "")))
+        add("currency", meta.get("currency"))
+        add("counterparty", meta.get("counterparty"))
+        add("reference", meta.get("reference"))
+    if kind in {"call", "transcript"}:
+        add("counterparty", meta.get("counterparty"))
+        add("duration_min", int(int(meta.get("duration_s") or 0) / 60) if meta.get("duration_s") else "")
+    if kind == "calendar":
+        add("title", meta.get("title"))
+        add("location", meta.get("location"))
+        for attendee in meta.get("attendees") or []:
+            add("attendee", attendee)
+        add("duration_min", meta.get("duration_min"))
+        add("status", meta.get("status"))
+    if kind == "task":
+        add("title", meta.get("title"))
+        add("status", meta.get("status"))
+        for comment in meta.get("comments") or []:
+            if isinstance(comment, dict):
+                add("comment", comment.get("text"))
+    if kind == "document":
+        add("document_title", meta.get("title"))
+    return values
 
 
 def archive_store_check(native: Path, archive_root: Path, records: list[dict[str, Any]]) -> dict[str, Any]:

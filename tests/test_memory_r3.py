@@ -1072,6 +1072,63 @@ def describe_rivals():
         assert not checked["records"][0]["missing"]
         assert not r3.store_check([item], ["CARD PAYMENT"])["records"][0]["found"]
 
+    def it_checks_small_store_values_without_requiring_the_harness_rendering():
+        payment = record("payment", "Bank", "Fernley paid the rent from the household account.", "payment") | {
+            "timestamp": "2024-12-10T09:00:00+00:00",
+            "metadata": {
+                "amount": "1450.00",
+                "currency": "GBP",
+                "counterparty": "Fernley & Co Lettings",
+                "reference": "RENT-12",
+            },
+        }
+        event = record("event", "Calendar", "The team will discuss the budget before the meeting.", "calendar") | {
+            "timestamp": "2024-12-10T10:00:00+00:00",
+            "metadata": {
+                "title": "Budget review",
+                "location": "Meeting Room",
+                "attendees": ["Ada Lovelace"],
+                "duration_min": 30,
+                "status": "CONFIRMED",
+            },
+        }
+        document = record("document", "Files", "The proposal explains the revised schedule in detail.", "document") | {
+            "timestamp": "2024-12-10T11:00:00+00:00",
+            "metadata": {"title": "Revised schedule"},
+        }
+        message = record("message", "Ada", "Please bring the printed agenda for our review tomorrow.", "message") | {
+            "timestamp": "2024-12-10T12:00:00+00:00"
+        }
+        stored = [
+            "On 10 December 2024, Fernley & Co Lettings received GBP 1,450.00, ref RENT-12. "
+            "Fernley paid the rent from the household account.",
+            "Budget review is confirmed for 10/12/2024 in Meeting Room with Ada Lovelace. It lasts 30 minutes. "
+            "The team will discuss the budget before the meeting.",
+            "Revised schedule, dated Dec 10. The proposal explains the revised schedule in detail.",
+            "2024-12-10T12:00:00Z: Please bring the printed agenda for our review tomorrow.",
+        ]
+        checked = r3.store_check([payment, event, document, message], stored)
+        assert checked["records_found"] == 4
+        assert all(row["text_share"] == 1.0 for row in checked["records"])
+        missing = r3.store_check([payment], [stored[0].replace("RENT-12", "")])["records"][0]
+        assert missing["found"] is False
+        assert {value["type"] for value in missing["missing"]} == {"reference"}
+
+    def it_prefers_dev_evidence_in_the_frozen_small_slice(
+        world: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        dataset = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
+        monkeypatch.setattr(r3, "STORES", tmp_path / "stores")
+        monkeypatch.setattr(rivals, "FINAL_DATA", tmp_path / "data")
+        digest = hashlib.md5(world["corpus"].read_bytes(), usedforsecurity=False).hexdigest()
+        (tmp_path / "data" / "READY.json").write_text(json.dumps({"md5": {"corpus/1x/corpus.jsonl": digest}}))
+        units, records, frozen = r3.small_slice(dataset, "1x")
+        preferred = {rid for slot in stores_.widened(stores_.load_plan(dataset)).values() for rid in slot["evidence"]}
+        assert {rid for unit in units for rid in unit["records"]} & preferred
+        assert frozen["dev_keys_all_evidence"] > 0
+        assert r3.units_from_small_slice(dataset, "1x", rivals.archive.load(dataset)) == units
+        assert {record["id"] for record in records} == set(frozen["records"])
+
     def it_labels_a_small_coverage_miss_as_a_loader_failure_when_all_evidence_is_selected(
         world: dict[str, Path], tmp_path: Path
     ):

@@ -396,10 +396,16 @@ SMALL_UNITS = 15
 SMALL_SUFFIX = "-small"
 
 
-def small_units(units: list[dict[str, Any]], n: int = SMALL_UNITS) -> list[dict[str, Any]]:
+def small_units(
+    units: list[dict[str, Any]], n: int = SMALL_UNITS, prefer: set[str] | None = None
+) -> list[dict[str, Any]]:
+    """Pick broadly across kinds, bringing units with dev-key evidence forward within each kind."""
     by_kind: dict[str, list[dict[str, Any]]] = {}
     for unit in units:
         by_kind.setdefault(str(unit["metadata"]["kind"]), []).append(unit)
+    preferred = prefer or set()
+    for kind, grouped in by_kind.items():
+        by_kind[kind] = sorted(grouped, key=lambda unit: not bool(preferred & set(unit["records"])))
     picked: list[dict[str, Any]] = []
     depth = 0
     while len(picked) < n and any(len(v) > depth for v in by_kind.values()):
@@ -411,9 +417,20 @@ def small_units(units: list[dict[str, Any]], n: int = SMALL_UNITS) -> list[dict[
 
 def mem0_build(dataset: Path, folder: Path, row: str, small: bool = False) -> R3Mem0Build:
     """`small`: the small load under its own user (`…-small`), so a problem found in it never reaches the store."""
-    if small and folder.is_relative_to(r3.STORES):
-        r3.small_slice(dataset, (dataset / "corpus.jsonl").resolve().parent.name)
-    units_of = (lambda records: small_units(r3.units(records))) if small else r3.units
+    units_of = r3.units
+    if small:
+        size = (dataset / "corpus.jsonl").resolve().parent.name
+        if folder.is_relative_to(r3.STORES):
+            r3.small_slice(dataset, size)
+
+            def units_of(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+                return r3.units_from_small_slice(dataset, size, records)
+
+        else:
+
+            def units_of(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+                return small_units(r3.units(records))
+
     return R3Mem0Build(
         dataset,
         folder,
