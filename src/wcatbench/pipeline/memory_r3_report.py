@@ -173,6 +173,54 @@ def split_scores(
     return out
 
 
+def wilson(right: int, n: int, z: float = 1.959964) -> list[float]:
+    """The Wilson 95% interval of a share."""
+    if not n:
+        return [0.0, 0.0]
+    share = right / n
+    centre = (share + z * z / (2 * n)) / (1 + z * z / n)
+    half = z * math.sqrt(share * (1 - share) / n + z * z / (4 * n * n)) / (1 + z * z / n)
+    return [round(max(0.0, centre - half), 4), round(min(1.0, centre + half), 4)]
+
+
+def intervals(
+    scored: dict[Key, bool], questions: Iterable[str], rows: list[str], resamples: int = 10_000, seed: int = 20261205
+) -> dict[str, Any]:
+    """Per row the share right with its Wilson 95% interval; per pair of rows the paired difference on the same
+    questions with a bootstrap 95% interval over questions (fixed seed), and how often only one of them was right.
+    The gap and its interval are the result; no row is called "not significant" (owner, 2026-12-05)."""
+    asked = sorted(questions)
+    per_row: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        right = sum(scored.get((row, q), False) for q in asked)
+        per_row[row] = {
+            "n": len(asked),
+            "right": right,
+            "share": round(right / len(asked), 4) if asked else 0.0,
+            "wilson_95": wilson(right, len(asked)),
+        }
+    pairs = {}
+    rng = random.Random(seed)  # noqa: S311  # nosec B311
+    for i, first in enumerate(rows):
+        for second in rows[i + 1 :]:
+            diffs = [int(scored.get((first, q), False)) - int(scored.get((second, q), False)) for q in asked]
+            means = (
+                sorted(sum(rng.choice(diffs) for _ in diffs) / len(diffs) for _ in range(resamples)) if diffs else []
+            )
+            pairs[f"{first} - {second}"] = {
+                "n": len(asked),
+                "difference": round(sum(diffs) / len(diffs), 4) if diffs else 0.0,
+                "bootstrap_95": [round(means[int(0.025 * resamples)], 4), round(means[int(0.975 * resamples) - 1], 4)]
+                if means
+                else [0.0, 0.0],
+                f"only_{first}_right": diffs.count(1),
+                f"only_{second}_right": diffs.count(-1),
+                "resamples": resamples,
+                "seed": seed,
+            }
+    return {"rows": per_row, "pairs": pairs}
+
+
 def session_metrics(results: list[dict[str, Any]], rows: list[str]) -> dict[str, Any]:
     """Per session and per row (mean and median): wall time, memory calls (transcript count) and all tool calls,
     tokens, and what the memory calls returned and cost in time (owner, 2026-12-05)."""

@@ -1083,6 +1083,20 @@ def describe_dry_stage():
 
 
 def describe_scoring():
+    def it_reports_wilson_intervals_and_a_paired_bootstrap_difference():
+        scored = {("a", f"q{i}"): i < 6 for i in range(10)} | {("b", f"q{i}"): i < 3 or i == 9 for i in range(10)}
+        out = report3.intervals(scored, [f"q{i}" for i in range(10)], ["a", "b"], resamples=2000)
+        assert out["rows"]["a"]["share"] == 0.6
+        low, high = out["rows"]["a"]["wilson_95"]
+        assert 0.31 < low < 0.32
+        assert 0.83 < high < 0.84
+        pair = out["pairs"]["a - b"]
+        assert pair["difference"] == 0.2
+        assert pair["only_a_right"] == 3
+        assert pair["only_b_right"] == 1
+        assert pair["bootstrap_95"][0] < 0.2 < pair["bootstrap_95"][1]
+        assert report3.intervals(scored, [f"q{i}" for i in range(10)], ["a", "b"], resamples=2000) == out
+
     def it_reports_per_session_metrics_with_row_mean_and_median():
         def session(question: str, seconds: float, memory: int) -> dict[str, Any]:
             return {

@@ -367,6 +367,10 @@ def stage(args: argparse.Namespace, agent_: Any = None, judge: Any = None) -> in
     tables: dict[str, Any] = {
         "splits": report3.split_scores(results, scored, answerable, rows, wrong=report3.confidently_wrong([verdicts])),
         "judge_splits": len(report3.splits(verdicts)),
+        "intervals": {
+            "answerable": report3.intervals(scored, answerable, [r for r in rows if r3.ROWS[r].kind != "idk"]),
+            "all": report3.intervals(scored, questions, [r for r in rows if r3.ROWS[r].kind != "idk"]),
+        },
         "mean_correct": {f"{r}|{q}": v for (r, q), v in sorted(report3.mean_correct([verdicts]).items()) if r in rows},
         "planted": report3.planted_pass(verdicts, judge3.PLANTED_ROW),
         "stale_given": report3.stale_given(verdicts, rows),
@@ -384,6 +388,7 @@ def stage(args: argparse.Namespace, agent_: Any = None, judge: Any = None) -> in
             "judge": "value" if value_only else "full",
             "wcat_store": str(round_.wcat_root),
         },
+        "label": getattr(args, "label", "") or "",
         "keys": {
             "version": getattr(args, "keys", "") or "pre-registered",
             **{n: hashlib.md5((round_.dataset / n).read_bytes()).hexdigest() for n in ("key.json", "keys.json")},  # noqa: S324  # nosec B324
@@ -490,6 +495,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-judge", action="store_true", help="stage: run the sessions, stop before the judges")
     parser.add_argument("--keys", default="", help="stage: a later key version of the set, `latest` (KEYS-LATEST)")
     parser.add_argument("--prompt", choices=("a", "b"), default="a", help="stage: b = no answer-form line (pilot)")
+    parser.add_argument("--label", default="", help="stage: the test's label for tables.json and the page")
     parser.add_argument(
         "--judge-mode", choices=("full", "value"), default="full", help="stage: value = the value only (pilot)"
     )
