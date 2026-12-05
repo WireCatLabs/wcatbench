@@ -464,13 +464,14 @@ def stage(args: argparse.Namespace, agent_: Any = None, judge: Any = None) -> in
 
 def pool(args: argparse.Namespace) -> int:
     """One table over several judged stages of the same condition (`--stages heldout-1/batch-1-b,heldout-2/…`,
-    `--name main-b`): the per-set tables stay, this adds runs/v3/<size>/<name>/tables.json (lead, 2026-12-05)."""
+    `--name main-b`): the per-set tables stay, this adds runs/v3/<size>/<name>/tables.json (lead, 2026-12-05). List
+    each set's first judging before any joint re-judge: the first stage that judged a session holds its verdict."""
     base = r3.RUNS / args.size
     sets = [base / s for s in args.stages.split(",") if s]
     tables = [json.loads((s / "tables.json").read_text()) for s in sets]
     # A key line (--score-into) keeps its stage's sessions, and so its results, one folder up.
     found = [s / "results.jsonl" if (s / "results.jsonl").exists() else s.parent / "results.jsonl" for s in sets]
-    results = [json.loads(line) for path in found for line in path.read_text().splitlines() if line]
+    results = [[json.loads(line) for line in path.read_text().splitlines() if line] for path in found]
     pooled = report3.pooled(tables, results, [str(s.relative_to(base)) for s in sets])
     into = base / args.name
     into.mkdir(parents=True, exist_ok=True)

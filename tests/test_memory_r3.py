@@ -1288,7 +1288,7 @@ def describe_scoring():
         first = table(["q1", "q2"], {"q1": True, "q2": False})
         second = table(["q3"], {"q3": True})
         results = [{"row": "a", "question": q, "seconds": 10} for q in ("q1", "q2", "q3")]
-        out = report3.pooled([first, second], results, ["s1", "s2"])
+        out = report3.pooled([first, second], [results[:2], results[2:]], ["s1", "s2"])
         assert out["intervals"]["answerable"]["rows"]["a"]["right"] == 2
         assert out["intervals"]["answerable"]["rows"]["a"]["n"] == 3
         assert out["splits"]["a"]["answerable"] == {"n": 3, "right": 2}
@@ -1296,8 +1296,30 @@ def describe_scoring():
         assert out["planted"] == {"claude": {"n": 4, "passed": 4}}
         assert out["judge_splits"] == 2
         assert out["metrics"]["rows"]["a"]["wall_seconds"]["median"] == 10
-        with pytest.raises(ValueError, match="two pooled sets"):
-            report3.pooled([first, first], results, ["s1", "s1"])
+        with pytest.raises(ValueError, match="owns no session"):
+            report3.pooled([first, first], [results[:2], results[:2]], ["s1", "s1"])
+
+    def it_keeps_each_sessions_first_verdict_and_reports_the_rejudge_as_stability():
+        first = {
+            "questions": ["q1", "q2"],
+            "answerable": ["q1", "q2"],
+            "scored": {"a|q1": True, "a|q2": False},
+            "splits": {"a": {"answerable": {"n": 2, "right": 1}}},
+        }
+        joint = {
+            "questions": ["q1", "q2"],
+            "answerable": ["q1", "q2"],
+            "scored": {"a|q1": False, "a|q2": False, "b|q1": True, "b|q2": True},
+            "splits": {"a": {"answerable": {"n": 2, "right": 0}}, "b": {"answerable": {"n": 2, "right": 2}}},
+        }
+        sessions = [{"row": r, "question": q, "seconds": 5} for r in ("a", "b") for q in ("q1", "q2")]
+        out = report3.pooled([first, joint], [sessions[:2], sessions], ["first", "joint"])
+        assert out["intervals"]["answerable"]["rows"]["a"]["right"] == 1
+        assert out["intervals"]["answerable"]["rows"]["b"]["right"] == 2
+        assert out["splits"]["a"]["answerable"] == {"n": 2, "right": 1}
+        assert out["judge_stability"] == {"a": {"sessions": 2, "changed": 1, "share_changed": 0.5}}
+        assert [s["owns"] for s in out["pooled_from"]] == [["a"], ["b"]]
+        assert len(out["metrics"]["sessions"]["a"]) == 2
 
     def it_reports_wilson_intervals_and_a_paired_bootstrap_difference():
         scored = {("a", f"q{i}"): i < 6 for i in range(10)} | {("b", f"q{i}"): i < 3 or i == 9 for i in range(10)}

@@ -415,31 +415,60 @@ def _summed(items: list[dict[str, Any]]) -> dict[str, Any]:
     return out
 
 
-def pooled(tables: list[dict[str, Any]], results: list[dict[str, Any]], names: list[str]) -> dict[str, Any]:
+CANONICAL_RULE = (
+    "one canonical verdict per session: its first completed judging, after third reads (the first pooled stage that "
+    "judged it); a later blind re-judge of the same session (a joint sheet) only feeds judge_stability (lead, "
+    "2026-12-05)"
+)
+
+
+def pooled(tables: list[dict[str, Any]], results: list[list[dict[str, Any]]], names: list[str]) -> dict[str, Any]:
     """One condition's judged stages as one table: scores, intervals and the paired bootstrap over every question,
-    the stage table and the counts summed, the session metrics over every session. Question ids never repeat across
-    sets (an error otherwise)."""
-    seen: set[str] = set()
-    for table in tables:
-        overlap = seen & set(table["questions"])
-        if overlap:
-            raise ValueError(f"a question in two pooled sets: {sorted(overlap)[:3]}")
-        seen |= set(table["questions"])
-    scored = {
-        (key.split("|", 1)[0], key.split("|", 1)[1]): bool(v) for table in tables for key, v in table["scored"].items()
-    }
+    the stage table and the counts summed, the session metrics over every session. `results` holds each stage's
+    sessions. A session judged in two stages counts once, from the first stage listed (CANONICAL_RULE); a row's
+    counts come only from the stages that own it. A stage that owns no row is refused."""
+    owner: dict[tuple[str, str], int] = {}
+    stability: dict[str, dict[str, int]] = defaultdict(lambda: {"sessions": 0, "changed": 0})
+    for i, table in enumerate(tables):
+        for key, value in table["scored"].items():
+            row, qid = key.split("|", 1)
+            if (row, qid) not in owner:
+                owner[(row, qid)] = i
+                continue
+            first = tables[owner[(row, qid)]]["scored"][key]
+            stability[row]["sessions"] += 1
+            stability[row]["changed"] += int(bool(first) != bool(value))
+    owned = {i: {row for (row, _), j in owner.items() if j == i} for i in range(len(tables))}
+    for i, name in enumerate(names):
+        if not owned[i]:
+            raise ValueError(f"{name} owns no session: every one was judged in an earlier pooled stage")
+    scored = {key: bool(tables[i]["scored"][f"{key[0]}|{key[1]}"]) for key, i in owner.items()}
     rows = sorted({row for row, _ in scored})
     answerable = {q for table in tables for q in table["answerable"]}
     asked = {q for table in tables for q in table["questions"]}
 
     def by_row(name: str) -> dict[str, Any]:
-        return {row: _summed([t[name][row] for t in tables if row in t.get(name, {})]) for row in rows}
+        return {
+            row: _summed([t[name][row] for i, t in enumerate(tables) if row in owned[i] and row in t.get(name, {})])
+            for row in rows
+        }
 
+    sessions = [r for i, rs in enumerate(results) for r in rs if owner.get((r["row"], r["question"])) == i]
     return {
         "pooled_from": [
-            {"stage": name, "label": t.get("label"), "keys": t.get("keys"), "mode": t.get("mode")}
-            for name, t in zip(names, tables, strict=True)
+            {
+                "stage": name,
+                "label": t.get("label"),
+                "keys": t.get("keys"),
+                "mode": t.get("mode"),
+                "owns": sorted(owned[i]),
+            }
+            for i, (name, t) in enumerate(zip(names, tables, strict=True))
         ],
+        "canonical": CANONICAL_RULE,
+        "judge_stability": {
+            row: s | {"share_changed": round(s["changed"] / s["sessions"], 3)} for row, s in sorted(stability.items())
+        },
         "answerable": sorted(answerable),
         "splits": by_row("splits"),
         "intervals": {
@@ -450,7 +479,7 @@ def pooled(tables: list[dict[str, Any]], results: list[dict[str, Any]], names: l
         "stale_given": by_row("stale_given"),
         "judge_splits": sum(int(t.get("judge_splits") or 0) for t in tables),
         "planted": _summed([t.get("planted") or {} for t in tables]),
-        "metrics": session_metrics([r for r in results if r["row"] in rows], rows),
+        "metrics": session_metrics(sessions, rows),
     }
 
 
