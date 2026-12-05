@@ -431,7 +431,9 @@ def describe_secondary_tables():
         row = r3.ROWS["mempalace-md"]
         tools = round_.tools(row, tmp_path / "run" / "trials" / "mempalace-md" / "q1")
         store = r3.STORES / "1x" / "mempalace-md"
-        assert (store, "/data/mempalace-md") in tools.overlays
+        assert (store / "home", "/data/mempalace-md/home") in tools.overlays
+        assert (store / "raw", "/data/mempalace-md/raw") in tools.overlays
+        assert not [inside for _, inside in tools.overlays if inside == "/data/mempalace-md"]
         assert r3.VIEWS["mp-md"].roots[0] == "/data/mempalace-md"
         assert (mp.venv, str(mp.venv)) in tools.read_only_at
         assert (round_.rival_bin(), r3.RIVAL_BIN_INSIDE) in tools.read_only_at

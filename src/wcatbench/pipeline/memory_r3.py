@@ -171,6 +171,7 @@ RIVAL_BIN_INSIDE = "/opt/rival-bin"
 # A rival's store mounts at /data/<store>, as a user who installed it there: at its host path `bm project list`
 # printed /home/leemour/.cache/wcat-bench2/..., which the leak gate rejects (rivals pilot, 2026-12-05).
 RIVAL_STORE_INSIDE = "/data"
+RIVAL_STORE_PARTS = ("home", "raw")
 LOCAL_TOOLS = TOOLS / "r3-more"
 TELEMETRY_OFF = (("ORT_DISABLE_TELEMETRY", "1"), ("HF_HUB_DISABLE_TELEMETRY", "1"), ("DO_NOT_TRACK", "1"))
 BM_VENV = LOCAL_TOOLS / "bm-1.0.0" / "venv"
@@ -1493,8 +1494,13 @@ class R3Round(R2Round):
                     (rival.python, str(rival.python)),
                     (self.rival_bin(), RIVAL_BIN_INSIDE),
                 ),
-                # Overlays: the CLI's reads write its logs, WAL and locks; they vanish with the session.
-                overlays=(*tools.overlays, (store, rival.inside), *((c, str(c)) for c in rival.caches)),
+                # Overlays: the CLI's reads write its logs, WAL and locks; they vanish with the session. Only the
+                # store's home and raw files: beside them lie the build's records, and coverage.json holds key values.
+                overlays=(
+                    *tools.overlays,
+                    *((store / part, f"{rival.inside}/{part}") for part in RIVAL_STORE_PARTS),
+                    *((c, str(c)) for c in rival.caches),
+                ),
                 env=tools.env | dict(TELEMETRY_OFF),
             )
         return tools
