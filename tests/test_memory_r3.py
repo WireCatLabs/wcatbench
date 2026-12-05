@@ -630,6 +630,26 @@ def describe_sg_store():
         store = setup_.Exported(["sat 3rd", "12,550", "58.84"], "rows")
         assert all(k["hit"] for k in setup_.coverage(found, store) if k["checkable"])
 
+    def it_matches_a_mem0_store_per_unit_from_its_export(
+        world: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        dataset = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
+        records = rivals.archive.load(dataset)
+        memories = [
+            {"memory": r3.context_text(r), "metadata": {"rid": stores_.unit_ids(records)[str(r["id"])]}}
+            for r in records
+        ]
+        monkeypatch.setattr(stores_, "mem0_memories", lambda user, account: memories)
+        round_ = SimpleNamespace(dataset=dataset, size="1x", stores=tmp_path / "stores")
+        (tmp_path / "stores" / "mem0-default").mkdir(parents=True)
+        (tmp_path / "stores" / "mem0-default" / "build.json").write_text(json.dumps({"user": "u", "complete": True}))
+        config = setup_.GateConfig.load(REPO / "configs" / "rounds" / "memory-r3-setup-gates.json")
+        stores_.sg_store(round_, ["mem0-default"], config, tmp_path / "sg", False, user_of=lambda row: ("u", "a"))
+        written = json.loads((tmp_path / "sg" / "mem0-default.json").read_text())
+        assert "matched per evidence unit" in written["gates"]["coverage"]["detail"]
+        assert written["gates"]["coverage"]["ok"]
+        assert (tmp_path / "stores" / "mem0-default" / stores_.MEM0_EXPORT).exists()
+
     def it_reports_what_the_curated_bank_holds_without_its_sources(world: dict[str, Path], tmp_path: Path):
         dataset = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
         (tmp_path / "bank" / "memory-bank").mkdir(parents=True)
@@ -1029,8 +1049,12 @@ class FakeMem0:
         self.sent = 0
         self.api = self
         self.status, self.raw, self.model, self.fail_once = status, raw, model, fail_once
+        self.refuse = False
 
     def request(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        if path == "/v3/memories/add/" and self.refuse:
+            self.sent += 1
+            raise TransientError("POST /v3/memories/add/ -> HTTP 429")
         if path == "/v3/memories/add/":
             rid = (body or {})["metadata"]["rid"]
             first = all(a["metadata"]["rid"] != rid for a in self.adds)
@@ -1232,6 +1256,26 @@ def describe_mem0_cost_pilot():
         assert again.start == 0.0
         with pytest.raises(PermanentError, match="cap"):
             again.check(units[:1])
+        # A spend read that lags (still 0): the estimate for the adds sent is the floor.
+        monkeypatch.setattr(rivals, "SPEND_STEP", 1)
+        lagging = FakeMem0()
+        slow_read = paid_build(dataset, tmp_path / "lag", lagging, monkeypatch, limit=6)
+        cap = (sum(chars[:3]) + chars[3] / 2) * per_char
+        slow_read.guard = rivals.SpendGuard(cap, per_char, tmp_path / "lag", read=lambda: 0.0, poll=0)
+        with pytest.raises(PermanentError, match="cap"):
+            slow_read.build()
+        assert lagging.sent == 3
+
+    def it_stops_when_mem0_refuses_adds_at_once(
+        world: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        dataset = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
+        monkeypatch.setattr(rivals, "SPEND_STEP", 2)
+        fake = FakeMem0()
+        fake.refuse = True
+        with pytest.raises(PermanentError, match="refused"):
+            paid_build(dataset, tmp_path / "m", fake, monkeypatch, limit=6).build()
+        assert fake.sent == 2
 
     def it_waits_for_every_add_retries_failed_ones_and_resumes_only_what_is_missing(
         world: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch

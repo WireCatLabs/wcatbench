@@ -81,17 +81,19 @@ class SpendGuard:
             path.write_text(json.dumps({"usage": self.start, "at": datetime.now(UTC).isoformat()}))
         self.spent = 0.0
 
-    def check(self, batch: list[dict[str, Any]], unprocessed_chars: int = 0) -> None:
+    def check(self, batch: list[dict[str, Any]], sent_chars: int = 0) -> None:
+        """`sent_chars`: every add accepted so far (status.csv, retries counted). OpenRouter books a call's cost
+        some time after it, so the estimate for them is the floor while the read lags."""
         self.spent = self.read() - self.start
-        pending = unprocessed_chars * self.usd_per_char
-        committed = self.spent + pending
+        pending = sent_chars * self.usd_per_char
+        committed = max(self.spent, pending)
         nxt = sum(add_chars(u) for u in batch) * self.usd_per_char
         go = committed + nxt <= self.cap
         new = not self.log.exists()
         with self.log.open("a", newline="") as handle:
             writer = csv.writer(handle)
             if new:
-                writer.writerow(["time", "spent_usd", "unprocessed_usd", "next_batch_usd", "cap_usd", "go"])
+                writer.writerow(["time", "spent_usd", "estimate_sent_usd", "next_batch_usd", "cap_usd", "go"])
             row = [f"{self.spent:.4f}", f"{pending:.4f}", f"{nxt:.4f}", self.cap, go]
             writer.writerow([datetime.now(UTC).isoformat(), *row])
         logger.info(
@@ -221,6 +223,23 @@ class R3Mem0Build(mem0_.Mem0Build):
             raise PermanentError(f"{self.folder} belongs to {json.loads(path.read_text())}, not {mine}")
         path.write_text(json.dumps(mine))
 
+    def rows(self) -> list[dict[str, str]]:
+        path = self.folder / "status.csv"
+        return list(csv.DictReader(path.read_text().splitlines())) if path.exists() else []
+
+    def sent_chars(self, by_id: dict[str, dict[str, Any]]) -> int:
+        return sum(add_chars(by_id[r["id"]]) for r in self.rows() if r["status"] == "sent" and r["id"] in by_id)
+
+    def refused(self, batch: list[dict[str, Any]]) -> None:
+        """An add Mem0 refuses at once never reaches the event feed (smokes 2 to 6: "needs your own LLM key"): a
+        refusal on a key, credit or quota stops the build before the next batch."""
+        ids = {u["id"] for u in batch}
+        latest = {r["id"]: r for r in self.rows() if r["id"] in ids}
+        why = [r["detail"] for r in latest.values() if r["status"] != "sent"]
+        # Mem0 answers a plan refusal with HTTP 429 and the reason only in the body, which the client drops.
+        if any(mem0_.LIMIT_FAILURE.search(w) or "HTTP 429" in w for w in why):
+            raise PermanentError(f"Mem0 refused an add on a key, credit or quota; the build stops: {why[0][:300]}")
+
     def stop_on_limits(self, store: Mem0Store, failed: set[str], total: int) -> None:
         if not failed:
             return
@@ -248,9 +267,10 @@ class R3Mem0Build(mem0_.Mem0Build):
             for start in range(0, len(todo), SPEND_STEP):
                 batch = todo[start : start + SPEND_STEP]
                 if self.guard:
-                    self.guard.check(batch)
+                    self.guard.check(batch, self.sent_chars(by_id))
                 since = datetime.now(UTC) - MEM0_CLOCK_SLACK
                 self.send(store, batch)
+                self.refused(batch)
                 done = self.settle(store, {u["id"] for u in batch if self.status().get(u["id"]) == "sent"}, since=since)
                 failed |= {i for i, s in done.items() if s == "failed"}
                 self.stop_on_limits(store, failed, len(units))
@@ -261,10 +281,11 @@ class R3Mem0Build(mem0_.Mem0Build):
                 if not again:
                     break
                 if self.guard:
-                    self.guard.check(again)
+                    self.guard.check(again, self.sent_chars(by_id))
                 retried += len(again)
                 since = datetime.now(UTC) - MEM0_CLOCK_SLACK
                 self.send(store, again)
+                self.refused(again)
                 self.settle(store, {u["id"] for u in again if self.status().get(u["id"]) == "sent"}, since=since)
             final = self.states(store, ids)
             counts = {s: sum(v == s for v in final.values()) for s in sorted(set(final.values()))}

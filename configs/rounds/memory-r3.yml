@@ -137,9 +137,10 @@ amendments:
       The Mem0 1x extraction build's cap is 55 USD, up from 40: the realism rewrite (data/v3-rw) makes chats longer
       and the pilot projected 44 to 51 USD. Before the build, the cost is projected again on the corpus being built
       (the pilot's $ per character); over 55 the build does not start. During it, adds go in batches of 100 and the
-      next batch is sent only after Mem0 has processed the one before (review FIND-4), so the key's spend read
-      before it is real; the build stops before that spend plus the next batch's estimate would pass 55
-      (rivals.SpendGuard, spend-guard.csv). The spend at the start is kept in spend-start.json in the store folder,
+      next batch is sent only after Mem0 has processed the one before (review FIND-4). The build stops before the
+      committed spend (the larger of the key's spend read and the pilot's estimate for every add sent, retries
+      included, because OpenRouter books a cost after the call) plus the next batch's estimate would pass 55
+      (rivals.SpendGuard, spend-guard.csv). An add Mem0 refuses on a key, credit, quota or HTTP 429 stops it too. The spend at the start is kept in spend-start.json in the store folder,
       so a resumed build counts from the same start. It builds under the store's own user (mem0_user), never a pilot
       user. 10x still needs the owner's approval.
   - id: AM-4
