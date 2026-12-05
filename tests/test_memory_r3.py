@@ -1067,7 +1067,7 @@ def describe_mem0_cost_pilot():
     ):
         dataset = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
         root = tmp_path / "cost"
-        stores = {"luna": FakeMem0(), "dsflash": FakeMem0()}
+        stores = {"luna": FakeMem0(model="model luna"), "dsflash": FakeMem0(model="model dsflash")}
         # The key's spend: 0.002 USD per add any model extracted so far.
         monkeypatch.setattr(rivals, "openrouter_usage", lambda: 0.002 * sum(s.sent for s in stores.values()))
         for slug, store in stores.items():
@@ -1133,7 +1133,12 @@ def describe_mem0_cost_pilot():
     def it_stops_on_a_failed_extraction_raw_copies_or_another_model(world: dict[str, Path], tmp_path: Path):
         dataset = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
         for n, store in enumerate(
-            [FakeMem0(status="FAILED"), FakeMem0(raw=True), FakeMem0(model="deepseek/deepseek-v4.1-flash")]
+            [
+                FakeMem0(status="FAILED", model="gpt-6-luna"),
+                FakeMem0(raw=True, model="gpt-6-luna"),
+                FakeMem0(model="deepseek/deepseek-v4.1-flash"),
+                FakeMem0(),
+            ]
         ):
             with pytest.raises(PermanentError):
                 rivals.cost_smoke(dataset, tmp_path / f"c{n}", "luna", "openai/gpt-6-luna", store=store, poll=0)
@@ -1141,7 +1146,7 @@ def describe_mem0_cost_pilot():
         failed = json.loads((tmp_path / "c0" / "luna" / "smoke.json").read_text())
         assert "out of quota" in failed["problems"][0]
         good = FakeMem0(model="gpt-6-luna")
-        assert rivals.cost_smoke(dataset, tmp_path / "c3", "luna", "openai/gpt-6-luna", store=good, poll=0)["ok"]
+        assert rivals.cost_smoke(dataset, tmp_path / "c9", "luna", "openai/gpt-6-luna", store=good, poll=0)["ok"]
 
     def it_aborts_an_extraction_build_at_the_first_failed_add(world: dict[str, Path], tmp_path: Path):
         dataset = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")

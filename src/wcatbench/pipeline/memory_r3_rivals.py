@@ -524,6 +524,8 @@ def extraction_check(
     if memories and raw > len(memories) / 2:
         problems.append(f"{raw} of {len(memories)} memories are the text as sent, not extracted facts")
     problems += [f"the feed names model {n}, not {model}" for n in named if not same_model(n, model)]
+    if not named:
+        problems.append(f"neither the event feed nor the memories name a model: {model} is not confirmed")
     example: dict[str, Any] = {}
     for unit in units:
         own = [m for m in memories if str((m.get("metadata") or {}).get("rid")) == unit["id"]]
