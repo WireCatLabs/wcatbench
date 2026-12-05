@@ -124,6 +124,8 @@ MORE_TOOL_SENTENCE = {
 QMD_PREFIX = TOOLS / "r3-more" / "qmd-2.9.0"
 QMD_MODELS = TOOLS / "r3-more" / "qmd-cache"
 QMD_SKILL = QMD_PREFIX / "node_modules" / "@tobilu" / "qmd" / "skills" / "qmd"
+GPU_DEVICES = ("/dev/dri",)
+GPU_INFO = ("/sys/dev/char", "/sys/devices")
 QMD_INSIDE = "/opt/qmd"
 QMD_STORE_INSIDE = "/opt/qmd-store"
 QMD_CACHE_INSIDE = "/opt/qmd-cache"
@@ -1186,7 +1188,10 @@ class R3Round(R2Round):
         return folder
 
     def tools(self, row: Row, trial: Path) -> Any:
-        tools = super().tools(row, trial)
+        # Every row gets the machine's GPU, as a user's machine has it (GPU ruling, lead 2026-12-05): qmd's
+        # node-llama-cpp uses it through Vulkan; wcat, the bank and the ceiling hold no GPU code (checked: no
+        # /dev/dri or libvulkan reference in their installs). Sessions before the ruling ran without it.
+        tools = dataclasses.replace(super().tools(row, trial), devices=GPU_DEVICES, device_info=GPU_INFO)
         if row.name == "empty-store":
             tools = dataclasses.replace(tools, overlays=((self.empty_store(), r2.DB_INSIDE),))
         if row.kind == "qmd":

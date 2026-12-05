@@ -334,6 +334,11 @@ judges:
   #   3. every row rescored on that line (`stage --keys <line> --score-into key-review-final`): only the questions
   #      whose judged fields changed are judged again, with the same text, third reads and a pooled main-b line.
   # arbiter-d (624072a7, bank and ceiling only) is INTERIM: kept in key-review-d/, labelled so, never the final line.
+  # GPU (lead, 2026-12-05 18:3x, runbook: each contestant as it ships in the same environment): every session jail
+  # binds /dev/dri (--dev-bind-try) and reads /sys/dev/char and /sys/devices, for every row (memory_r3.GPU_DEVICES).
+  # Sessions before it (pilots, heldout-1 and heldout-2 for bank and ceiling, unans-1, the repeat run) ran without;
+  # wcat, the bank and the ceiling hold no GPU code (no /dev/dri or libvulkan reference in their installs). qmd query
+  # in the jail at load ~36: 204 s CPU only (rerank 195 s), 16 s with the iGPU (rerank 10 s).
   key_lines:
     interim: {arbiter: arbiter-d, key: key-latest-d.json c1c45bb8, keys: keys-latest-d.json 44f5521e, folder: key-review-d}
     final: {when: after every row has run, folder: key-review-final}

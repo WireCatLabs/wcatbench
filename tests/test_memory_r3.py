@@ -24,6 +24,7 @@ from typing import Any
 import pytest
 
 from wcatbench.core.errors import PermanentError, TransientError
+from wcatbench.core.jail import Jail
 from wcatbench.core.relay import Relay
 from wcatbench.core.types import Outcome, Usage
 from wcatbench.datasets.memory_r3 import runner as runner_
@@ -379,9 +380,9 @@ def describe_secondary_tables():
         assert copy.execute("SELECT path FROM store_collections").fetchall() == [("/opt/qmd-store/raw",)]
         copy.close()
         assert "/opt/qmd-store/raw" in (session / "home" / ".config" / "qmd" / "index.yml").read_text()
-        assert sqlite3.connect(built / "index.sqlite").execute("SELECT path FROM store_collections").fetchone() == (
-            str(built / "raw"),
-        )
+        original = sqlite3.connect(built / "index.sqlite")
+        assert original.execute("SELECT path FROM store_collections").fetchone() == (str(built / "raw"),)
+        original.close()
         assert (session, "/opt/qmd-store") in tools.overlays
         assert (prefix, "/opt/qmd") in tools.read_only_at
         assert tools.env["INDEX_PATH"] == "/opt/qmd-store/index.sqlite"
@@ -396,6 +397,13 @@ def describe_secondary_tables():
         )
         assert "qmd" in r3.install_shims(tmp_path / "shims", "/opt/x", {})
         assert r3.own_skill(row) == "qmd"
+        assert tools.devices == ("/dev/dri",)
+        assert "/sys/devices" in tools.device_info
+        ceiling = round_.tools(r3.ROWS["ceiling"], tmp_path / "run" / "trials" / "ceiling" / "q1")
+        assert ceiling.devices == ("/dev/dri",)
+        jail = Jail(devices=tools.devices, device_info=tools.device_info).command(["true"])
+        assert jail[jail.index("--dev-bind-try") :][:3] == ["--dev-bind-try", "/dev/dri", "/dev/dri"]
+        assert "--dev-bind-try" not in Jail().command(["true"])
         for each in r3.ROWS.values():
             assert isinstance(r3.own_skill(each), str)
             assert bool(r3.own_skill(each)) == each.skill

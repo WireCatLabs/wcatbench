@@ -81,6 +81,9 @@ class Tools:
     overlays: tuple[tuple[Path, str], ...] = ()
     # None: the jail shares the host network. A set: no network but the model's hosts and these (core/egress.py).
     egress: frozenset[str] | None = None
+    # Host devices and the /sys paths their drivers read (core/jail.py `devices`, `device_info`).
+    devices: tuple[str, ...] = ()
+    device_info: tuple[str, ...] = ()
 
 
 def interpreter_root(python: Path) -> Path:
@@ -191,6 +194,8 @@ class HermesAgent:
                 "PYTHONDONTWRITEBYTECODE": "1",
                 **tools.env,
             },
+            devices=tools.devices,
+            device_info=tools.device_info,
         )
 
     def session(self, prompt: str, workspace: Path, trial: Path, tools: Tools | None = None) -> SessionResult:

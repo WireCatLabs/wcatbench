@@ -45,6 +45,10 @@ class Jail:
     # A key or token: never on bwrap's command line, which every local user can read in /proc/<pid>/cmdline. It goes
     # in the environment of the bwrap process (`environ`), readable by its owner only, and bwrap passes it on.
     secret_env: dict[str, str] = field(default_factory=dict)
+    # Host devices passed through (--dev-bind-try), and read-only /sys paths a GPU driver reads to find them. Empty by
+    # default: round 2 and every session before memory-r3's GPU ruling ran without them.
+    devices: tuple[str, ...] = ()
+    device_info: tuple[str, ...] = ()
 
     def environ(self) -> dict[str, str]:
         """The environment to start bwrap with: only the secrets. Without them --clearenv empties it anyway."""
@@ -64,6 +68,10 @@ class Jail:
             args += ["--symlink", target, link]
         args += ["--symlink", "/run/systemd/resolve/stub-resolv.conf", "/etc/resolv.conf"]
         args += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--dir", INSIDE_HOME]  # nosec B108
+        for device in self.devices:
+            args += ["--dev-bind-try", device, device]
+        for path in self.device_info:
+            args += ["--ro-bind-try", path, path]
         for folder in self.read_only:
             args += ["--ro-bind", str(folder), str(folder)]
         for outside, inside in self.writable:
