@@ -887,7 +887,9 @@ def fake_judge(sheets: list[dict[str, Any]], into: Path) -> dict[str, list[dict[
 
 
 def describe_dry_stage():
-    def it_runs_a_pilot_with_the_as_of_line_and_writes_its_tables(world: dict[str, Path]):
+    def it_runs_a_pilot_with_the_as_of_line_and_writes_its_tables(
+        world: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+    ):
         round_py = round_script()
         r3.link_view(world["native"], r3.STORES / "1x" / "ceiling" / "archive")
         agent = FakeAgent()
@@ -908,6 +910,9 @@ def describe_dry_stage():
         assert tables["splits"]["trivial-idk"]["answerable"] == {"n": 1, "right": 0}
         assert tables["planted"]["claude"] == {"n": 4, "passed": 4}
         assert "load_start_1m" in tables["metrics"]["rows"]["ceiling"]
+        assert tables["width"] == {"workers": 5, "backoffs": []}
+        monkeypatch.setenv("WCATBENCH_R3_WORKERS", "8")
+        assert round_py.round_of(args, agent).workers == 8
         mapping = json.loads((folder / "blind-map.json").read_text())
         assert {r for letters in mapping.values() for r in letters.values()} >= {"planted-1", "planted-2"}
         assert set(tables["by_overlap"]["ceiling"]) == set(report3.OVERLAP_BUCKETS)

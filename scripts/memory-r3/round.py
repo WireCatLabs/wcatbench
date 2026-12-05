@@ -27,6 +27,7 @@ import argparse
 import csv
 import hashlib
 import json
+import os
 import random
 import subprocess  # nosec B404
 import sys
@@ -109,6 +110,9 @@ def round_of(args: argparse.Namespace, agent_: Any = None, run: Path | None = No
         native=r3.native_root(args.size, args.pilot),
         counter=count_.counter(judge3.R3Bank(dataset)),
         fresh=bool(getattr(args, "fresh", False)),
+        # Sessions at once (owner, 2026-12-05: the widest that Codex answers without a 429); the stage backs off by
+        # half on a quota refusal and logs it.
+        workers=int(os.environ.get("WCATBENCH_R3_WORKERS", "5")),
     )
 
 
@@ -360,6 +364,7 @@ def stage(args: argparse.Namespace, agent_: Any = None, judge: Any = None) -> in
         "sg_store": stored,
         "skills": r3.skill_problems(results),
         "metrics": report3.session_metrics(results, rows),
+        "width": {"workers": round_.workers, "backoffs": list(getattr(round_, "backoffs", []))},
     }
     config = setup_.GateConfig.load(GATES)
     if len(questions) <= config.pilot_questions:
