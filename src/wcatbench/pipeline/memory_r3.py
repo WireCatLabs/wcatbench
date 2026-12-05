@@ -22,6 +22,7 @@ import gzip
 import hashlib
 import html
 import json
+import mailbox
 import os
 import re
 import shutil
@@ -718,7 +719,24 @@ def file_text(path: Path) -> str:
             ["/usr/bin/pdftotext", "-layout", str(path), "-"], capture_output=True, text=True, check=True, timeout=60
         )
         return title_line(path) + done.stdout
+    if path.suffix == ".mbox":
+        # Mail bodies may be base64; a mail reader or `munpack` shows them decoded.
+        box = mailbox.mbox(path, create=False)
+        try:
+            return title_line(path) + "\n".join(mail_text(message) for message in box)
+        finally:
+            box.close()
     return title_line(path) + path.read_text(errors="replace")
+
+
+def mail_text(message: mailbox.mboxMessage) -> str:
+    parts = [f"{name}: {message.get(name, '')}" for name in ("From", "To", "Cc", "Date", "Subject")]
+    for part in message.walk():
+        if part.get_content_maintype() == "text":
+            payload = part.get_payload(decode=True)
+            if isinstance(payload, bytes):
+                parts.append(payload.decode(part.get_content_charset() or "utf-8", errors="replace"))
+    return "\n".join(parts)
 
 
 def title_line(path: Path) -> str:

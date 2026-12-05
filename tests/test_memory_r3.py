@@ -496,6 +496,13 @@ def describe_export_view():
         with zipfile.ZipFile(sheet, "w") as book:
             book.writestr("xl/sharedStrings.xml", "<sst><si><t>Gas &amp; boiler check</t></si></sst>")
             book.writestr("xl/worksheets/sheet1.xml", "<sheetData><c><v>1450</v></c></sheetData>")
+        box = mailbox.mbox(tmp_path / "All mail.mbox")
+        mail = email.message.EmailMessage()
+        mail["Subject"] = "Tenancy renewal"
+        mail.set_content("Monthly rent: £1,400 at Maple Mews", cte="base64")
+        box.add(mail)
+        box.close()
+        assert "Maple Mews" in r3.file_text(tmp_path / "All mail.mbox")
         text = r3.file_text(sheet)
         assert "Boiler service" in text
         assert "Gas & boiler check" in text
