@@ -1,21 +1,21 @@
-"""memory-r3 local rivals: qmd, Basic Memory and MemPalace over the native export, as each ships.
+"""memory-r3 local rivals: qmd, Basic Memory and MemPalace over a Markdown copy of the per-unit text Mem0 gets.
 
-Each tool gets its own copy of the files Memory Bank's raw/ gets (the native export without imports.json), never a
-hard link: Basic Memory writes frontmatter into the notes it indexes and MemPalace writes mempalace.yaml into the
-folder it mines, and a write through a shared inode would change the export every row reads. The export's digest is
-compared before and after every build.
-
-What a tool indexes is its own choice: qmd reads `**/*.md` by default, Basic Memory reads Markdown (other files become
-title-only entries), MemPalace's projects mode reads its own list of text extensions and its extract mode office
-documents. The row is named for what the store holds, counted per file extension from the store itself.
+Named choice (coordinator, 2026-12-05): qmd and Basic Memory read Markdown only, so the native files gave them 3 of 23
+files and measured the file format, not the tool. Every Markdown tool instead reads one .md per v3 unit, holding the
+text Mem0 adds for that unit (memory_r3.units: each record's shared rendering, memory_r3.context_text, AM-4) under a
+frontmatter with the unit's date, kind, source and authors, the metadata Mem0's add carries. The harness writes the
+folder once per size (`units-md`, `units-md-small` beside the stores) with a manifest of each file's record ids; each
+tool indexes its own copy, never a hard link: Basic Memory writes frontmatter into the notes it indexes and MemPalace
+writes mempalace.yaml into the folder it mines. The shared folder's digest is compared before and after every build.
 
 Coverage reads each tool's own index (qmd's content table, Basic Memory's note content, MemPalace's drawers), keyed by
-file path and mapped to record ids through imports.json, so a value counts only inside its own evidence records.
+file path and mapped to record ids through the manifest, so a value counts only inside its own evidence records.
 """
 
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import os
 import shutil
@@ -24,7 +24,7 @@ import subprocess  # nosec B404
 import time
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -35,6 +35,12 @@ from wcatbench.pipeline import memory_r3 as r3
 TOOLS = Path(os.environ.get("WCATBENCH_R3_LOCAL_TOOLS", str(r3.TOOLS / "r3-more")))
 VIEW = "raw"
 STEPS = "steps.csv"
+UNITS_MD = "units-md"
+MANIFEST = "manifest.json"
+FEED = (
+    "a Markdown copy of the per-unit text Mem0 gets: one .md per v3 unit, memory_r3.units' messages joined by a blank "
+    "line under a frontmatter of the unit's date, kind, source and authors (coordinator, 2026-12-05)"
+)
 
 
 @dataclass(frozen=True)
@@ -47,7 +53,6 @@ class LocalTool:
     env: Callable[[Path], dict[str, str]]
     build: Callable[[Path, Path], dict[str, Any]]
     export: Callable[[Path, Path], dict[str, str]]
-    notes: list[str] = field(default_factory=list)
 
 
 def base_env(root: Path) -> dict[str, str]:
@@ -84,22 +89,69 @@ def run(tool: LocalTool, root: Path, *argv: str, timeout: int = 12 * 3600) -> st
     return tail
 
 
-def copy_view(native: Path, into: Path) -> dict[str, Any]:
-    """The bank's raw/ file set (memory_r3.link_view's skip list) as an own copy; mtimes kept, since a document's
-    date is its mtime. Kept on a rerun when the export is unchanged, so a resumed build indexes the same files."""
+def unit_markdown(unit: dict[str, Any]) -> tuple[str, str]:
+    """A unit's file name and text. The frontmatter is plain YAML every tool reads; the body is exactly the messages
+    Mem0 adds for the unit, in order."""
+    meta = unit["metadata"]
+    head = {
+        "date": datetime.fromtimestamp(unit["timestamp"], UTC).isoformat(),
+        "kind": meta["kind"],
+        "source": meta["source"],
+        "authors": meta["authors"],
+    }
+    lines = ["---", *(f"{key}: {json.dumps(value, ensure_ascii=False)}" for key, value in head.items()), "---"]
+    body = "\n\n".join(str(message["content"]) for message in unit["messages"])
+    return f"{meta['kind']}/{meta['date']}-{unit['id']}.md", "\n".join(lines) + f"\n\n{body}\n"
+
+
+def units_folder(into: Path, units: list[dict[str, Any]], corpus_md5: str) -> Path:
+    """Write the shared Markdown folder once; reuse it while the corpus and the units are the same. Written beside
+    and renamed into place, so a crash never leaves a half folder that looks done."""
+    files = dict(unit_markdown(unit) for unit in units)
+    stamp = {
+        "corpus_md5": corpus_md5,
+        "units": len(units),
+        "sha256": hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest(),
+    }
+    manifest = into.parent / f"{into.name}.{MANIFEST}"
+    if into.exists() and manifest.exists():
+        saved = json.loads(manifest.read_text())
+        if saved.get("stamp") == stamp:
+            return into
+        raise PermanentError(f"{into} was written from other units: remove it and {manifest} after its stores")
+    partial = into.parent / f"{into.name}.partial"
+    if partial.exists():
+        shutil.rmtree(partial)
+    for name, text in files.items():
+        (partial / name).parent.mkdir(parents=True, exist_ok=True)
+        (partial / name).write_text(text)
+    names = {unit["id"]: unit_markdown(unit)[0] for unit in units}
+    body = {"stamp": stamp, "files": {names[unit["id"]]: unit["records"] for unit in units}, "feed": FEED}
+    manifest.write_text(json.dumps(body, ensure_ascii=False, indent=1))
+    partial.rename(into)
+    return into
+
+
+def manifest_of(folder: Path) -> dict[str, list[str]]:
+    data = json.loads((folder.parent / f"{folder.name}.{MANIFEST}").read_text())
+    return {str(name): [str(rid) for rid in rids] for name, rids in data["files"].items()}
+
+
+def copy_view(source: Path, into: Path) -> dict[str, Any]:
+    """An own copy of the shared folder; kept on a rerun when the source is unchanged, so a resumed build indexes the
+    same files."""
     stamp = into.parent / f"{into.name}.source.json"
-    current = {"digest": r3.tree_digest(native), "skip": sorted(r3.CEILING_SKIP)}
+    current = {"source": str(source), "digest": r3.tree_digest(source)}
     old = json.loads(stamp.read_text()) if stamp.exists() else {}
     if into.exists() and {key: old.get(key) for key in current} == current:
         return dict(old["counts"])
     if into.exists():
-        raise PermanentError(f"{into} holds an older copy of the export: remove {into.parent} and build again")
+        raise PermanentError(f"{into} holds an older copy: remove {into.parent} and build again")
     counts: Counter[str] = Counter()
-    for path in sorted(native.rglob("*")):
-        relative = path.relative_to(native)
-        if not path.is_file() or str(relative) in r3.CEILING_SKIP:
+    for path in sorted(source.rglob("*")):
+        if not path.is_file():
             continue
-        target = into / relative
+        target = into / path.relative_to(source)
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(path, target)
         counts[extension(target)] += 1
@@ -111,20 +163,14 @@ def extension(path: Path | str) -> str:
     return Path(path).suffix.lower() or "(none)"
 
 
-def by_record(native: Path, held: dict[str, str]) -> dict[str, list[str]]:
-    """What the store holds per record id: the indexed text of each file an import entry names (or of every file
-    under the folder it names). A record whose files the tool did not index gets nothing, so its values miss."""
+def by_record(manifest: dict[str, list[str]], held: dict[str, str]) -> dict[str, list[str]]:
+    """What the store holds per record id: the indexed text of its unit's file. A file the tool did not index gives
+    [""], because small_coverage reads an empty list as "no provenance" and searches the whole store."""
     out: dict[str, list[str]] = {}
-    for entry in r3.imports_of(native):
-        path = str(entry.get("path") or "")
-        if not path or path == "-" or not entry.get("records"):
-            continue
-        texts = [text for name, text in held.items() if name == path or name.startswith(f"{path.rstrip('/')}/")]
-        for rid in entry["records"]:
-            out.setdefault(str(rid), []).extend(texts)
-    # small_coverage reads an empty list as "no provenance" and searches the whole store; a known file the tool
-    # left out must miss inside its own records instead.
-    return {rid: texts or [""] for rid, texts in out.items()}
+    for name, records in manifest.items():
+        for rid in records:
+            out.setdefault(rid, []).append(held.get(name, ""))
+    return out
 
 
 def read_rows(database: Path, sql: str, params: tuple[Any, ...] = ()) -> list[tuple[Any, ...]]:
@@ -174,10 +220,14 @@ def qmd_export(root: Path, view: Path) -> dict[str, str]:
 
 QMD_TOOL = LocalTool(
     name="qmd",
-    row="qmd-raw",
+    row="qmd-md",
     version="2.9.0",
-    label="qmd over the native files (its default mask: Markdown only)",
-    settings={"mask": "**/*.md (default)", "embed_timeout": "0 (no cap; a rerun resumes anyway)"},
+    label="qmd over a Markdown copy (the per-unit text Mem0 gets)",
+    settings={
+        "feed": FEED,
+        "mask": "**/*.md (default)",
+        "embed_timeout": "0 (no cap; a rerun resumes anyway)",
+    },
     env=qmd_env,
     build=qmd_build,
     export=qmd_export,
@@ -211,7 +261,6 @@ def bm_build(root: Path, view: Path) -> dict[str, Any]:
 
 
 def bm_export(root: Path, view: Path) -> dict[str, str]:
-    """Each entity's stored Markdown; a non-Markdown file is an entity with a title and no content."""
     rows = read_rows(
         root / "home" / ".basic-memory" / "memory.db",
         "SELECT e.file_path, e.title, coalesce(n.markdown_content, '') FROM entity e "
@@ -223,10 +272,11 @@ def bm_export(root: Path, view: Path) -> dict[str, str]:
 
 BM_TOOL = LocalTool(
     name="basic-memory",
-    row="basic-memory-raw",
+    row="basic-memory-md",
     version="1.0.0",
-    label="Basic Memory over the native files (reads Markdown; other files are title-only entries)",
+    label="Basic Memory over a Markdown copy (the per-unit text Mem0 gets)",
     settings={
+        "feed": FEED,
         "auto_update": "false (no update download during a run)",
         "default_project": f"{BM_PROJECT} (the copy; `main` stays empty)",
         "semantic_embedding_model": "bge-small-en-v1.5 (default)",
@@ -237,8 +287,7 @@ BM_TOOL = LocalTool(
 )
 
 
-# MemPalace 3.12.0 (PyPI mempalace[extract]): `init --yes --no-llm`, then its default projects mode (text files) and
-# its extract mode (office documents and PDFs, the documented `extract` extra) over the copy.
+# MemPalace 3.12.0 (PyPI mempalace): `init --yes --no-llm`, then its default projects mode over the copy.
 MP_HOME = TOOLS / "mempalace-3.12.0"
 MEMPALACE = MP_HOME / "venv" / "bin" / "mempalace"
 
@@ -257,14 +306,9 @@ def mp_build(root: Path, view: Path) -> dict[str, Any]:
     if not (view / "mempalace.yaml").exists():
         run(MP_TOOL, root, str(MEMPALACE), "init", str(view), "--yes", "--no-llm")
     # A second mine skips files already filed, so a rerun resumes.
-    projects = run(MP_TOOL, root, str(MEMPALACE), "mine", str(view))
-    extract = run(MP_TOOL, root, str(MEMPALACE), "mine", str(view), "--mode", "extract")
+    mined = run(MP_TOOL, root, str(MEMPALACE), "mine", str(view))
     status = run(MP_TOOL, root, str(MEMPALACE), "status")
-    return {
-        "projects_tail": projects.strip().splitlines()[-12:],
-        "extract_tail": extract.strip().splitlines()[-12:],
-        "status": status.strip().splitlines()[:30],
-    }
+    return {"mine_tail": mined.strip().splitlines()[-12:], "status": status.strip().splitlines()[:30]}
 
 
 def mp_export(root: Path, view: Path) -> dict[str, str]:
@@ -274,9 +318,8 @@ def mp_export(root: Path, view: Path) -> dict[str, str]:
         raise FileNotFoundError(f"no chroma.sqlite3 under {root / 'home'}")
     out: dict[str, list[str]] = {}
     for palace in palaces:
-        rows = read_rows(palace, "SELECT id, key, string_value FROM embedding_metadata")
         drawers: dict[int, dict[str, str]] = {}
-        for rowid, key, value in rows:
+        for rowid, key, value in read_rows(palace, "SELECT id, key, string_value FROM embedding_metadata"):
             drawers.setdefault(rowid, {})[str(key)] = str(value or "")
         for meta in drawers.values():
             source = meta.get("source_file") or meta.get("source") or ""
@@ -290,13 +333,14 @@ def mp_export(root: Path, view: Path) -> dict[str, str]:
 
 MP_TOOL = LocalTool(
     name="mempalace",
-    row="mempalace-raw",
+    row="mempalace-md",
     version="3.12.0",
-    label="MemPalace over the native files (projects mode for text files, extract mode for documents)",
+    label="MemPalace over a Markdown copy (the per-unit text Mem0 gets)",
     settings={
+        "feed": FEED,
         "llm": "off (--no-llm): its init refinement needs a local Ollama model or an API key; neither is set up",
         "embedding_model": "minilm (default)",
-        "modes": "projects (default) + extract (office documents and PDFs, mempalace[extract])",
+        "mode": "projects (default)",
     },
     env=mp_env,
     build=mp_build,
@@ -306,7 +350,7 @@ MP_TOOL = LocalTool(
 LOCAL_TOOLS = {tool.name: tool for tool in (QMD_TOOL, BM_TOOL, MP_TOOL)}
 
 
-def frozen_small(round_: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]], Path, list[dict[str, Any]]]:
+def frozen_small(round_: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """The frozen slice as written, not recomputed: the dev keys were rebuilt after it was frozen (104 to 82 on
     2026-12-05), which moves the shared selection rule's pick, and every other small store was built on this one."""
     from wcatbench.pipeline import memory_r3_rivals as rivals
@@ -318,67 +362,74 @@ def frozen_small(round_: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]
         raise PermanentError(f"{path}: corpus md5 differs from the current frozen corpus")
     by_id = {str(record["id"]): record for record in load(round_.dataset)}
     records = [by_id[str(rid)] for rid in saved["records"]]
-    units = r3.units_from_small_slice(round_.dataset, round_.size, records)
-    native = round_.stores / "wcat-b-small" / "native"
-    if not (native / "imports.json").exists():
-        raise PermanentError(f"no shared small export at {native}")
-    return units, records, native, r3.imports_of(native)
+    return r3.units_from_small_slice(round_.dataset, round_.size, records), records
 
 
 def build(round_: Any, name: str, small: bool) -> dict[str, Any]:
-    """Copy the export, let the tool index it, read the store back and write the audits. Rerun to resume."""
+    """Write (once) the shared Markdown folder, copy it, let the tool index it, read the store back and write the
+    audits. Rerun to resume."""
     from wcatbench.pipeline import memory_r3_rivals as rivals
+    from wcatbench.pipeline.memory_r2_archive import load
 
     tool = LOCAL_TOOLS[name]
+    corpus = rivals.corpus_target(round_.dataset, round_.size)
     if small:
-        units, records, native, entries = frozen_small(round_)
+        units, records = frozen_small(round_)
+        source = units_folder(round_.stores / f"{UNITS_MD}{rivals.SMALL_SUFFIX}", units, corpus["md5"])
         root = round_.stores / f"{tool.row}{rivals.SMALL_SUFFIX}"
     else:
-        native, root = round_.native, round_.stores / tool.row
-    before = r3.native_digest(native)
+        units, records = r3.units(load(round_.dataset)), []
+        source = units_folder(round_.stores / UNITS_MD, units, corpus["md5"])
+        root = round_.stores / tool.row
+    before = r3.native_digest(source)
     root.mkdir(parents=True, exist_ok=True)
     view = root / VIEW
-    given = copy_view(native, view)
+    given = copy_view(source, view)
     started = time.monotonic()
     result = tool.build(root, view)
     seconds = round(time.monotonic() - started)
-    if r3.native_digest(native) != before:
-        raise PermanentError(f"{tool.name} changed the shared export {native}")
+    if r3.native_digest(source) != before:
+        raise PermanentError(f"{tool.name} changed the shared folder {source}")
     held = tool.export(root, view)
-    indexed = Counter(extension(path) for path, text in held.items() if text.strip())
+    manifest = manifest_of(source)
+    indexed = sum(1 for name in manifest if held.get(name, "").strip())
     built = {
         "tool": tool.name,
         "row": tool.row,
         "label": tool.label,
         "version": tool.version,
         "settings": tool.settings,
+        "source": str(source),
+        "source_sha256": before,
+        "source_unchanged": True,
         "given_by_extension": given,
-        "indexed_by_extension": dict(sorted(indexed.items())),
+        "units": len(manifest),
+        "units_indexed": indexed,
         "indexed_characters": sum(len(text) for text in held.values()),
         "seconds": seconds,
         "disk_bytes": sum(
             p.stat().st_size for p in root.rglob("*") if p.is_file() and p.relative_to(root).parts[0] != VIEW
         ),
         "at": datetime.now(UTC).isoformat(),
-        "native": str(native),
-        "native_unchanged": True,
+        "corpus": corpus["corpus"],
+        "corpus_md5": corpus["md5"],
     } | result
     if small:
-        built |= r3.slice_provenance(round_.dataset, round_.size, native)
-    else:
-        built |= {"corpus": rivals.corpus_target(round_.dataset, round_.size)}
+        built |= {
+            "slice": str(round_.stores / "small-slice.json"),
+            "slice_sha256": hashlib.sha256((round_.stores / "small-slice.json").read_bytes()).hexdigest(),
+        }
     (root / "build.json").write_text(json.dumps(built, ensure_ascii=False, indent=1))
     if not small:
         return built
-    items = [text for text in held.values() if text.strip()]
-    per_record = by_record(native, held)
-    inputs = r3.native_inputs(units, entries)
-    for unit_inputs in inputs.values():
-        unit_inputs["indexed"] = [
-            name for name in held if any(name == f or name.startswith(f"{f}/") for f in unit_inputs["native_files"])
-        ]
+    files = {unit["id"]: unit_markdown(unit)[0] for unit in units}
+    inputs = {uid: {"file": name, "indexed": bool(held.get(name, "").strip())} for uid, name in files.items()}
     inspection = r3.small_inspection(root, units, records, built, inputs)
-    r3.write_small_audits(
-        root, round_.dataset, round_.size, native, records, items, r3.store_check(records, items), per_record
+    items = [text for text in held.values() if text.strip()]
+    provenance = {key: built[key] for key in ("corpus", "corpus_md5", "slice", "slice_sha256", "source_sha256")}
+    (root / "store-check.json").write_text(
+        json.dumps(r3.store_check(records, items) | provenance, ensure_ascii=False, indent=1)
     )
+    coverage = r3.small_coverage(round_.dataset, records, items, by_record(manifest, held))
+    (root / "coverage.json").write_text(json.dumps(coverage | provenance, ensure_ascii=False, indent=1))
     return {"build": built, "inspection": str(inspection)}
