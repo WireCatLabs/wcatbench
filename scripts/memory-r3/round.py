@@ -113,6 +113,7 @@ def round_of(args: argparse.Namespace, agent_: Any = None, run: Path | None = No
         # Sessions at once (owner, 2026-12-05: the widest that Codex answers without a 429); the stage backs off by
         # half on a quota refusal and logs it.
         workers=int(os.environ.get("WCATBENCH_R3_WORKERS", "5")),
+        stop=r3.QUICK_STOP if getattr(args, "mode", "deep") == "quick" else r3.GUARD,
     )
 
 
@@ -369,6 +370,7 @@ def stage(args: argparse.Namespace, agent_: Any = None, judge: Any = None) -> in
         "skills": r3.skill_problems(results),
         "metrics": report3.session_metrics(results, rows),
         "width": {"workers": round_.workers, "backoffs": list(getattr(round_, "backoffs", []))},
+        "mode": {"stop": round_.stop, "prompt_sha256": r3.prompt_hash(round_.stop == r3.QUICK_STOP)},
     }
     config = setup_.GateConfig.load(GATES)
     if len(questions) <= config.pilot_questions:
@@ -469,6 +471,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--sessions", type=int, help="stage: run only the first 2 through 5 questions per row")
     parser.add_argument("--name", default="pilot", help="stage: the run's folder name")
     parser.add_argument("--no-judge", action="store_true", help="stage: run the sessions, stop before the judges")
+    parser.add_argument(
+        "--mode", choices=("deep", "quick"), default="deep", help="stage: quick stops at 5 memory calls (QUICK)"
+    )
     parser.add_argument("--stages", default="", help="owner-sample: the batch-1 run folders, comma-separated")
     parser.add_argument("--slug", default="", help="mem0-cost, mem0-cost-estimate: the model's pilot (luna, dsflash)")
     parser.add_argument("--model", default="", help="mem0-cost: the model the org's BYOK key uses")

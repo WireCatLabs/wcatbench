@@ -56,7 +56,7 @@ from wcatbench.pipeline.memory_r2 import (
     relocate_wrappers,
 )
 from wcatbench.pipeline.memory_r2_calls import MemoryView, write_executable
-from wcatbench.pipeline.memory_r3_calls import install_shims
+from wcatbench.pipeline.memory_r3_calls import GUARD, install_shims
 
 ROOT = r2.ROOT
 DATA = Path(os.environ.get("WCATBENCH_R3_DATA", str(ROOT / "data" / "v3")))
@@ -88,6 +88,11 @@ PROMPT = (
     "{as_of}\n\n{tool}\n\n{question}\n\nAnswer briefly and name the source: who wrote or said it, when and where. "
     "If you did not find it, say so."
 )
+# QUICK (coordinator, 2026-12-05, before any judging): the same sessions with a live stop at 5 counted memory calls,
+# and the prompt says so in one line, the same for every row.
+QUICK_STOP = 5
+QUICK_LINE = f"You can make at most {QUICK_STOP} memory tool calls."
+QUICK_PROMPT = PROMPT.replace("{tool}\n\n", "{tool}\n\n" + QUICK_LINE + "\n\n", 1)
 KINDS_LIST = "chats, mail, calls, calendar, documents, notes, payments and tasks"
 TOOL_SENTENCE = {
     "wcat": f"My {KINDS_LIST} are in wcat (command `wcat`).",
@@ -144,8 +149,9 @@ VIEWS = {
 }
 
 
-def prompt_hash() -> str:
-    text = json.dumps({"prompt": PROMPT, "as_of": AS_OF, "tools": TOOL_SENTENCE}, ensure_ascii=False, sort_keys=True)
+def prompt_hash(quick: bool = False) -> str:
+    template = QUICK_PROMPT if quick else PROMPT
+    text = json.dumps({"prompt": template, "as_of": AS_OF, "tools": TOOL_SENTENCE}, ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(text.encode()).hexdigest()
 
 
@@ -1010,6 +1016,7 @@ class R3Round(R2Round):
     native: Path | None = None
     counter: Any = None
     fresh: bool = False
+    stop: int = GUARD
 
     ROW_SET: ClassVar[dict[str, Row]] = ROWS
     VIEW_SET: ClassVar[dict[str, MemoryView]] = VIEWS
@@ -1019,6 +1026,11 @@ class R3Round(R2Round):
 
     def __post_init__(self) -> None:
         self.run = self.run or RUNS / self.size
+        if self.stop != GUARD:
+            # Its own shim folder, set before install: a deep stage may run beside a quick one, and each stage
+            # rewrites its shims.
+            deep = type(self).SHIM_DIR
+            self.SHIM_DIR = deep.with_name(f"{deep.name}-stop-{self.stop}")  # type: ignore[misc]
         super().__post_init__()
         self.stores = STORES / self.size
         self.native = self.native or native_root(self.size)
@@ -1036,14 +1048,15 @@ class R3Round(R2Round):
         if not (PYX / "bin" / "python3").exists():
             raise PermanentError(f"no python venv at {PYX}: run `round.py tools` first (the ceiling needs it)")
         real |= {"python3": f"{PYX_INSIDE}/bin/python3", "python": f"{PYX_INSIDE}/bin/python3"}
-        install_shims(self.SHIM_DIR, "/opt/wcat/node_modules/.bin", real)
+        install_shims(self.SHIM_DIR, "/opt/wcat/node_modules/.bin", real, stop=self.stop)
         write_executable(self.SHIM_DIR / "hermes", r2.HERMES_LAUNCHER)
 
     def tool_sentence(self, row: Row) -> str:
         return TOOL_SENTENCE[row.kind]
 
     def prompt(self, row: Row, qid: str) -> str:
-        return PROMPT.format(as_of=AS_OF, tool=self.tool_sentence(row), question=self.questions[qid]["text"])
+        template = QUICK_PROMPT if self.stop == QUICK_STOP else PROMPT
+        return template.format(as_of=AS_OF, tool=self.tool_sentence(row), question=self.questions[qid]["text"])
 
     @property
     def wcat_root(self) -> Path:

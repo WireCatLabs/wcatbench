@@ -957,6 +957,17 @@ def describe_dry_stage():
             questions="k1,k4",
             name="pilot",
         )
+        quick = round_py.argparse.Namespace(**{**vars(args), "name": "quick", "no_judge": True, "mode": "quick"})
+        assert round_py.stage(quick, agent, lambda *_: pytest.fail("judged")) == 0
+        assert all("\n\nYou can make at most 5 memory tool calls.\n\n" in p for p in agent.prompts)
+        assert len(agent.prompts) == 6
+        quick_round = round_py.round_of(quick, agent)
+        assert quick_round.stop == 5
+        assert quick_round.SHIM_DIR != r3.R3Round.SHIM_DIR
+        assert "HARD_STOP = 5" in (quick_round.SHIM_DIR / "rg").read_text()
+        assert "limit is reached (5)" in (quick_round.SHIM_DIR / "rg").read_text()
+        assert r3.prompt_hash(True) != r3.prompt_hash()
+        agent.prompts.clear()
         unjudged = round_py.argparse.Namespace(**{**vars(args), "name": "unjudged", "no_judge": True})
         assert round_py.stage(unjudged, agent, lambda *_: pytest.fail("judged under --no-judge")) == 0
         assert not (r3.RUNS / "1x" / "dev" / "unjudged" / "sheets.json").exists()
@@ -965,6 +976,9 @@ def describe_dry_stage():
         folder = r3.RUNS / "1x" / "dev" / "pilot"
         tables = json.loads((folder / "tables.json").read_text())
         assert all(p.startswith(r3.AS_OF) for p in agent.prompts)
+        assert not any(r3.QUICK_LINE in p for p in agent.prompts)
+        assert "HARD_STOP = 30" in (r3.R3Round.SHIM_DIR / "rg").read_text()
+        assert tables["mode"]["stop"] == 30
         # trivial-idk runs no session; every sheet carries two planted wrong answers.
         assert len(agent.prompts) == 6
         assert tables["splits"]["trivial-idk"]["answerable"] == {"n": 1, "right": 0}

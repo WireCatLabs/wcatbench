@@ -207,6 +207,15 @@ prompt:
   template: "{as_of}\n\n{tool}\n\n{question}\n\nAnswer briefly and name the source: who wrote or said it, when and where. If you did not find it, say so."
   rule: the as-of line, the task and one tool line; no search procedure (runbook section 1). The same for every row.
   hard_stop_message: "The memory call limit is reached (30). Answer from what you have already found."
+  # QUICK (coordinator, 2026-12-05, logged before any judging): `stage --mode quick`, its own run folder
+  # (batch-1-quick), the same items, judge and key-latest. The live stop is at 5 counted memory calls with the same
+  # message saying 5, and the prompt adds one line for every row, after the tool line.
+  quick:
+    stop: 5
+    line: "You can make at most 5 memory tool calls."
+    hard_stop_message: "The memory call limit is reached (5). Answer from what you have already found."
+    template_md5: eac3a07f731d8a0744558992a1b6efc7
+    prompt_hash: a976a0a8063764af0b49765d8d29d5f5b5148bfe1524108d24848b8d95724182
 
 rows:
   wcat-b:

@@ -38,7 +38,13 @@ from wcatbench.pipeline.memory_r2_calls import (
 # transcript holds 17 and 11, so a stop at 10 cut only the rows whose calls it sees. The budget of 10 is scored from
 # the transcript count (memory_r3_count), the same for every row.
 GUARD = 30
-STOP_MESSAGE = f"The memory call limit is reached ({GUARD}). Answer from what you have already found."
+
+
+def stop_message(stop: int) -> str:
+    return f"The memory call limit is reached ({stop}). Answer from what you have already found."
+
+
+STOP_MESSAGE = stop_message(GUARD)
 R3_MEMORY_CLIS = MEMORY_CLIS | {"slk", "zm", "wcat-slk", "wcat-zm"}
 R3_GUIDE_READERS = READERS | SHELLS
 
@@ -80,7 +86,7 @@ if _R2_STDIN.replace("{", "{{").replace("}", "}}") not in SHIM or _R2_RUN not in
 R3_SHIM = SHIM.replace(_R2_STDIN.replace("{", "{{").replace("}", "}}"), _R3_STDIN).replace(_R2_RUN, _R3_RUN)
 
 
-def shim_text(name: str, real: str) -> str:
+def shim_text(name: str, real: str, stop: int = GUARD) -> str:
     return R3_SHIM.format(
         name=name,
         real=real,
@@ -88,25 +94,27 @@ def shim_text(name: str, real: str) -> str:
         recursive=sorted(RECURSIVE),
         script_runners=sorted(SCRIPT_RUNNERS),
         help_words=sorted(HELP_WORDS),
-        hard_stop=GUARD,
+        hard_stop=stop,
         free=FREE_ORIENTATION,
         guide_readers=sorted(R3_GUIDE_READERS),
         guide_arg=GUIDE_ARG,
-        stop=STOP_MESSAGE,
+        stop=stop_message(stop),
     )
 
 
-def install_shims(folder: Path, cli_bin: str, real: dict[str, str], readers_bin: str = "/usr/bin") -> list[str]:
+def install_shims(
+    folder: Path, cli_bin: str, real: dict[str, str], readers_bin: str = "/usr/bin", stop: int = GUARD
+) -> list[str]:
     """Round 2's shim folder with v3's CLI set, guide readers and English stop (memory_r2_calls.install_shims)."""
     folder.mkdir(parents=True, exist_ok=True)
     names = []
     for name in sorted(R3_MEMORY_CLIS):
-        write_executable(folder / name, shim_text(name, real.get(name, f"{cli_bin}/{name}")))
+        write_executable(folder / name, shim_text(name, real.get(name, f"{cli_bin}/{name}"), stop))
         names.append(name)
     for name in sorted(READERS):
         # /usr/bin/awk is a link into /etc/alternatives, which the jail does not mount: point at the program itself.
         default = os.path.realpath(f"{readers_bin}/{name}") if Path(f"{readers_bin}/{name}").exists() else ""
-        write_executable(folder / name, shim_text(name, real.get(name, default or f"{readers_bin}/{name}")))
+        write_executable(folder / name, shim_text(name, real.get(name, default or f"{readers_bin}/{name}"), stop))
         names.append(name)
     return names
 
