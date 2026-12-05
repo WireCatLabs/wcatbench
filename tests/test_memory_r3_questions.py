@@ -357,6 +357,9 @@ def describe_answer_leak_gate() -> None:
 
         out = pipeline.leak(root, "dev", knows)
         assert out["dropped_by_model"] + out["dropped_by_script"] == len(keys)
+        # Before replace writes rejected.json, the dropped questions and their variants already leave the keys.
+        kept = {pipeline.base_id(k["id"]) for k in pipeline.build_keys(data, root, "dev") if k["answerable"]}
+        assert not kept & {k["id"] for k in keys}
         assert json.loads((root / "questions" / "dev-leak.json").read_text()) == out
         assert pipeline.replace(root, "dev", 7)["rejected"] == len(keys)
         assert pipeline.finalize(root, "dev")["dropped_by_leak_gate"] == len(keys)

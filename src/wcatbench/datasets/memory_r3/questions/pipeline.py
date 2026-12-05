@@ -216,6 +216,10 @@ def build_keys(data: Round, root: Path, part: str) -> list[dict[str, Any]]:
     drafts: dict[str, str] = load_json(folder / "draft.json", {})
     final: dict[str, str] = load_json(folder / "errors.json", {})
     rejected = set(load_json(folder / "rejected.json", []))
+    # A question the answer-leak gate dropped leaves the keys even before `replace` lists it in rejected.json (G9:
+    # two dropped questions stayed in the export).
+    leaked = {base_id(q) for q, r in load_json(folder / "leaked.json", {}).items() if r.get("dropped")}
+    rejected |= {i["id"] for i in items_of(root, part) if base_id(i["id"]) in leaked}
     double = {base_id(q) for q in load_json(folder / "two-asks.json", [])}
     rejected |= {q for q in final if base_id(q) in double}
     out = []
