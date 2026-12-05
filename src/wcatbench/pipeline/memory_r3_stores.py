@@ -15,6 +15,7 @@ A held-out set writes totals only. A store that cannot be read fails closed.
 from __future__ import annotations
 
 import csv
+import functools
 import html
 import json
 import mailbox
@@ -570,13 +571,17 @@ def exporters(round_: Any, user_of: Callable[[str], tuple[str, str]]) -> dict[st
 
         return Held(stored_.openviking(round_.stores / "openviking-b"))
 
-    return {
-        "wcat-b": lambda: Held(
+    def wcat(row: str) -> Held:
+        store = round_.wcat_setup(r3.ROWS[row]).store
+        return Held(
             setup_.Exported(
-                stored_.wcat(round_.wcat_root).items + r3.wcat_transcripts(round_.wcat_root),
+                stored_.wcat(store).items + r3.wcat_transcripts(store),
                 "sqlite rows of wirecat.db, and each transcript's cues joined in order",
             )
-        ),
+        )
+
+    return {
+        **{name: functools.partial(wcat, name) for name in ("wcat-b", "wcat-b-newskill", "wcat-b-new")},
         "ceiling": lambda: Held(setup_.Exported(tree_items(round_.ceiling_root()), "files of the export, as read")),
         "memory-bank-src": lambda: Held(
             setup_.Exported(
@@ -792,12 +797,12 @@ def rids(output: str) -> set[str]:
         return set()
 
 
-def wcat_search(round_: Any) -> Callable[[str], str]:
-    """`wcat search` in a session's own jail, on the build's HOME, as the agent runs it."""
+def wcat_search(round_: Any, row: Any = None) -> Callable[[str], str]:
+    """`wcat search` in the row's session jail (its binary and store), on its HOME, as the agent runs it."""
 
     def search(query: str) -> str:
-        home = round_.stores / "wcat-b" / "homes" / "wcat-b"
-        jail = round_.wcat_jail(home)
+        home = round_.wcat_home(row) if row is not None else round_.stores / "wcat-b" / "homes" / "wcat-b"
+        jail = round_.wcat_jail(home, row=row)
         done = subprocess.run(  # noqa: S603  # nosec B603
             # wcat 3.10.21 refuses a bare `wcat search <q>` ("search has all, messages, …"): `search all` is the verb.
             jail.command([f"{r2.LAUNCHER_INSIDE}/wcat", "search", "all", query, "--limit", "10"]),

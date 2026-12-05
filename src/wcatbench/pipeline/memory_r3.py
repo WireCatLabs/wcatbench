@@ -29,6 +29,8 @@ import shutil
 import sqlite3
 import subprocess  # nosec B404
 import tempfile
+import threading
+import time
 import zipfile
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -148,7 +150,54 @@ ROWS = {
     "empty-store": Row("empty-store", "wcat", skill=True, ranked=False),
     "trivial-idk": Row("trivial-idk", "idk", ranked=False),
     "qmd-md": Row("qmd-md", "qmd", skill=True),
+    # The next wcat release in three arms (lead, 2026-12-05): newskill minus wcat-b is the skill with the new store's
+    # vectors; new minus newskill is the release and its sync. Each has its own binary, store and home (WcatSetup).
+    "wcat-b-newskill": Row("wcat-b-newskill", "wcat", skill=True),
+    "wcat-b-new": Row("wcat-b-new", "wcat", skill=True),
 }
+# Release day pins the version here (or in the variable) and syncs wcat-b-new's store; "" refuses the rows that use it.
+WCAT_NEW_VERSION = os.environ.get("WCATBENCH_R3_WCAT_NEW_VERSION", "")
+WCAT_NEW_STORE = os.environ.get("WCATBENCH_R3_WCAT_NEW_STORE", "")
+# wcat-b-newskill's skill until the release ships one: the stage gate refuses a row whose skill hashes to this.
+PLACEHOLDER_SKILL = "---\nname: wcat\ndescription: placeholder until the next wcat release ships its skill\n---\n"
+
+
+WCAT_SKILL_FOLDERS = (".agents/skills/wcat", ".claude/skills/wcat")
+# Re-entrant: newskill's home is made from wcat-b-new's, made first under the same lock.
+WCAT_HOME_LOCK = threading.RLock()
+
+
+def wcat_tools(version: str) -> tuple[Path, Path]:
+    """A pinned version's install and the relocated copy of its wrappers the sessions mount."""
+    return TOOLS / f"wcat-{version}", TOOLS / "r3" / f"wcat-{version}-bin"
+
+
+def placeholder_skill_sha256() -> str:
+    """r2.folder_digest of a skill folder holding only the placeholder SKILL.md."""
+    return hashlib.sha256(b"SKILL.md" + PLACEHOLDER_SKILL.encode()).hexdigest()
+
+
+@dataclass(frozen=True)
+class WcatSetup:
+    """One wcat row's binary, store and HOME template. `skill_from` names the row whose installed skill this row's
+    home carries instead of its own binary's ("placeholder" until that row is pinned)."""
+
+    version: str
+    prefix: Path
+    bin: Path
+    store: Path
+    home: Path
+    skill_from: str = ""
+
+    @property
+    def database(self) -> Path:
+        return self.store / "home" / ".local/share/WireCat"
+
+    @property
+    def pinned(self) -> bool:
+        return bool(self.version) and (self.prefix / "node_modules/@wirecat/wirecat/package.json").exists()
+
+
 IDK_ANSWER = "I don't know."
 MEM0_USER_SUFFIX = {"mem0-default": "-default", "mem0-raw": "-raw"}
 
@@ -1122,6 +1171,8 @@ class R3Round(R2Round):
         LAUNCHER.mkdir(parents=True, exist_ok=True)
         write_executable(LAUNCHER / "wcat", LAUNCHER_TEXT)
         relocated_bin(self.PREFIX, WCAT_BIN)
+        if WCAT_NEW_VERSION and (wcat_tools(WCAT_NEW_VERSION)[0] / "node_modules").exists():
+            relocated_bin(*wcat_tools(WCAT_NEW_VERSION))
         real = {
             "wcat": f"{r2.LAUNCHER_INSIDE}/wcat",
             "node": "/opt/node/bin/node",
@@ -1153,8 +1204,81 @@ class R3Round(R2Round):
     def bank_root(self) -> Path:
         return self.stores / "memory-bank-src" / "curated"
 
-    def wcat_mounts(self) -> tuple[tuple[Path, str], ...]:
-        return ((self.PREFIX, "/opt/wcat"), (WCAT_BIN, "/opt/wcat/node_modules/.bin"))
+    def wcat_setup(self, row: Row | None = None) -> WcatSetup:
+        """A row's own binary, store and home. wcat-b (and empty-store, which borrows its models) keep the
+        per-process settings every earlier stage ran with (WCATBENCH_R3_WCAT_VERSION, WCATBENCH_R3_WCAT_STORE)."""
+        home = self.stores / "wcat-b" / "homes" / "wcat-b"
+        old = WcatSetup(WCAT_VERSION, self.PREFIX, WCAT_BIN, self.wcat_root, home)
+        name = row.name if row else "wcat-b"
+        if name not in ("wcat-b-new", "wcat-b-newskill"):
+            return old
+        store = Path(WCAT_NEW_STORE) if WCAT_NEW_STORE else self.stores / "wcat-b-new" / "store"
+        homes = store.parent / "homes"
+        if name == "wcat-b-newskill":
+            # The old binary with the new release's skill, on the new store.
+            new = self.wcat_setup(self.ROW_SET["wcat-b-new"])
+            skill_from = "wcat-b-new" if new.pinned else "placeholder"
+            return dataclasses.replace(old, store=store, home=homes / name, skill_from=skill_from)
+        return WcatSetup(WCAT_NEW_VERSION, *wcat_tools(WCAT_NEW_VERSION), store, homes / name)
+
+    def wcat_database(self, row: Row | None = None) -> Path:
+        return self.wcat_setup(row).database
+
+    def wcat_prefix(self, row: Row | None = None) -> Path:
+        return self.wcat_setup(row).prefix
+
+    def wcat_mounts(self, row: Row | None = None) -> tuple[tuple[Path, str], ...]:
+        setup = self.wcat_setup(row)
+        return ((setup.prefix, "/opt/wcat"), (setup.bin, "/opt/wcat/node_modules/.bin"))
+
+    def wcat_home(self, row: Row) -> Path:
+        """The row's HOME template, made once before any session. wcat-b's predates the stamp and is used as built;
+        a new row's is made again (the old one moved aside) when its version, store or skill source changes."""
+        setup = self.wcat_setup(row)
+        with WCAT_HOME_LOCK:
+            stamp = setup.home.with_name(f"{setup.home.name}.made.json")
+            source = self.wcat_setup(self.ROW_SET[setup.skill_from]) if setup.skill_from in self.ROW_SET else None
+            want = {
+                "version": setup.version,
+                "store": str(setup.store),
+                "skill_from": setup.skill_from,
+                "skill_from_version": source.version if source else "",
+            }
+            if setup.home.exists():
+                if not stamp.exists():
+                    return setup.home
+                made = json.loads(stamp.read_text())
+                if {k: made.get(k) for k in want} == want:
+                    return setup.home
+                aside = setup.home.with_name(f"{setup.home.name}.old-{int(time.time())}")
+                shutil.move(str(setup.home), str(aside))
+                shutil.move(str(stamp), str(aside.with_name(f"{aside.name}.made.json")))
+            if not setup.skill_from and not setup.pinned:
+                raise PermanentError(
+                    f"{row.name}: wcat {setup.version or '(no version)'} is not installed at {setup.prefix}: pin it "
+                    "first"
+                )
+            if not setup.database.exists():
+                raise PermanentError(f"{row.name}: no wcat store at {setup.store}")
+            archive.copy_home(setup.store / "home", setup.home, r2.HOME_SKIP)
+            if not setup.skill_from:
+                relocated_bin(setup.prefix, setup.bin)
+                self.install_skill(setup.home, row)
+            else:
+                for folder in WCAT_SKILL_FOLDERS:
+                    target = setup.home / folder
+                    if target.exists():
+                        shutil.rmtree(target)
+                    if source is not None:
+                        shutil.copytree(self.wcat_home(self.ROW_SET[setup.skill_from]) / folder, target)
+                    else:
+                        target.mkdir(parents=True)
+                        (target / "SKILL.md").write_text(PLACEHOLDER_SKILL)
+            stamp.write_text(json.dumps(want | {"skill_sha256": self.skill_sha256(row)}, indent=1))
+        return setup.home
+
+    def skill_sha256(self, row: Row) -> str | None:
+        return r2.folder_digest(self.wcat_setup(row).home / WCAT_SKILL_FOLDERS[0])
 
     def row_mounts(self, row: Row) -> tuple[tuple[Path, str], ...]:
         common = ((PYX, PYX_INSIDE),)
@@ -1217,8 +1341,8 @@ class R3Round(R2Round):
     def home(self, row: Row, trial: Path) -> Path:
         home = trial / "home"
         if row.kind == "wcat":
-            # The same home as wcat-b (profiles, config, skill); only the store under it differs.
-            archive.copy_home(self.stores / "wcat-b" / "homes" / "wcat-b", home, r2.HOME_SKIP)
+            # The row's own home (profiles, config, skill); empty-store shares wcat-b's, only the store differs.
+            archive.copy_home(self.wcat_home(row), home, r2.HOME_SKIP)
         else:
             home.mkdir(parents=True)
         (home / ".agents" / "skills").mkdir(parents=True, exist_ok=True)

@@ -127,14 +127,19 @@ def rows_of(args: argparse.Namespace) -> list[str]:
     return args.rows.split(",") if args.rows else DEFAULT_ROWS
 
 
+def wcat_rows(rows: list[str]) -> list[str]:
+    """The rows with a wcat store of their own (empty-store has none)."""
+    return [r for r in rows if r3.ROWS[r].kind == "wcat" and r != "empty-store"]
+
+
 def user_of(round_: r3.R3Round) -> Any:
     return lambda row: (rivals.mem0_user(round_.dataset, row), rivals.MEM0_ACCOUNT)
 
 
 def searches(round_: r3.R3Round, rows: list[str]) -> dict[str, Any]:
     out: dict[str, Any] = {}
-    if "wcat-b" in rows:
-        out["wcat-b"] = stores_.wcat_search(round_)
+    for row in wcat_rows(rows):
+        out[row] = stores_.wcat_search(round_, r3.ROWS[row])
     for row in ("mem0-default", "mem0-raw"):
         if row in rows:
             out[row] = rivals.mem0_search(round_.dataset, row)
@@ -195,10 +200,10 @@ def pilot_gate(args: argparse.Namespace, runs: Path, rows: list[str], questions:
     return problems
 
 
-def wcat_reachable(round_: Any) -> dict[str, Any] | None:
+def wcat_reachable(round_: Any, row: str = "wcat-b") -> dict[str, Any] | None:
     """The store's per-kind check (store-check.json beside the store: rows reachable by meaning, where tasks and notes
     landed, the known gaps), for the page's wcat row notes."""
-    check = round_.wcat_root.parent / "store-check.json"
+    check = round_.wcat_setup(r3.ROWS[row]).store.parent / "store-check.json"
     if not check.exists():
         return None
     data = json.loads(check.read_text())
@@ -272,23 +277,45 @@ def local_tool_version(command: Path, flag: str = "--version") -> str:
     return text
 
 
-def session_wcat_version(round_: r3.R3Round) -> str:
-    """`wcat --version` in a session's own jail: the relocated bin points at /opt/wcat and /opt/node, which exist
-    only there (the host check failed with `node: not found`, 2026-12-05)."""
+def session_wcat_version(round_: r3.R3Round, row: str = "wcat-b") -> str:
+    """`wcat --version` in the row's own session jail: the relocated bin points at /opt/wcat and /opt/node, which
+    exist only there (the host check failed with `node: not found`, 2026-12-05). Each row must print its own pin."""
+    setup = round_.wcat_setup(r3.ROWS[row])
     with tempfile.TemporaryDirectory(prefix="wcat-r3-version-") as home:
         done = subprocess.run(  # noqa: S603  # nosec B603
-            round_.wcat_jail(Path(home)).command([f"{r2.LAUNCHER_INSIDE}/wcat", "--version"]),
+            round_.wcat_jail(Path(home), row=r3.ROWS[row]).command([f"{r2.LAUNCHER_INSIDE}/wcat", "--version"]),
             capture_output=True,
             text=True,
             timeout=120,
             check=False,
         )
     first = (done.stdout.strip().splitlines() or [""])[0]
-    if done.returncode or f"wcat-wirecat {r3.WCAT_VERSION}" not in first:
+    if not setup.version or done.returncode or f"wcat-wirecat {setup.version}" not in first:
         raise PermanentError(
-            f"wcat --version in the session jail: exit {done.returncode}: {first} {done.stderr[-300:]}"
+            f"{row}: wcat --version in the session jail (pin {setup.version or 'none'}): exit {done.returncode}: "
+            f"{first} {done.stderr[-300:]}"
         )
     return first
+
+
+def wcat_preflight(round_: r3.R3Round, rows: list[str]) -> dict[str, dict[str, Any]]:
+    """Each wcat row's binary, store, home and skill sha256; a row still on the placeholder skill is refused."""
+    out: dict[str, dict[str, Any]] = {}
+    for name in [r for r in rows if r3.ROWS[r].kind == "wcat"]:
+        row = r3.ROWS[name]
+        home = round_.wcat_home(row)
+        setup = round_.wcat_setup(row)
+        skill = round_.skill_sha256(row)
+        if skill == r3.placeholder_skill_sha256():
+            raise PermanentError(f"{name}: its skill is the placeholder (sha256 {skill}): pin the release first")
+        out[name] = {
+            "version": setup.version,
+            "store": str(setup.store),
+            "home": str(home),
+            "skill_from": setup.skill_from or name,
+            "skill_sha256": skill,
+        }
+    return out
 
 
 def stage_preflight(round_: r3.R3Round, rows: list[str], questions: list[str], agent_: Any) -> dict[str, Any]:
@@ -303,7 +330,7 @@ def stage_preflight(round_: r3.R3Round, rows: list[str], questions: list[str], a
         elif kind == "openviking":
             versions[name] = local_tool_version(viking.OV)
         elif kind == "wcat":
-            versions[name] = session_wcat_version(round_)
+            versions[name] = session_wcat_version(round_, name)
         elif kind in ("archive", "memory-bank-src"):
             # The file rows' tools: their versions belong in the record as much as a CLI's (pilot review C7).
             tools = {"rg": Path("/usr/bin/rg"), "jq": Path("/usr/bin/jq"), "python": r3.PYX / "bin" / "python"}
@@ -315,6 +342,7 @@ def stage_preflight(round_: r3.R3Round, rows: list[str], questions: list[str], a
     return {
         "prompt_sha256": hashes,
         "tool_versions": versions,
+        "wcat_rows": wcat_preflight(round_, rows),
         "agent": {"provider": getattr(agent_, "provider", "unknown"), "model": getattr(agent_, "model", "unknown")},
         "judge_text_sha256": judge3.frozen_text(),
         "corpus_md5": hashlib.md5(corpus, usedforsecurity=False).hexdigest(),
@@ -407,6 +435,9 @@ def stage(args: argparse.Namespace, agent_: Any = None, judge: Any = None) -> in
         ),
         "sg_store": {k: v for k, v in stored.items() if k != "per_question"},
         "wcat_reachable": wcat_reachable(round_) if "wcat-b" in rows else None,
+        "wcat_rows": {
+            row: {**preflight["wcat_rows"][row], "reachable": wcat_reachable(round_, row)} for row in wcat_rows(rows)
+        },
         # "loose": seen = any value form in an output; "strict": the record named, 6 words of it, or a 4+ character
         # value form standing alone (lead, 2026-12-05: short forms matched unrelated text).
         "stage_table": report3.stage_table(results, scored, answerable, rows, stored),

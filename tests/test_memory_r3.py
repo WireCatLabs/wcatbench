@@ -423,6 +423,52 @@ def describe_secondary_tables():
         assert not r3.ROWS["empty-store"].ranked
         assert not r3.ROWS["trivial-idk"].ranked
 
+    def it_gives_each_wcat_row_its_own_binary_store_and_home(
+        world: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setattr(r3, "TOOLS", tmp_path / "tools")
+        monkeypatch.setattr(r3, "WCAT_NEW_VERSION", "")
+        view = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
+        round_ = r3.R3Round(dataset=view, size="1x", agent=None)
+        old, new, skill = (r3.ROWS[n] for n in ("wcat-b", "wcat-b-new", "wcat-b-newskill"))
+        assert round_.wcat_setup(old) == round_.wcat_setup(r3.ROWS["empty-store"]) == round_.wcat_setup()
+        assert round_.wcat_mounts(old) == ((round_.PREFIX, "/opt/wcat"), (r3.WCAT_BIN, "/opt/wcat/node_modules/.bin"))
+        assert round_.wcat_database(old) == round_.wcat_root / "home" / ".local/share/WireCat"
+        store = r3.STORES / "1x" / "wcat-b-new" / "store"
+        (store / "home" / ".local/share/WireCat").mkdir(parents=True)
+        (store / "home" / ".local/share/WireCat" / "wirecat.db").write_text("db")
+        (store / "home" / ".config").mkdir()
+        (store / "home" / ".config" / "profiles.json").write_text("{}")
+        with pytest.raises(PermanentError, match="wcat-b-new: wcat \\(no version\\) is not installed"):
+            round_.wcat_home(new)
+        home = round_.wcat_home(skill)
+        assert (home / ".config" / "profiles.json").exists()
+        assert round_.skill_sha256(skill) == r3.placeholder_skill_sha256()
+        with pytest.raises(PermanentError, match="wcat-b-newskill: its skill is the placeholder"):
+            round_script().wcat_preflight(round_, ["gate-key", "wcat-b-newskill"])
+        tools = round_.tools(skill, tmp_path / "run" / "trials" / "wcat-b-newskill" / "q1")
+        assert (store / "home" / ".local/share/WireCat", memory_r2.DB_INSIDE) in tools.overlays
+        assert (round_.PREFIX, "/opt/wcat") in tools.read_only_at
+
+        monkeypatch.setattr(r3, "WCAT_NEW_VERSION", "3.10.40")
+        prefix, wrappers = r3.wcat_tools("3.10.40")
+        (prefix / "node_modules/@wirecat/wirecat").mkdir(parents=True)
+        (prefix / "node_modules/@wirecat/wirecat/package.json").write_text('{"version": "3.10.40"}')
+
+        def install_skill(into: Path, row: Any = None) -> dict[str, Any]:
+            for folder in r3.WCAT_SKILL_FOLDERS:
+                (into / folder).mkdir(parents=True)
+                (into / folder / "SKILL.md").write_text(f"skill of {round_.wcat_setup(row).version}")
+            return {}
+
+        monkeypatch.setattr(round_, "install_skill", install_skill)
+        assert round_.wcat_mounts(new) == ((prefix, "/opt/wcat"), (wrappers, "/opt/wcat/node_modules/.bin"))
+        assert round_.wcat_home(skill) == home
+        assert list(home.parent.glob("wcat-b-newskill.old-*"))
+        assert round_.skill_sha256(skill) == round_.skill_sha256(new) != r3.placeholder_skill_sha256()
+        assert (home / ".claude/skills/wcat/SKILL.md").read_text() == "skill of 3.10.40"
+        assert round_.wcat_setup(skill).prefix == round_.PREFIX
+
 
 def describe_human_agreement():
     def it_draws_a_blind_stratified_sample_and_scores_each_judge(tmp_path: Path):
@@ -565,10 +611,11 @@ def describe_pilot_counts():
         round_py = round_script()
         store = tmp_path / "wcat-b-fix" / "store"
         store.mkdir(parents=True)
-        assert round_py.wcat_reachable(SimpleNamespace(wcat_root=store)) is None
+        round_ = SimpleNamespace(wcat_setup=lambda row: SimpleNamespace(store=store))
+        assert round_py.wcat_reachable(round_) is None
         check = {"kinds": {"event": {"rows": 2, "without": 1}}, "gaps": {"cancelled_events": 1}, "records": []}
         (store.parent / "store-check.json").write_text(json.dumps(check))
-        assert round_py.wcat_reachable(SimpleNamespace(wcat_root=store)) == {
+        assert round_py.wcat_reachable(round_, "wcat-b-new") == {
             "kinds": {"event": {"rows": 2, "without": 1}},
             "gaps": {"cancelled_events": 1},
         }
@@ -1234,13 +1281,16 @@ def describe_dry_stage():
         round_py = round_script()
         ran: list[list[str]] = []
 
-        def jail(home: Path) -> Any:
+        def jail(home: Path, row: Any = None) -> Any:
             return SimpleNamespace(command=lambda argv: ran.append(argv) or ["sh", "-c", f"echo '{reply['out']}'"])
 
+        pins = {"wcat-b": r3.WCAT_VERSION, "wcat-b-new": "3.10.40"}
         reply = {"out": f"wcat 3.2.8 (@wirecat/cli-base, run by wcat-wirecat {r3.WCAT_VERSION})"}
-        round_ = SimpleNamespace(wcat_jail=jail)
+        round_ = SimpleNamespace(wcat_jail=jail, wcat_setup=lambda row: SimpleNamespace(version=pins[row.name]))
         assert r3.WCAT_VERSION in round_py.session_wcat_version(round_)
         assert ran == [[f"{round_py.r2.LAUNCHER_INSIDE}/wcat", "--version"]]
+        with pytest.raises(PermanentError, match=r"wcat-b-new: .*pin 3\.10\.40"):
+            round_py.session_wcat_version(round_, "wcat-b-new")
         reply["out"] = "wcat 3.2.8 (@wirecat/cli-base, run by wcat-wirecat 3.10.24)"
         with pytest.raises(PermanentError, match="session jail"):
             round_py.session_wcat_version(round_)

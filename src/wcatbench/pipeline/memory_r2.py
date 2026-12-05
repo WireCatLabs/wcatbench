@@ -381,8 +381,15 @@ class R2Round:
         user = zep_.user_of(zep_.root_for(self.size)) if row.kind == "zep" else ""
         return prompt_for(row, self.questions[qid]["text"], user)
 
-    def wcat_mounts(self) -> tuple[tuple[Path, str], ...]:
+    def wcat_mounts(self, row: Row | None = None) -> tuple[tuple[Path, str], ...]:
         return ((self.PREFIX, "/opt/wcat"),)
+
+    def wcat_database(self, row: Row | None = None) -> Path:
+        """The WireCat folder a wcat row's sessions overlay; round 3 gives each wcat row its own store."""
+        return self.wcat_root / "home" / ".local/share/WireCat"
+
+    def wcat_prefix(self, row: Row | None = None) -> Path:
+        return self.PREFIX
 
     def row_mounts(self, row: Row) -> tuple[tuple[Path, str], ...]:
         """What a row's memory adds to its jail, read-only."""
@@ -433,8 +440,8 @@ class R2Round:
             if name == "wcat-b":
                 self.install_skill(target)
 
-    def install_skill(self, home: Path) -> dict[str, Any]:
-        jail = self.wcat_jail(home)
+    def install_skill(self, home: Path, row: Row | None = None) -> dict[str, Any]:
+        jail = self.wcat_jail(home, row=row)
         done = subprocess.run(  # noqa: S603  # nosec B603
             jail.command([f"{LAUNCHER_INSIDE}/wcat", "skill", "install", "--for", "all", "--json"]),
             capture_output=True,
@@ -445,17 +452,18 @@ class R2Round:
         if done.returncode != 0:
             raise PermanentError(f"wcat skill install failed: {done.stdout[-400:]} {done.stderr[-400:]}")
         reply = last_json(done.stdout)
-        pinned = json.loads((self.PREFIX / "node_modules/@wirecat/wirecat/package.json").read_text())["version"]
+        package = self.wcat_prefix(row) / "node_modules/@wirecat/wirecat/package.json"
+        pinned = json.loads(package.read_text())["version"]
         if reply.get("item", {}).get("version") != pinned:
             raise PermanentError(f"wcat skill install ran another wcat than the pinned {pinned}: {reply}")
-        (home.parent / "wcat-b.skill-install.json").write_text(json.dumps(reply, ensure_ascii=False, indent=1))
+        (home.parent / f"{home.name}.skill-install.json").write_text(json.dumps(reply, ensure_ascii=False, indent=1))
         return reply
 
-    def wcat_jail(self, home: Path, workdir: str = INSIDE_HOME) -> Jail:
-        database = self.wcat_root / "home" / ".local/share/WireCat"
+    def wcat_jail(self, home: Path, workdir: str = INSIDE_HOME, row: Row | None = None) -> Jail:
+        database = self.wcat_database(row)
         return Jail(
             read_only_at=(
-                *self.wcat_mounts(),
+                *self.wcat_mounts(row),
                 NODE_MOUNT,
                 (LAUNCHER, LAUNCHER_INSIDE),
                 (self.SHIM_DIR, SHIM_INSIDE),
@@ -513,8 +521,8 @@ class R2Round:
             read_only_at += ((self.relay.folder, RELAY_INSIDE),)
         if row.kind == "wcat":
             env |= wcat_env()
-            read_only_at += (*self.wcat_mounts(), NODE_MOUNT, (LAUNCHER, LAUNCHER_INSIDE))
-            overlays = ((self.wcat_root / "home" / ".local/share/WireCat", DB_INSIDE),)
+            read_only_at += (*self.wcat_mounts(row), NODE_MOUNT, (LAUNCHER, LAUNCHER_INSIDE))
+            overlays = ((self.wcat_database(row), DB_INSIDE),)
         return Tools(
             writable=((home, INSIDE_HOME),),
             read_only_at=read_only_at,
@@ -547,7 +555,7 @@ class R2Round:
         self.workspace(row, qid, workspace)
         guard_disk()
         guard_spend()
-        database = self.wcat_root / "home" / ".local/share/WireCat"
+        database = self.wcat_database(row)
         # Basic Memory's notes and config are where a write lands; its database and logs change on plain reads.
         store = bm_.state(bm_.root_for(self.size)) if row.kind == "basic-memory" else [database]
         before = state_digest(store) if row.kind in ("wcat", "basic-memory") else None
