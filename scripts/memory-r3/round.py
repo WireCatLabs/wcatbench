@@ -89,7 +89,8 @@ def questions_of(name: str) -> Path:
 
 def view_of(args: argparse.Namespace) -> Path:
     base = r3.DATA / "sealed" / "views" if sealed(args.set) else r3.DATA / "views"
-    return base / f"{args.size}-{args.set}"
+    keys = getattr(args, "keys", "") or ""
+    return base / (f"{args.size}-{args.set}-keys-{keys}" if keys else f"{args.size}-{args.set}")
 
 
 def heldout(args: argparse.Namespace) -> bool:
@@ -101,7 +102,9 @@ def agent() -> HermesAgent:
 
 
 def round_of(args: argparse.Namespace, agent_: Any = None, run: Path | None = None) -> r3.R3Round:
-    dataset = r3.dataset_view(corpus_of(args.size), questions_of(args.set), view_of(args))
+    dataset = r3.dataset_view(
+        corpus_of(args.size), questions_of(args.set), view_of(args), getattr(args, "keys", "") or ""
+    )
     return r3.R3Round(
         dataset=dataset,
         size=args.size,
@@ -371,6 +374,10 @@ def stage(args: argparse.Namespace, agent_: Any = None, judge: Any = None) -> in
         "metrics": report3.session_metrics(results, rows),
         "width": {"workers": round_.workers, "backoffs": list(getattr(round_, "backoffs", []))},
         "mode": {"stop": round_.stop, "prompt_sha256": r3.prompt_hash(round_.stop == r3.QUICK_STOP)},
+        "keys": {
+            "version": getattr(args, "keys", "") or "pre-registered",
+            **{n: hashlib.md5((round_.dataset / n).read_bytes()).hexdigest() for n in ("key.json", "keys.json")},  # noqa: S324  # nosec B324
+        },
     }
     config = setup_.GateConfig.load(GATES)
     if len(questions) <= config.pilot_questions:
@@ -471,6 +478,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--sessions", type=int, help="stage: run only the first 2 through 5 questions per row")
     parser.add_argument("--name", default="pilot", help="stage: the run's folder name")
     parser.add_argument("--no-judge", action="store_true", help="stage: run the sessions, stop before the judges")
+    parser.add_argument("--keys", default="", help="stage: a later key version of the set, `latest` (KEYS-LATEST)")
     parser.add_argument(
         "--mode", choices=("deep", "quick"), default="deep", help="stage: quick stops at 5 memory calls (QUICK)"
     )

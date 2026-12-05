@@ -251,14 +251,17 @@ def unpack_set(source: Path, into: Path) -> Path:
     return into
 
 
-def dataset_view(corpus: Path, questions: Path, into: Path) -> Path:
+def dataset_view(corpus: Path, questions: Path, into: Path, keys: str = "") -> Path:
     """Links to one size's corpus and one question set (dev, or the sealed held-out). The held-out view sits under
-    sealed/ with mode 700, so a fixer who may read the dev view never sees it."""
+    sealed/ with mode 700, so a fixer who may read the dev view never sees it. `keys` names a later key version
+    (`latest`: key-latest.json and keys-latest.json, KEYS-LATEST) that stands in for key.json and keys.json."""
     into.mkdir(parents=True, exist_ok=True)
     if questions.resolve().is_relative_to((DATA / "sealed").resolve()):
         into.chmod(0o700)
     pairs = {"corpus.jsonl": corpus}
     pairs |= {name: questions / name for name in ("questions.json", "keys.json", "key.json", "variants.json")}
+    if keys:
+        pairs |= {"key.json": questions / f"key-{keys}.json", "keys.json": questions / f"keys-{keys}.json"}
     for name, source in pairs.items():
         link = into / name
         if link.is_symlink() or link.exists():

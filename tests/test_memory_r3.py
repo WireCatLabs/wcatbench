@@ -315,6 +315,15 @@ def describe_secondary_tables():
             assert all(not p.lower().startswith(key + ".") for p in planted if key)
         assert bank.planted("k1", "s") == bank.planted("k1", "s")
 
+    def it_reads_a_later_key_version_in_its_own_view(world: dict[str, Path], tmp_path: Path):
+        for name in ("key", "keys"):
+            (world["dev"] / f"{name}-latest.json").write_text((world["dev"] / f"{name}.json").read_text())
+        view = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "latest", "latest")
+        assert (view / "key.json").resolve() == (world["dev"] / "key-latest.json").resolve()
+        assert (view / "keys.json").resolve() == (world["dev"] / "keys-latest.json").resolve()
+        args = round_script().argparse.Namespace(size="1x", set="heldout-1", keys="latest")
+        assert round_script().view_of(args).name == "1x-heldout-1-keys-latest"
+
     def it_shows_the_latest_key_its_tied_alternates_and_their_sources(world: dict[str, Path], tmp_path: Path):
         from wcatbench.pipeline import memory_r3_judge as judge3
 
