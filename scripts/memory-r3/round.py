@@ -30,6 +30,7 @@ import hashlib
 import json
 import os
 import random
+import re
 import subprocess  # nosec B404
 import sys
 import tempfile
@@ -314,8 +315,17 @@ def wcat_preflight(round_: r3.R3Round, rows: list[str]) -> dict[str, dict[str, A
             "home": str(home),
             "skill_from": setup.skill_from or name,
             "skill_sha256": skill,
+            # wcat-b's home holds the skill 3.10.29 wrote; 3.10.31's differs only in this line (r3-harness, 2026-12-05).
+            "skill_written_by": skill_version(home),
         }
     return out
+
+
+def skill_version(home: Path) -> str:
+    """The wcat version in the installed SKILL.md's front matter ("" for the placeholder)."""
+    skill = home / r3.WCAT_SKILL_FOLDERS[0] / "SKILL.md"
+    found = re.search(r'^\s*version:\s*"?([^"\s]+)', skill.read_text(), re.M) if skill.exists() else None
+    return found.group(1) if found else ""
 
 
 def stage_preflight(round_: r3.R3Round, rows: list[str], questions: list[str], agent_: Any) -> dict[str, Any]:

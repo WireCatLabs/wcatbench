@@ -444,6 +444,10 @@ def describe_secondary_tables():
         home = round_.wcat_home(skill)
         assert (home / ".config" / "profiles.json").exists()
         assert round_.skill_sha256(skill) == r3.placeholder_skill_sha256()
+        assert round_script().skill_version(home) == ""
+        (home / ".agents/skills/wcat/SKILL.md").write_text('---\nmetadata:\n  version: "3.10.29"\n---\n')
+        assert round_script().skill_version(home) == "3.10.29"
+        (home / ".agents/skills/wcat/SKILL.md").write_text(r3.PLACEHOLDER_SKILL)
         with pytest.raises(PermanentError, match="wcat-b-newskill: its skill is the placeholder"):
             round_script().wcat_preflight(round_, ["gate-key", "wcat-b-newskill"])
         tools = round_.tools(skill, tmp_path / "run" / "trials" / "wcat-b-newskill" / "q1")
@@ -1115,22 +1119,29 @@ def describe_strict_seen():
         "metadata": {"filename": "Intake plan.docx"},
     }
 
-    def it_ignores_a_short_value_form_inside_unrelated_text():
-        texts = ["Row 6 at 20:23", "coverage 2026-07-28"]
-        assert count_.evidence_seen_strict(texts, [1, 1], ["20", "6", "28"], [record]) is None
+    def it_ignores_values_and_dates_alone():
+        texts = ["Row 6 at 20:23", "coverage 2026-07-28", "Fee: 186.08 GBP"]
+        assert count_.evidence_seen_strict(texts, [1, 1, 1], [record]) is None
 
-    def it_counts_the_record_named_or_quoted_or_a_long_form_standing_alone():
-        assert count_.evidence_seen_strict(["x", "file:///d/Intake%20plan.docx"], [1, 1], [], [record]) == 2
-        assert count_.evidence_seen_strict(["x", "see Intake plan.docx"], [1, 1], [], [record]) == 2
-        assert count_.evidence_seen_strict(["at 2026-08-02 10:15 in"], [1], [], [record]) == 1
-        assert (
-            count_.evidence_seen_strict(
-                ["the board agreed on tuesday, after the intake moved to the new hall"], [1], [], [record]
-            )
-            == 1
-        )
-        assert count_.evidence_seen_strict(["Fee: 186.08 GBP"], [1], ["186.08"], []) == 1
-        assert count_.evidence_seen_strict(["monitoringlogs"], [1], ["monitoring"], []) is None
+    def it_counts_the_record_named_or_quoted():
+        assert count_.evidence_seen_strict(["x", "file:///d/Intake%20plan.docx"], [1, 1], [record]) == 2
+        assert count_.evidence_seen_strict(["x", "see Intake plan.docx"], [1, 1], [record]) == 2
+        assert count_.evidence_seen_strict(["at 2026-08-02 10:15 in"], [1], [record]) == 1
+        quoted = ["the board agreed on tuesday, after the intake moved to the new hall"]
+        assert count_.evidence_seen_strict(quoted, [1], [record]) == 1
+
+    def it_ignores_a_run_or_minute_another_record_holds_too():
+        template = {
+            "id": "77b0c1d2e3",
+            "timestamp": "2026-08-02T10:15:00Z",
+            "text": "after the intake moved to the new",
+        }
+        other = {"id": "1f2e3d4c5b", "timestamp": "2026-01-01T09:00:00Z", "text": "board agreed on tuesday so"}
+        shared = count_.Shared.of([record, template, other])
+        texts = ["at 2026-08-02 10:15: after the intake moved to the new", "x"]
+        assert count_.evidence_seen_strict(texts, [1, 1], [record], shared) is None
+        quoted = [texts[0], "the new hall after the board agreed"]
+        assert count_.evidence_seen_strict(quoted, [1, 1], [record], shared) == 2
 
 
 def describe_oracle_names():

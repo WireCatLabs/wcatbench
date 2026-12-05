@@ -14,7 +14,11 @@ from __future__ import annotations
 import json
 import math
 import re
+import threading
 import urllib.parse
+from collections import Counter
+from collections.abc import Iterable
+from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -68,7 +72,6 @@ def evidence_seen(texts: list[str], counted: list[int], forms: list[setup_.Form]
 
 
 STRICT_RUN = 6
-STRICT_FORM = 4
 
 
 def record_marks(record: dict[str, Any]) -> list[str]:
@@ -95,30 +98,61 @@ def runs_of(text: str, n: int = STRICT_RUN) -> set[str]:
     return {" ".join(found[i : i + n]) for i in range(len(found) - n + 1)}
 
 
+def minute_marks(record: dict[str, Any]) -> list[str]:
+    return [m for m in record_marks(record) if MINUTE.fullmatch(m)]
+
+
+MINUTE = re.compile(r"\d{4}-\d\d-\d\d[t ]\d\d:\d\d")
+
+
+@dataclass(frozen=True)
+class Shared:
+    """How many corpus records hold each 6-word run and each minute. A run or minute that another record holds too
+    shows that record as much as the evidence: the failure analysis found strict sightings on template runs in 3-4
+    documents and on a value 58 records hold (lead, 2026-12-05)."""
+
+    runs: dict[int, int]
+    minutes: dict[str, int]
+
+    @classmethod
+    def of(cls, records: Iterable[dict[str, Any]]) -> Shared:
+        runs: Counter[int] = Counter()
+        minutes: Counter[str] = Counter()
+        for record in records:
+            runs.update({hash(r) for r in runs_of(str(record.get("text") or ""))})
+            minutes.update(set(minute_marks(record)))
+        return cls(dict(runs), dict(minutes))
+
+
 def evidence_seen_strict(
-    texts: list[str], counted: list[int], forms: list[str], records: list[dict[str, Any]]
+    texts: list[str], counted: list[int], records: list[dict[str, Any]], shared: Shared | None = None
 ) -> int | None:
-    """The stricter "seen" (lead, 2026-12-05): a short value form matched unrelated text ("20" in 20:23, "6" in
-    "Row 6"). A call counts only when its output names an evidence record (id, file name, thread or message id,
-    timestamp to the minute), holds a run of 6 words of one, or holds a value form of 4+ characters standing alone."""
-    patterns = [
-        re.compile(rf"(?<!\w){re.escape(setup_.normalise(f))}(?!\w)")
-        for f in forms
-        if len(setup_.normalise(f)) >= STRICT_FORM
+    """The stricter "seen" (lead, 2026-12-05): a call counts only when its output names an evidence record (id, file
+    name, thread or message id, its time to the minute) or shows a run of 6 of its words. With `shared`, a minute or
+    run that a record outside the evidence also holds does not count. A value form alone never counts: it counts only
+    where the evidence record is shown, which these two clauses already find."""
+    own = Shared.of(records)
+    outside = shared or own
+
+    marks = [
+        m
+        for r in records
+        for m in record_marks(r)
+        if not MINUTE.fullmatch(m) or outside.minutes.get(m, 0) <= own.minutes[m]
     ]
-    marks = [m for r in records for m in record_marks(r)]
-    record_runs = set().union(*(runs_of(str(r.get("text") or "")) for r in records)) if records else set()
+    record_runs = {
+        x
+        for r in records
+        for x in runs_of(str(r.get("text") or ""))
+        if outside.runs.get(hash(x), 0) <= own.runs[hash(x)]
+    }
     running = 0
     for text, cost in zip(texts, counted, strict=True):
         running += cost
         if not cost:
             continue
         low = urllib.parse.unquote(text).casefold()
-        if (
-            any(m in low for m in marks)
-            or any(p.search(setup_.normalise(text)) for p in patterns)
-            or (record_runs and not record_runs.isdisjoint(runs_of(text)))
-        ):
+        if any(m in low for m in marks) or (record_runs and not record_runs.isdisjoint(runs_of(text))):
             return running
     return None
 
@@ -131,6 +165,7 @@ def session_counts(
     view: MemoryView | None = None,
     free: int = 4,
     records: list[dict[str, Any]] | None = None,
+    shared: Shared | None = None,
 ) -> dict[str, Any]:
     """`per_call` is round 2's list (same order as the transcript's tool replies); `forms` the key's value forms
     the evidence holds; `evidence` the evidence records' texts (empty for an unanswerable key). A skill page and a
@@ -164,13 +199,22 @@ def session_counts(
         "tokens_received": sum(tokens),
         "tokens_per_call": tokens,
         "evidence_seen_at": seen,
-        "evidence_seen_strict_at": evidence_seen_strict(outputs[: len(per_call)], per_call_cost, forms, records or []),
+        "evidence_seen_strict_at": evidence_seen_strict(outputs[: len(per_call)], per_call_cost, records or [], shared),
         "big_tokens": BIG_TOKENS,
     }
 
 
 def counter(bank: Any) -> Any:
     """For R3Round(counter=…): the key's forms and evidence texts from the question set."""
+    lock = threading.Lock()
+    made: list[Shared] = []
+
+    def shared() -> Shared:
+        # Built once, on the first session counted: about 1.4M runs at 1x.
+        with lock:
+            if not made:
+                made.append(Shared.of(bank.records.values()))
+            return made[0]
 
     def count(row: Any, qid: str, state_db: Path, result: dict[str, Any]) -> dict[str, Any]:
         slot = bank.slot(qid)
@@ -179,7 +223,13 @@ def counter(bank: Any) -> Any:
         records = [bank.records[r] for r in slot.get("evidence") or [] if r in bank.records] if answerable else []
         evidence = [str(r["text"]) for r in records]
         return session_counts(
-            state_db, result.get("per_call") or [], forms, evidence, r3.VIEWS[row.kind], records=records
+            state_db,
+            result.get("per_call") or [],
+            forms,
+            evidence,
+            r3.VIEWS[row.kind],
+            records=records,
+            shared=shared(),
         )
 
     return count

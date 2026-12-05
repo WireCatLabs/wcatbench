@@ -126,6 +126,9 @@ MORE_TOOL_SENTENCE = {
 QMD_PREFIX = TOOLS / "r3-more" / "qmd-2.9.0"
 QMD_MODELS = TOOLS / "r3-more" / "qmd-cache"
 QMD_SKILL = QMD_PREFIX / "node_modules" / "@tobilu" / "qmd" / "skills" / "qmd"
+# The strict "seen" rule's version: 2 drops the value-form clause and a run or minute another record holds too (lead,
+# 2026-12-05, after the failure analysis); a session counted under an older rule is counted again.
+STRICT_RULE = 2
 GPU_DEVICES = ("/dev/dri",)
 GPU_INFO = ("/sys/dev/char", "/sys/devices")
 QMD_INSIDE = "/opt/qmd"
@@ -1461,11 +1464,12 @@ class R3Round(R2Round):
                 "skills_index", []
             )
             (trial / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2))
-        elif "evidence_seen_strict_at" not in result["r3"] and self.counter is not None:
-            # A session counted before the strict "seen" (2026-12-05) gains only that field; its other counts stay.
+        elif result["r3"].get("evidence_seen_strict_rule") != STRICT_RULE and self.counter is not None:
+            # A session counted before the current strict "seen" gains only that field; its other counts stay.
             with transcript(trial) as home:
                 strict = self.counter(row, qid, home / "state.db", result)["evidence_seen_strict_at"]
             result["r3"]["evidence_seen_strict_at"] = strict
+            result["r3"]["evidence_seen_strict_rule"] = STRICT_RULE
             (trial / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2))
         if (trial / "hermes-home-after").exists():
             result["pruned"] = prune(trial)
