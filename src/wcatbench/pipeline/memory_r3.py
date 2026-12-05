@@ -625,7 +625,11 @@ def store_check(records: list[dict[str, Any]], items: list[str]) -> dict[str, An
         stamp = record.get("timestamp")
         if stamp:
             local_date = datetime.fromisoformat(str(stamp)).astimezone(LONDON).date().isoformat()
-            if not any(setup_.normalise(form) in text for form in stores_.written_forms(local_date)):
+            # An .ics holds the day as 20250315 (DTSTART;VALUE=DATE:20250315).
+            compact = local_date.replace("-", "")
+            if compact not in text and not any(
+                setup_.normalise(form) in text for form in stores_.written_forms(local_date)
+            ):
                 missing.append({"type": "date", "value": local_date})
         for kind, value, forms in record_field_values(record):
             # "todo" is held as "To Do": compared without spaces and punctuation.
