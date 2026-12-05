@@ -180,9 +180,18 @@ def pilot_gate(args: argparse.Namespace, runs: Path, rows: list[str], questions:
     else:
         pilots = sorted(runs.glob("*/pilot.json"), key=lambda p: p.stat().st_mtime, reverse=True)
     covering = [p for p in pilots if set(rows) <= set(json.loads(p.read_text()).get("rows", {}))]
-    chosen = (covering or pilots or [runs / "<pilot stage>" / "pilot.json"])[0]
-    dataset = json.loads(chosen.read_text()).get("dataset", "") if chosen.exists() else str(r3.DATA)
-    problems, _ = setup_.pilot_problems(chosen, rows, dataset)
+    if covering or not pilots:
+        chosen = (covering or [runs / "<pilot stage>" / "pilot.json"])[0]
+        dataset = json.loads(chosen.read_text()).get("dataset", "") if chosen.exists() else str(r3.DATA)
+        problems, _ = setup_.pilot_problems(chosen, rows, dataset)
+        return problems
+    # Rows piloted apart (qmd-md joined bank and ceiling after their pilot): each row answers to its newest pilot.
+    problems = []
+    for row in rows:
+        own = [p for p in pilots if row in json.loads(p.read_text()).get("rows", {})]
+        chosen = own[0] if own else pilots[0]
+        found, _ = setup_.pilot_problems(chosen, [row], json.loads(chosen.read_text()).get("dataset", ""))
+        problems += found
     return problems
 
 

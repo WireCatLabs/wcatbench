@@ -561,6 +561,25 @@ def describe_pilot_counts():
         assert round_py.v3_calls(result)["calls"] == {"memory": 3, "orientation": 6, "over_stop": False}
         assert round_py.v3_calls({"calls": {"memory": 1}}) == {"calls": {"memory": 1}}
 
+    def it_lets_each_row_answer_to_its_own_newest_pilot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        round_py = round_script()
+        dev = tmp_path / "dev"
+        for name, rows, when in (("pilot-2", ["bank", "ceiling"], 1), ("qmd-pilot", ["qmd-md"], 2)):
+            folder = dev / name
+            folder.mkdir(parents=True)
+            run = f"{name}@x"
+            pilot = {"run": run, "dataset": str(tmp_path), "rows": {r: {"passed": True} for r in rows}}
+            (folder / "pilot.json").write_text(json.dumps(pilot))
+            verdicts = "\n".join(f"- {r}: GO" for r in rows)
+            (folder / "PILOT-REVIEW.md").write_text(f"reviewer: lead\nrun: {run}\n{verdicts}\n")
+            os.utime(folder / "pilot.json", (when, when))
+        monkeypatch.setattr(round_py.setup_.GateConfig, "load", lambda _: SimpleNamespace(pilot_questions=2))
+        args = SimpleNamespace(set="heldout-1")
+        assert round_py.pilot_gate(args, tmp_path / "heldout-1", ["bank", "ceiling", "qmd-md"], ["a", "b", "c"]) == []
+        (dev / "qmd-pilot" / "PILOT-REVIEW.md").write_text("reviewer: lead\nrun: qmd-pilot@x\n- qmd-md: NO-GO\n")
+        problems = round_py.pilot_gate(args, tmp_path / "heldout-1", ["bank", "qmd-md"], ["a", "b", "c"])
+        assert problems == ["qmd-md: the pilot review says NO-GO, not GO"]
+
 
 def describe_export_view():
     def it_leaves_out_the_import_list_and_wirecat_formats_made_from_a_user_export(world: dict[str, Path]):
