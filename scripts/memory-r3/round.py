@@ -69,7 +69,7 @@ COST_PILOT = r3.STORES / "mem0-cost-pilot"
 OPENVIKING_WAIVER = "OpenViking 3 h pilot gate waived for an overnight build"
 
 
-SEALED_SETS = ("heldout", "gate-dropped")
+SEALED_SETS = ("heldout", "gate-dropped", "unans")
 # The rows of the easy stratum (lead A1): wcat-b, the primary rival and the ceiling.
 GATE_DROPPED_ROWS = {"wcat-b", "mem0-default", "mem0-raw", "openviking-b", "ceiling"}
 
