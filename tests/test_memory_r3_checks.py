@@ -752,6 +752,7 @@ def describe_preflight() -> None:
         assert prefix == ["e1e1e1e104: speaker label"]
         classes = json.loads((SCRIPTS.parents[1] / "configs/rounds/memory-r3-checks.json").read_text())["classes"]
         assert [classes["checks"][c] for c in ("L1", "G1", "G2", "L1-prefix")] == ["report-only"] * 3 + ["blocking"]
+        assert {classes["checks"][c] for c in ("PII-1", "PII-2", "PII-3")} == {"report-only"}
 
     def it_g1_finds_emoji_kisses_empty_turns_and_doubled_mail_lines(small: dict[str, Path]) -> None:
         clean = "Kate Morgan: morning, shall we start\nTom Hale: yes"
