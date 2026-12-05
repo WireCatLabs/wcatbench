@@ -14,6 +14,8 @@ import json
 import os
 import random
 import re
+import subprocess  # nosec B404
+import tempfile
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -260,8 +262,13 @@ class R3Mem0Build(mem0_.Mem0Build):
         store = self.store()
         try:
             states = self.states(store, ids)
-            # Adds an earlier run left in flight finish first, so the brake reads their spend.
-            self.settle(store, {i for i, s in states.items() if s not in FINAL and s != "absent"})
+            # Adds an earlier run left in flight finish first, so the brake reads their spend. An add status.csv
+            # marks sent but the feed does not list yet (a crash right after the POST) is in flight too, until it
+            # shows or MEM0_ABSENT_GRACE passes: sending it again would pay for it twice (re-review FIND-2).
+            accepted = {i for i, s in self.status().items() if s == "sent"}
+            flying = {i for i, s in states.items() if s not in FINAL and (s != "absent" or i in accepted)}
+            if flying:
+                states |= self.settle(store, flying)
             todo = [u for u in units if states[u["id"]] == "absent"]
             failed = {i for i, s in states.items() if s == "failed"}
             for start in range(0, len(todo), SPEND_STEP):
@@ -325,20 +332,106 @@ def prepare_paid_build(build: R3Mem0Build, size: str, root: Path) -> None:
         finally:
             store.close()
 
+    mem0_cli_version()
     build.target = mem0_target(build.dataset, size, ping)
-    per_char = build_preflight(root, build.dataset, build.units_of(archive.load(build.dataset)))
+    units = build.units_of(archive.load(build.dataset))
+    per_char = build_preflight(root, build.dataset, units)
+    headroom(sum(add_chars(u) for u in units) * per_char, build.folder)
     build.guard = SpendGuard(COST_LIMIT_USD, per_char, build.folder)
 
 
-def mem0_build(dataset: Path, folder: Path, row: str) -> R3Mem0Build:
+# The OpenRouter key must have this much more than the projection left under its own limit.
+HEADROOM = 1.2
+
+
+def headroom(projected: float, folder: Path, key: Callable[[], dict[str, Any]] | None = None) -> dict[str, Any]:
+    """The key's limit and spend before a paid build, kept in quota-snapshot.json; an error when what is left under
+    the key's limit does not cover the projection plus 20%. The account's own credit balance needs a management
+    key, which the harness does not hold: the owner reads it on openrouter.ai."""
+    data = (key or openrouter_key)()
+    left = data.get("limit_remaining")
+    snapshot = {
+        "at": datetime.now(UTC).isoformat(),
+        "projected_usd": round(projected, 2),
+        "needed_usd": round(projected * HEADROOM, 2),
+        "key_limit_usd": data.get("limit"),
+        "key_limit_remaining_usd": left,
+        "key_usage_usd": data.get("usage"),
+    }
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "quota-snapshot.json").write_text(json.dumps(snapshot, indent=1))
+    if left is not None and float(left) < projected * HEADROOM:
+        raise PermanentError(
+            f"the OpenRouter key has {float(left):.2f} USD left under its limit, the build needs "
+            f"{projected * HEADROOM:.2f} (projection plus 20%): top up or raise the key's limit"
+        )
+    return snapshot
+
+
+def openrouter_key() -> dict[str, Any]:
+    """The bench key's own record (`/api/v1/key`): limit, limit_remaining, usage. Numbers only are kept."""
+    import httpx
+
+    key = service_key("openrouter", OPENROUTER_ACCOUNT)
+    reply = httpx.get(OPENROUTER_KEY_URL, headers={"Authorization": f"Bearer {key}"}, timeout=30)
+    if reply.status_code != 200:
+        raise PermanentError(f"OpenRouter key record: HTTP {reply.status_code}")
+    data: dict[str, Any] = reply.json()["data"]
+    return {k: data.get(k) for k in ("limit", "limit_remaining", "usage")}
+
+
+# A small load (bench-preflight step 4): one unit of every kind first, then more in turn up to this many.
+SMALL_UNITS = 15
+SMALL_SUFFIX = "-small"
+
+
+def small_units(units: list[dict[str, Any]], n: int = SMALL_UNITS) -> list[dict[str, Any]]:
+    by_kind: dict[str, list[dict[str, Any]]] = {}
+    for unit in units:
+        by_kind.setdefault(str(unit["metadata"]["kind"]), []).append(unit)
+    picked: list[dict[str, Any]] = []
+    depth = 0
+    while len(picked) < n and any(len(v) > depth for v in by_kind.values()):
+        picked += [v[depth] for _, v in sorted(by_kind.items()) if len(v) > depth][: n - len(picked)]
+        depth += 1
+    order = {u["id"]: n for n, u in enumerate(units)}
+    return sorted(picked, key=lambda u: order[u["id"]])
+
+
+def mem0_build(dataset: Path, folder: Path, row: str, small: bool = False) -> R3Mem0Build:
+    """`small`: the small load under its own user (`…-small`), so a problem found in it never reaches the store."""
+    units_of = (lambda records: small_units(r3.units(records))) if small else r3.units
     return R3Mem0Build(
         dataset,
         folder,
-        mem0_user(dataset, row),
+        mem0_user(dataset, row) + (SMALL_SUFFIX if small else ""),
         infer=row == "mem0-default",
-        units_of=r3.units,
+        units_of=units_of,
         account=MEM0_ACCOUNT,
     )
+
+
+def small_inspection(build: R3Mem0Build) -> Path:
+    """The bundle a fresh agent inspects after the small load: per unit its exact upload, the memories Mem0 made
+    from it, its record ids and kind; the build record and spend. One memory list, read once (mem0_export)."""
+    built = stores_.mem0_finished(build.folder, build.user)
+    memories = stores_.mem0_export(build.folder, build.user, build.account)
+    by_unit: dict[str, list[str]] = {}
+    for memory in memories:
+        by_unit.setdefault(str((memory.get("metadata") or {}).get("rid") or ""), []).append(str(memory.get("memory")))
+    units = [
+        {
+            "id": u["id"],
+            "kind": u["metadata"]["kind"],
+            "records": u["records"],
+            "upload": [m["content"] for m in u["messages"]],
+            "memories": by_unit.get(u["id"], []),
+        }
+        for u in build.units_of(archive.load(build.dataset))
+    ]
+    path = build.folder / "inspection.json"
+    path.write_text(json.dumps({"build": built, "units": units}, ensure_ascii=False, indent=1))
+    return path
 
 
 # mem0-cli 0.2.13 (PyPI; the pinned skill's mem0_tested_versions), reinstalled outside /var/tmp after round 2's copy
@@ -378,12 +471,32 @@ def pin_filter(user: str) -> Callable[[str, list[str]], list[str]]:
     return rewrite
 
 
+def mem0_cli_version(cli: Path | None = None) -> str:
+    """The installed mem0-cli's version, or an error when it is missing or not the pinned one (re-review FIND-1).
+    Runs `--version` locally in a throwaway HOME with telemetry off."""
+    cli = cli or MEM0_CLI
+    if not cli.exists():
+        raise PermanentError(f"mem0-cli is not installed at {cli}")
+    with tempfile.TemporaryDirectory(prefix="wcat-mem0-version-") as home:
+        env = {"HOME": home, "PATH": "/usr/bin:/bin", "MEM0_TELEMETRY": "false", "NO_COLOR": "1"}
+        done = subprocess.run(  # noqa: S603  # nosec B603
+            [str(cli), "--version"], env=env, capture_output=True, text=True, timeout=60, check=False
+        )
+    found = re.search(r"\d+\.\d+\.\d+", done.stdout + done.stderr)
+    if not found or found.group() != MEM0_CLI_VERSION:
+        raise PermanentError(
+            f"mem0-cli at {cli} reports {found.group() if found else 'no version'}, pinned {MEM0_CLI_VERSION}"
+        )
+    return found.group()
+
+
 def mem0_relay(dataset: Path, row: str, folder: Path | None = None) -> Tool:
     """The agent's `mem0` for a finished store: round 2's relay on the reinstalled CLI, `--filter` allowed and
     pinned to the store's user."""
     user = mem0_user(dataset, row)
     if folder is not None:
         stores_.mem0_finished(folder, user)
+        mem0_cli_version()
     if not MEM0_CLI.exists():
         raise PermanentError(f"mem0-cli is not installed at {MEM0_CLI}")
     tool = mem0_.relay_tool(user, MEM0_ACCOUNT)

@@ -150,9 +150,8 @@ CONFIG = JUDGE_TEXT.parents[1] / "rounds" / "memory-r3.yml"
 
 def frozen_text(text: Path = JUDGE_TEXT, config: Path = CONFIG) -> str:
     """The judge text's sha256, or an error when it differs from the one the round config froze (Checklist C)."""
-    import yaml
-
-    want = (yaml.safe_load(config.read_text()).get("judges") or {}).get("sha256")
+    found = re.search(r"^  text_sha256: ([0-9a-f]{64})$", config.read_text(), re.MULTILINE)
+    want = found.group(1) if found else None
     have = hashlib.sha256(text.read_bytes()).hexdigest()
     if not want or have != want:
         raise PermanentError(f"judge text {text} has sha256 {have}, the round config froze {want}")

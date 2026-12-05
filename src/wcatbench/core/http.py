@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 
 from wcatbench.core.errors import PermanentError, TransientError, retrying
+from wcatbench.core.relay import mask
 
 TRANSIENT = frozenset({429, 500, 502, 503, 504})
 
@@ -20,6 +21,7 @@ class JsonApi:
             base_url=base, headers={"Authorization": auth}, transport=transport, timeout=httpx.Timeout(60.0)
         )
         self.calls = 0
+        self.secrets = (auth, auth.split(" ", 1)[-1])
 
     @retrying()
     def request(self, method: str, path: str, body: Any = None, timeout: float = 60.0) -> Any:
@@ -33,7 +35,9 @@ class JsonApi:
         if reply.status_code in TRANSIENT:
             raise TransientError(f"{method} {path} -> HTTP {reply.status_code}")
         if reply.is_error:
-            raise PermanentError(f"{method} {path} -> HTTP {reply.status_code}: {reply.text[:300]}")
+            # A service may echo the key in an error body; the message is saved to status files and logs.
+            body = mask(reply.text, self.secrets)[:300]
+            raise PermanentError(f"{method} {path} -> HTTP {reply.status_code}: {body}")
         return reply.json() if reply.content else {}
 
     def close(self) -> None:

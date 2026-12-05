@@ -335,6 +335,9 @@ def main(argv: list[str] | None = None) -> int:
         ],
     )
     parser.add_argument("--size", required=True)
+    parser.add_argument(
+        "--small", action="store_true", help="mem0-build: the small load (1 unit per kind, up to 15) and its bundle"
+    )
     parser.add_argument("--set", default="dev", help="dev, heldout, or a question folder under questions/")
     parser.add_argument("--pilot", action="store_true", help="the pilot's native export (native/pilot)")
     parser.add_argument("--rows", default="")
@@ -385,10 +388,13 @@ def main(argv: list[str] | None = None) -> int:
     elif args.step == "mem0-build":
         round_ = round_of(args)
         for row in rows_of(args):
-            build = rivals.mem0_build(round_.dataset, round_.stores / row, row)
+            folder = round_.stores / (row + (rivals.SMALL_SUFFIX if args.small else ""))
+            build = rivals.mem0_build(round_.dataset, folder, row, small=args.small)
             if r3.ROWS[row].kind == "mem0" and build.infer:
                 rivals.prepare_paid_build(build, args.size, COST_PILOT)
             print(json.dumps(build.build(), indent=1)[:2000])
+            if args.small:
+                print("inspection bundle:", rivals.small_inspection(build))
     elif args.step == "openviking-pilot":
         print(json.dumps(rivals.openviking_pilot(round_of(args).dataset, args.size), indent=1)[:2000])
     elif args.step == "openviking-build":

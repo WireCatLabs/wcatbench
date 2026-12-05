@@ -1058,6 +1058,10 @@ class FakeMem0:
         self.api = self
         self.status, self.raw, self.model, self.fail_once = status, raw, model, fail_once
         self.refuse = False
+        # An accepted add shows in the event feed only after this many feed reads (Mem0 queues it first).
+        self.lag = 0
+        self.reads = 0
+        self.visible: dict[int, int] = {}
 
     def request(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
         if path == "/v3/memories/add/" and self.refuse:
@@ -1069,6 +1073,7 @@ class FakeMem0:
             added = body or {}
             self.adds.append(added)
             self.states[id(added)] = "FAILED" if rid in self.fail_once and first else self.status
+            self.visible[id(added)] = self.reads + self.lag
             self.sent += 1
             return {"status": "PENDING"}
         if path == "/v1/ping/":
@@ -1101,7 +1106,9 @@ class FakeMem0:
             }
             for a in self.adds
             for state in [self.states.get(id(a), self.status)]
+            if self.reads >= self.visible.get(id(a), 0)
         ]
+        self.reads += 1
         return {"results": events, "next": None}
 
     def close(self) -> None:
@@ -1274,6 +1281,79 @@ def describe_mem0_cost_pilot():
             slow_read.build()
         assert lagging.sent == 3
 
+    def it_never_resends_an_add_accepted_just_before_a_crash(
+        world: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        dataset = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
+        fake = FakeMem0()
+        fake.lag = 40
+        crashing = paid_build(dataset, tmp_path / "m", fake, monkeypatch, limit=6)
+        real_send = crashing.send
+
+        def send(store: Any, batch: list[dict[str, Any]]) -> int:
+            real_send(store, batch)
+            raise RuntimeError("killed right after the POST")
+
+        crashing.send = send  # type: ignore[method-assign]
+        with pytest.raises(RuntimeError):
+            crashing.build()
+        built = paid_build(dataset, tmp_path / "m", fake, monkeypatch, limit=6).build()
+        assert built["states"] == {"done": 6}
+        assert fake.sent == 6
+
+    def it_checks_the_pinned_cli_and_the_key_headroom(tmp_path: Path):
+        cli = tmp_path / "mem0"
+        cli.write_text("#!/bin/sh\necho '  Mem0 CLI v0.2.13'\n")
+        cli.chmod(0o755)
+        assert rivals.mem0_cli_version(cli) == "0.2.13"
+        cli.write_text("#!/bin/sh\necho '  Mem0 CLI v0.3.0'\n")
+        with pytest.raises(PermanentError, match="pinned"):
+            rivals.mem0_cli_version(cli)
+        with pytest.raises(PermanentError, match="not installed"):
+            rivals.mem0_cli_version(tmp_path / "none")
+        key = {"limit": 250, "limit_remaining": 60.0, "usage": 190.0}
+        assert rivals.headroom(40.0, tmp_path, lambda: key)["needed_usd"] == 48.0
+        with pytest.raises(PermanentError, match="top up"):
+            rivals.headroom(55.0, tmp_path, lambda: key)
+        assert json.loads((tmp_path / "quota-snapshot.json").read_text())["key_limit_remaining_usd"] == 60.0
+
+    def it_loads_a_small_store_of_every_kind_and_writes_its_bundle(
+        world: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        dataset = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
+        units = r3.units(rivals.archive.load(dataset))
+        picked = rivals.small_units(units, n=3)
+        kinds = {u["metadata"]["kind"] for u in units}
+        assert len({u["metadata"]["kind"] for u in picked}) == min(3, len(kinds))
+        fake = FakeMem0()
+        build = paid_build(dataset, tmp_path / "small", fake, monkeypatch, limit=0, small=True)
+        assert build.user.endswith(rivals.SMALL_SUFFIX)
+        build.build()
+        monkeypatch.setattr(
+            stores_,
+            "mem0_memories",
+            lambda user, account: fake.request("POST", "/v3/memories/", {"filters": {"user_id": user}})["results"],
+        )
+        bundle = json.loads(rivals.small_inspection(build).read_text())
+        assert bundle["build"]["complete"]
+        assert len(bundle["units"]) == len(rivals.small_units(units))
+        first = bundle["units"][0]
+        assert first["upload"]
+        assert first["memories"]
+
+    def it_masks_a_key_an_error_body_echoes(tmp_path: Path):
+        import httpx
+
+        from wcatbench.core.http import JsonApi
+
+        secret = "m0-" + "s3cr3t" * 6
+        echo = httpx.MockTransport(lambda request: httpx.Response(400, text=f"bad key {secret} for this org"))
+        api = JsonApi("https://example.invalid", f"Token {secret}", echo)
+        with pytest.raises(PermanentError) as caught:
+            api.request("POST", "/v3/memories/add/", {})
+        assert secret[:8] not in str(caught.value)
+        assert "***" in str(caught.value)
+
     def it_stops_when_mem0_refuses_adds_at_once(
         world: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ):
@@ -1442,10 +1522,10 @@ def describe_one_rendering():
 
 
 def paid_build(
-    dataset: Path, folder: Path, fake: FakeMem0, monkeypatch: pytest.MonkeyPatch, limit: int
+    dataset: Path, folder: Path, fake: FakeMem0, monkeypatch: pytest.MonkeyPatch, limit: int, small: bool = False
 ) -> rivals.R3Mem0Build:
     """An extraction build on the fake account, polling with no wait."""
-    build = rivals.mem0_build(dataset, folder, "mem0-default")
+    build = rivals.mem0_build(dataset, folder, "mem0-default", small=small)
     build.poll = 0.0
 
     def store() -> Mem0Store:
