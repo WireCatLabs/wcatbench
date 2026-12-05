@@ -1318,12 +1318,19 @@ def bank_build(round_: Any) -> dict[str, Any]:
     return built
 
 
+def shared_small_native(round_: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]], Path, list[Any]]:
+    """Every small store reads the one sliced export in wcat-b-small/native: a re-export draws new MIME boundaries,
+    so each store's native digest differed for the same slice."""
+    units, records, _ = r3.small_slice(round_.dataset, round_.size)
+    native = round_.stores / "wcat-b-small" / "native"
+    if not native.exists():
+        r3.small_native(round_.native, native, {record["id"] for record in records})
+    return units, records, native, r3.imports_of(native)
+
+
 def bank_build_small(round_: Any) -> dict[str, Any]:
     """Curate the representative export in a sibling folder. The round-2 builder keeps its full-build default."""
-    units, records, _ = r3.small_slice(round_.dataset, round_.size)
-    record_ids = {record["id"] for record in records}
-    native = round_.stores / "memory-bank-src-small" / "native"
-    entries = r3.small_native(round_.native, native, record_ids)
+    units, records, native, entries = shared_small_native(round_)
     provenance = r3.slice_provenance(round_.dataset, round_.size, native)
     ceiling = round_.stores / "memory-bank-src-small" / "raw"
     r3.link_view(native, ceiling)
@@ -1333,6 +1340,8 @@ def bank_build_small(round_: Any) -> dict[str, Any]:
     inspection = r3.small_inspection(store, units, records, built, r3.native_inputs(units, entries))
     from wcatbench.pipeline import memory_r2_stored as stored_
 
-    held = stored_.memory_bank(store).items
+    # The row's gate is SG-store on the bank plus the raw files it reaches (round config memory-bank-src): the bank
+    # keeps navigation and leaves facts in raw/ by design, so scoring curated files alone found 1 of 22 values.
+    held = stored_.memory_bank(store).items + [r3.file_text(p) for p in ceiling.rglob("*") if p.is_file()]
     r3.write_small_audits(store, round_.dataset, round_.size, native, records, held, r3.store_check(records, held))
     return {"build": built, "inspection": str(inspection)}

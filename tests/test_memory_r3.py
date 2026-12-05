@@ -1195,6 +1195,9 @@ def describe_rivals():
         rows = r3.small_coverage(dataset, records, [""])["coverage"]
         assert rows
         assert all(row["cause"] == "loader-failure" for row in rows if not row["hit"])
+        assert all(row["given"] for row in rows if not row["hit"])
+        given = r3.small_coverage(dataset, records, [r3.context_text(records[0])])["coverage"]
+        assert all(row["hit"] for row in given)
 
     def it_writes_a_small_input_bundle_with_one_unit_per_kind(world: dict[str, Path], tmp_path: Path):
         dataset = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")

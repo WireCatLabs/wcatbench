@@ -797,7 +797,12 @@ def small_coverage(dataset: Path, records: list[dict[str, Any]], items: list[str
             "hit": covered["hit"],
         }
         if not row["hit"]:
-            row["cause"] = "outside-slice" if evidence - selected else "loader-failure"
+            # Decided by what the store was given, not by where the key's evidence lies: a key with evidence both in
+            # and out of the slice often has its value in the given half (wcat held 21 of 22 such values), so "some
+            # evidence outside" called a store's own loss outside-slice.
+            given = setup_.coverage(needle, setup_.Exported([corpus[rid] for rid in selected], "slice"))[0]
+            row["given"] = given["hit"]
+            row["cause"] = "loader-failure" if given["hit"] else "outside-slice"
         rows.append(row)
     return {"records": len(records), "coverage": rows}
 
