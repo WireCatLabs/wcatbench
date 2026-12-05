@@ -362,14 +362,16 @@ def reported_count(reply: dict[str, Any]) -> int | None:
 # Reading what a store holds.
 
 WORDS = re.compile(r"[0-9a-z]+")
+JSON_ESCAPE = re.compile(r"\\[nrt]")
 TAGS = re.compile(r"<[^>]+>")
 VTT_TIME = re.compile(r"^\d\d:\d\d(:\d\d)?\.\d{3} --> .*$", re.M)
 XML_TEXT = re.compile(r"<(?:w:t|a:t|t)(?:\s[^>]*)?>([^<]*)</(?:w:t|a:t|t)>")
 
 
 def words(text: str) -> str:
-    """Lower-case words joined by one space: wrapping, escapes and punctuation stop mattering."""
-    return " ".join(WORDS.findall(html.unescape(text).casefold()))
+    """Lower-case words joined by one space: wrapping, escapes and punctuation stop mattering. A JSON export keeps a
+    message's line breaks as `\\n`, which read as the letter n glued to the next word (the Slack seed, 2026-12-05)."""
+    return " ".join(WORDS.findall(JSON_ESCAPE.sub(" ", html.unescape(text)).casefold()))
 
 
 def ooxml_text(data: bytes, member_prefix: str) -> str:

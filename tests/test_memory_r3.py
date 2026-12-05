@@ -673,6 +673,11 @@ def describe_openviking_sign_in():
 
 
 def describe_sg_store():
+    def it_finds_a_message_whose_line_breaks_a_json_export_keeps_as_escapes():
+        text = "Sat 28th for cutover\n\nKeep the old desk read-only"
+        exported = json.dumps({"text": text})
+        assert stores_.record_found(text, stores_.words(exported))
+
     def it_feeds_every_text_store_the_shared_context_rendering(world: dict[str, Path], tmp_path: Path):
         from wcatbench.pipeline import memory_r2_openviking as viking
 
