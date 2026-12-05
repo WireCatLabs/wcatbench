@@ -16,14 +16,16 @@ from .common import config, load, result, set_keys, write
 def b1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
     data = load(size_dir, sealed_dir)
     rules = config()["B1"]
-    keys = question_keys(data)
+    # A key built from the plan before its question is written (a held-out set after a corpus rewrite) has no text,
+    # and an empty query would rank nothing and pass the gate.
+    keys = [k for k in question_keys(data) if k.get("text")]
     if not keys:
-        return write(data, result("B1", False, rules, None, 0, [], skipped="no question set yet (G9)"))
+        return write(data, result("B1", False, rules, None, 0, [], skipped="no written question set yet (G9)"))
     value, problems = {}, []
     by_rule: Counter[str] = Counter()
     missing = 0
     for part in qsets.names():
-        mine = [k for k in set_keys(data, part) if not k.get("variant_of")]
+        mine = [k for k in set_keys(data, part) if not k.get("variant_of") and k.get("text")]
         if not mine:
             continue
         # A keys.json left from another corpus names records this corpus lacks; the gate drops them, so rank 1 would
