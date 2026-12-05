@@ -1581,6 +1581,13 @@ def describe_mem0_cost_pilot():
         assert again.start == 0.0
         with pytest.raises(PermanentError, match="cap"):
             again.check(units[:1])
+        # The braked store is partial and never read as done; a resume with a raised cap sends only the rest.
+        with pytest.raises(PermanentError):
+            stores_.mem0_finished(tmp_path / "m", build.user)
+        build.guard = rivals.SpendGuard(100.0, per_char, tmp_path / "m", read=lambda: spend["usd"], poll=0)
+        assert build.build()["complete"]
+        assert fake.sent == 6
+        assert stores_.mem0_finished(tmp_path / "m", build.user)["complete"]
         # A spend read that lags (still 0): the estimate for the adds sent is the floor.
         monkeypatch.setattr(rivals, "SPEND_STEP", 1)
         lagging = FakeMem0()

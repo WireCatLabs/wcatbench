@@ -171,8 +171,10 @@ def build_preflight(root: Path, dataset: Path, units: list[dict[str, Any]], cap:
 
 
 # Mem0 processes one account's adds one after another, about 7 s each (pilot, review FIND-3): a 1x build takes
-# hours. The feed is read every MEM0_POLL seconds and progress logged every MEM0_LOG_EVERY.
-MEM0_POLL = 300.0
+# hours. The feed is read every MEM0_POLL seconds and progress logged every MEM0_LOG_EVERY. The pilot's events confirm
+# the queue: each add finished one latency after the one before. A wider batch then saves only the idle time after a
+# batch's last add, up to one poll per batch, so the full build shortens the poll too (WCATBENCH_R3_MEM0_POLL).
+MEM0_POLL = float(os.environ.get("WCATBENCH_R3_MEM0_POLL", "300"))
 MEM0_LOG_EVERY = 600.0
 MEM0_ABSENT_GRACE = 1800.0
 # A batch's events are read back to its send time less this, for a clock difference with Mem0's.
@@ -318,6 +320,9 @@ class R3Mem0Build(mem0_.Mem0Build):
                 and counts.get("failed", 0) + counts.get("absent", 0) <= MEM0_FAIL_SHARE * len(units),
                 "memories": store.describe().get("memories"),
                 "target": self.target,
+                "batch": SPEND_STEP,
+                "poll_s": self.poll,
+                "cap_usd": self.guard.cap if self.guard else None,
                 "spent_usd": round(self.guard.read() - self.guard.start, 4) if self.guard else None,
                 "seconds": round(time.monotonic() - started),
             }
@@ -595,9 +600,12 @@ COST_USER_PREFIX = "r3-cost-"
 COST_UNITS = 20
 SMOKE_UNITS = 2
 # Raised from 40 by the owner, 2026-12-05 (AM-3): the realism rewrite makes chats longer.
-COST_LIMIT_USD = 55.0
+# The owner raises it for a resume (WCATBENCH_R3_MEM0_CAP=70 ...); the brake keeps counting from the first start.
+COST_LIMIT_USD = float(os.environ.get("WCATBENCH_R3_MEM0_CAP", "55.0"))
 # The build reads the key's spend before every SPEND_STEP adds and stops before the cap would be crossed.
-SPEND_STEP = 100
+# Adds per batch; the build waits for a batch to finish before the next, so a wider batch is faster and the brake
+# can overshoot by one batch's cost (coordinator, 2026-12-05: up to about $5 accepted). Named, logged in build.json.
+SPEND_STEP = int(os.environ.get("WCATBENCH_R3_MEM0_BATCH", "100"))
 SPEND_GUARD_LOG = "spend-guard.csv"
 COST_WAIT = 900
 # The owner tells the two models' spends apart on OpenRouter by time: one model's runs end this long before the
