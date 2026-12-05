@@ -1060,6 +1060,44 @@ def fake_judge(sheets: list[dict[str, Any]], into: Path) -> dict[str, list[dict[
     return {"claude": verdicts, "gpt": verdicts}
 
 
+def describe_oracle_names():
+    long_text = " ".join(f"word{i}" for i in range(400))
+    doc = {
+        "id": "44a89c870d",
+        "kind": "document",
+        "text": long_text,
+        "metadata": {"filename": "Renewal v0.2.pdf", "title": "Renewal"},
+    }
+    note = {"id": "3a9459f3a2", "kind": "note", "text": long_text, "metadata": {"title": "Half-term plans"}}
+    plan = {
+        "q1": {"evidence": ["44a89c870d"], "answer": "x"},
+        "q2": {"evidence": ["3a9459f3a2"], "answer": "y"},
+        "q3": {"evidence": ["0000000000"], "answer": "z"},
+    }
+    corpus = {
+        "44a89c870d": doc,
+        "3a9459f3a2": note,
+        "0000000000": {
+            "id": "0000000000",
+            "kind": "document",
+            "text": long_text,
+            "metadata": {"filename": "Other.pdf", "title": "Renewal"},
+        },
+    }
+
+    def it_counts_an_output_that_names_the_record_by_file_name_or_note_title():
+        output = (
+            '{"items": [{"url": "file:///native/documents/Renewal%20v0.2.pdf", "excerpt": "word9 word10"},'
+            ' {"kind": "note", "title": "Half-term plans"}]}'
+        )
+        checked = stores_.oracle(lambda _q: output, plan, corpus, "seed")
+        assert {r["question"]: r["hit"] for r in checked["queries"]} == {"q1": True, "q2": True, "q3": False}
+
+    def it_does_not_count_a_shared_document_title_or_a_short_name():
+        assert not stores_.names_record("Renewal", [corpus["0000000000"]])
+        assert stores_.record_names({"id": "abc", "kind": "note", "metadata": {"title": "Easter"}}) == []
+
+
 def describe_dry_stage():
     def it_runs_a_pilot_with_the_as_of_line_and_writes_its_tables(
         world: dict[str, Path], monkeypatch: pytest.MonkeyPatch

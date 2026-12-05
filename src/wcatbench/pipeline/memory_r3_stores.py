@@ -25,6 +25,7 @@ import shutil
 import sqlite3
 import subprocess  # nosec B404
 import time
+import urllib.parse
 import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -732,6 +733,25 @@ def grep_files(items: list[str], query: str) -> str:
     return "\n".join(i for i in (words(x) for x in items) if all(f" {w} " in f" {i} " for w in needed))
 
 
+MIN_NAME = 8
+
+
+def record_names(record: dict[str, Any]) -> list[str]:
+    """What names one record and no other: its id, its file name, its mail thread or message id, and for a note its
+    title (an Obsidian note's title is its file name). A document title is left out: versions share it."""
+    meta = record.get("metadata") or {}
+    native = meta.get("native") or {}
+    names = [record.get("id"), meta.get("filename"), native.get("thrid"), native.get("message_id")]
+    if record.get("kind") == "note":
+        names.append(meta.get("title"))
+    return [str(n).lower() for n in names if n and len(str(n)) >= MIN_NAME]
+
+
+def names_record(output: str, records: list[dict[str, Any]]) -> bool:
+    text = urllib.parse.unquote(output).lower()
+    return any(name in text for r in records for name in record_names(r))
+
+
 def oracle(
     search: Callable[[str], str],
     plan: dict[str, dict[str, Any]],
@@ -756,6 +776,9 @@ def oracle(
             # wcat search shows a cut excerpt, so only the record's opening run can be there (pilot, 2026-12-04).
             haystack = words(output)
             hit = any(run in haystack for r in records for run in shingles(words(str(r.get("text") or ""))))
+            # A cut excerpt can hold no 6-word run of a long record that the output still names (wcat-b-fix,
+            # heldout-1, 2026-12-05: a document by its file name, a note by its title); the same for every row.
+            hit = hit or names_record(output, records)
         rows.append({"question": qid, "query_words": len(query.split()), "hit": hit, "output_chars": len(output)})
     hits = sum(r["hit"] for r in rows)
     return {"queries": rows, "hits": hits, "ok": len(rows) >= 3 and hits >= 2}
