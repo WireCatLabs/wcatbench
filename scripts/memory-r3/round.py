@@ -347,6 +347,9 @@ def main(argv: list[str] | None = None) -> int:
         "--usd", type=float, default=0.0, help="mem0-cost-estimate: the 20 adds' cost, from the provider"
     )
     parser.add_argument("--approved-10x", default="", help="mem0-cost-choose: who approved 10x, and when")
+    parser.add_argument(
+        "--recheck", type=int, default=0, help="mem0-cost-smoke: read attempt N again without sending anything"
+    )
     args = parser.parse_args(argv)
     if args.step == "tools":
         print(json.dumps(r3.build_pyx(), indent=1))
@@ -363,7 +366,8 @@ def main(argv: list[str] | None = None) -> int:
     elif args.step == "mem0-plan":
         print(json.dumps(rivals.mem0_plan(round_of(args).dataset), indent=1))
     elif args.step == "mem0-cost-smoke":
-        print(json.dumps(rivals.cost_smoke(corpus_of("1x").parent, COST_PILOT, args.slug, args.model), indent=1))
+        smoke = rivals.cost_smoke(corpus_of("1x").parent, COST_PILOT, args.slug, args.model, recheck=args.recheck)
+        print(json.dumps(smoke, indent=1))
     elif args.step == "mem0-cost":
         view = r3.DATA / "views" / "1x-dev"
         plan = archive_.load_plan(view) if (view / "keys.json").exists() else None

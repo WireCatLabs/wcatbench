@@ -21,7 +21,7 @@ from typing import Any
 
 from loguru import logger
 
-from wcatbench.core.errors import PermanentError
+from wcatbench.core.errors import PermanentError, TransientError
 from wcatbench.core.relay import Tool
 from wcatbench.core.secrets import service_key
 from wcatbench.pipeline import memory_bank
@@ -207,6 +207,50 @@ def settled_usage(read: Callable[[], float] | None, poll: float | None = None) -
     return last
 
 
+USAGE_BEFORE = "usage-before.jsonl"
+# Mem0 answered a memory list with HTTP 429 past the client's own retries (smoke 1, 2026-12-05): wait longer.
+SLOW_TRIES = 10
+SLOW_WAIT = 60.0
+
+
+def usage_before(root: Path, user: str, usage: Callable[[], float] | None, poll: float | None) -> float:
+    """The settled spend before a run, written down at once: a run that dies later still has it."""
+    before = settled_usage(usage, poll)
+    root.mkdir(parents=True, exist_ok=True)
+    with (root / USAGE_BEFORE).open("a") as handle:
+        handle.write(json.dumps({"user": user, "usage": before, "at": datetime.now(UTC).isoformat()}) + "\n")
+    return before
+
+
+def spend_rows(root: Path, user: str) -> list[dict[str, Any]]:
+    path = root / SPEND_LOG
+    if not path.exists():
+        return []
+    rows = [r for r in csv.DictReader(path.read_text().splitlines()) if not user or r["user"] == user]
+    return [r | {"at": datetime.fromisoformat(r["start"])} for r in rows]
+
+
+def slow(call: Callable[[], Any]) -> Any:
+    for attempt in range(1, SLOW_TRIES + 1):
+        try:
+            return call()
+        except TransientError as error:
+            if attempt == SLOW_TRIES:
+                raise
+            logger.warning("Mem0 read: {}; again in {:.0f} s ({}/{})", error, SLOW_WAIT, attempt, SLOW_TRIES)
+            time.sleep(SLOW_WAIT)
+    return None
+
+
+def memories_of(store: Any, user: str) -> list[dict[str, Any]]:
+    result: list[dict[str, Any]] = slow(
+        lambda: stores_.windowed(
+            lambda page, body: store.api.request("POST", f"/v3/memories/?page={page}&page_size=100", body), user
+        )
+    )
+    return result
+
+
 def spend_start(root: Path, slug: str) -> datetime:
     """Refuses a run that starts within COST_GAP_SECONDS of another model's last run."""
     path = root / SPEND_LOG
@@ -360,14 +404,11 @@ def cost_pilot(
     path = folder / "cost.csv"
     started = spend_start(root, slug)
     outcome, spent = "stopped", None
-    before = settled_usage(usage, usage_poll)
+    before = usage_before(root, user, usage, usage_poll)
     logger.info("Mem0 cost pilot: {} adds as {} with {}; status file {}", len(sample), user, model, path)
     try:
         sent, refused, events, seen = send_and_wait(build, store, sample, poll)
         outcome = "sent"
-        memories = stores_.windowed(
-            lambda page, body: store.api.request("POST", f"/v3/memories/?page={page}&page_size=100", body), user
-        )
         spent = settled_usage(usage, usage_poll) - before
         processed = sum(str(e.get("status")) in ("SUCCEEDED", "FAILED") for e in events.values())
         share = f"{spent / processed:.6f}" if processed else ""
@@ -397,6 +438,7 @@ def cost_pilot(
                 )
                 handle.flush()
         (folder / "events.jsonl").write_text("".join(json.dumps(e, default=str) + "\n" for e in events.values()))
+        memories = memories_of(store, user)
     finally:
         spend_end(root, slug, "pilot", user, started, outcome, spent)
         if own:
@@ -442,7 +484,7 @@ def send_and_wait(
     deadline = time.monotonic() + COST_WAIT
     waiting = {u["id"] for u in units} - set(refused)
     while waiting and time.monotonic() < deadline:
-        for rid, event in add_events(store, build.user, started).items():
+        for rid, event in slow(lambda: add_events(store, build.user, started)).items():
             if rid in waiting and event.get("status") in ("SUCCEEDED", "FAILED"):
                 events[rid], seen[rid] = event, datetime.now(UTC)
                 waiting.discard(rid)
@@ -574,34 +616,56 @@ def cost_smoke(
     poll: float = 10.0,
     usage: Callable[[], float] | None = None,
     usage_poll: float | None = None,
+    recheck: int = 0,
 ) -> dict[str, Any]:
     """Before a model's 20 adds: 2 of them (the first two of the sample) under a smoke user of their own, through the
-    same check. Each attempt gets a new user, so a failed attempt never mixes into the next."""
+    same check. Each attempt gets a new user, so a failed attempt never mixes into the next. `recheck` N reads
+    attempt N's events and memories again without sending (after a read failed: Mem0 answered 429)."""
     if not SLUG.fullmatch(slug) or not model:
         raise PermanentError("give --slug (lower-case letters and digits) and --model, the model the org's BYOK uses")
     folder = root / slug
     folder.mkdir(parents=True, exist_ok=True)
-    attempt = len(list(folder.glob("smoke-*.json"))) + 1
+    tried = [r for r in spend_rows(root, "") if r["slug"] == slug and r["step"] == "smoke"]
+    attempt = max(len(list(folder.glob("smoke-*.json"))), len(tried)) + 1
     user = f"{COST_USER_PREFIX}{slug}-smoke{attempt}"
     units = cost_sample(r3.units(archive.load(dataset)))[:SMOKE_UNITS]
     build = mem0_.Mem0Build(dataset, folder, user, infer=True, units_of=r3.units, account=MEM0_ACCOUNT)
-    own = store is None
-    store = store or build.store()
-    started = spend_start(root, slug)
-    outcome, spent = "stopped", None
-    before = settled_usage(usage, usage_poll)
-    logger.info("Mem0 smoke test: {} adds as {} with {}", len(units), user, model)
-    try:
-        _, refused, events, _ = send_and_wait(build, store, units, poll)
-        outcome = "sent"
-        memories = stores_.windowed(
-            lambda page, body: store.api.request("POST", f"/v3/memories/?page={page}&page_size=100", body), user
-        )
-        spent = settled_usage(usage, usage_poll) - before
-    finally:
-        spend_end(root, slug, "smoke", user, started, outcome, spent)
-        if own:
-            store.close()
+    refused: dict[str, str] = {}
+    spent: float | None = None
+    if recheck:
+        # Read again what an earlier attempt sent (its events and memories), sending nothing and paying nothing.
+        attempt, user = recheck, f"{COST_USER_PREFIX}{slug}-smoke{recheck}"
+        sent_at = spend_rows(root, user)
+        if not sent_at:
+            raise PermanentError(f"{user} has no run in {root / SPEND_LOG}: nothing to recheck")
+        paid = sent_at[-1].get("provider_usd")
+        spent = float(paid) if paid else None
+        ids = {u["id"] for u in units}
+        own = store is None
+        store = store or build.store()
+        try:
+            events = {r: e for r, e in slow(lambda: add_events(store, user, sent_at[0]["at"])).items() if r in ids}
+            memories = memories_of(store, user)
+        finally:
+            if own:
+                store.close()
+    else:
+        own = store is None
+        store = store or build.store()
+        started = spend_start(root, slug)
+        outcome = "stopped"
+        before = usage_before(root, user, usage, usage_poll)
+        logger.info("Mem0 smoke test: {} adds as {} with {}", len(units), user, model)
+        try:
+            _, refused, events, _ = send_and_wait(build, store, units, poll)
+            outcome = "sent"
+            memories = memories_of(store, user)
+        finally:
+            if outcome == "sent":
+                spent = settled_usage(usage, usage_poll) - before
+            spend_end(root, slug, "smoke", user, started, outcome, spent)
+            if own:
+                store.close()
     checked = extraction_check(units, refused, events, memories, model) | {
         "user": user,
         "model": model,

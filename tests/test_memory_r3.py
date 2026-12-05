@@ -19,7 +19,7 @@ from typing import Any
 
 import pytest
 
-from wcatbench.core.errors import PermanentError
+from wcatbench.core.errors import PermanentError, TransientError
 from wcatbench.core.types import ItemState, Outcome, Usage
 from wcatbench.datasets.memory_r3 import runner as runner_
 from wcatbench.pipeline import memory_r2, memory_r2_calls, memory_r2_canary
@@ -1011,6 +1011,7 @@ def no_real_spend_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     """No test reads the owner's OpenRouter key: the spend reader is a constant and its polls do not wait."""
     monkeypatch.setattr(rivals, "openrouter_usage", lambda: 0.0)
     monkeypatch.setattr(rivals, "USAGE_POLL", 0.0)
+    monkeypatch.setattr(rivals, "SLOW_WAIT", 0.0)
 
 
 class FakeMem0:
@@ -1147,6 +1148,31 @@ def describe_mem0_cost_pilot():
         assert "out of quota" in failed["problems"][0]
         good = FakeMem0(model="gpt-6-luna")
         assert rivals.cost_smoke(dataset, tmp_path / "c9", "luna", "openai/gpt-6-luna", store=good, poll=0)["ok"]
+
+    def it_reads_a_limited_memory_list_again_and_rechecks_without_sending(world: dict[str, Path], tmp_path: Path):
+        dataset = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
+        root = tmp_path / "cost"
+        limited = FakeMem0(model="gpt-6-luna")
+        lists = limited.request
+
+        def answer(method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+            if path.startswith("/v3/memories/?"):
+                raise TransientError(f"{method} {path} -> HTTP 429")
+            return lists(method, path, body)
+
+        limited.request = answer  # type: ignore[method-assign]
+        with pytest.raises(TransientError):
+            rivals.cost_smoke(dataset, root, "luna", "openai/gpt-6-luna", store=limited, poll=0)
+        assert limited.sent == 2
+        limited.request = lists  # type: ignore[method-assign]
+        checked = rivals.cost_smoke(dataset, root, "luna", "openai/gpt-6-luna", store=limited, poll=0, recheck=1)
+        assert checked["ok"]
+        assert checked["user"].endswith("smoke1")
+        assert limited.sent == 2
+        again = FakeMem0(model="gpt-6-luna")
+        assert rivals.cost_smoke(dataset, root, "luna", "openai/gpt-6-luna", store=again, poll=0)["user"].endswith(
+            "smoke2"
+        )
 
     def it_aborts_an_extraction_build_at_the_first_failed_add(world: dict[str, Path], tmp_path: Path):
         dataset = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
