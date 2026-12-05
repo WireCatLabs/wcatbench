@@ -410,6 +410,8 @@ def small_units(units: list[dict[str, Any]], n: int = SMALL_UNITS) -> list[dict[
 
 def mem0_build(dataset: Path, folder: Path, row: str, small: bool = False) -> R3Mem0Build:
     """`small`: the small load under its own user (`…-small`), so a problem found in it never reaches the store."""
+    if small and folder.is_relative_to(r3.STORES):
+        r3.small_slice(dataset, (dataset / "corpus.jsonl").resolve().parent.name)
     units_of = (lambda records: small_units(r3.units(records))) if small else r3.units
     return R3Mem0Build(
         dataset,
@@ -440,7 +442,11 @@ def small_inspection(build: R3Mem0Build) -> Path:
         for u in build.units_of(archive.load(build.dataset))
     ]
     path = build.folder / "inspection.json"
-    path.write_text(json.dumps({"build": built, "units": units}, ensure_ascii=False, indent=1))
+    size = (build.dataset / "corpus.jsonl").resolve().parent.name
+    provenance = (
+        r3.slice_provenance(build.dataset, size, build.folder / "native") if (build.folder / "native").exists() else {}
+    )
+    path.write_text(json.dumps({"build": built | provenance, "units": units}, ensure_ascii=False, indent=1))
     return path
 
 
@@ -1296,13 +1302,19 @@ def bank_build(round_: Any) -> dict[str, Any]:
 
 def bank_build_small(round_: Any) -> dict[str, Any]:
     """Curate the representative export in a sibling folder. The round-2 builder keeps its full-build default."""
-    units, records = r3.small_records(round_.dataset)
+    units, records, _ = r3.small_slice(round_.dataset, round_.size)
     record_ids = {record["id"] for record in records}
     native = round_.stores / "memory-bank-src-small" / "native"
     entries = r3.small_native(round_.native, native, record_ids)
+    provenance = r3.slice_provenance(round_.dataset, round_.size, native)
     ceiling = round_.stores / "memory-bank-src-small" / "raw"
     r3.link_view(native, ceiling)
     store = round_.stores / "memory-bank-src-small"
-    built = bank_.build(round_.dataset, store, ceiling, bank_prompt(round_.dataset))
+    built = bank_.build(round_.dataset, store, ceiling, bank_prompt(round_.dataset)) | provenance
+    (store / "build.json").write_text(json.dumps(built, ensure_ascii=False, indent=1))
     inspection = r3.small_inspection(store, units, records, built, r3.native_inputs(units, entries))
+    from wcatbench.pipeline import memory_r2_stored as stored_
+
+    held = stored_.memory_bank(store).items
+    r3.write_small_audits(store, round_.dataset, round_.size, native, records, held, r3.store_check(records, held))
     return {"build": built, "inspection": str(inspection)}

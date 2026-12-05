@@ -41,6 +41,7 @@ from wcatbench.pipeline import memory_r2 as r2
 from wcatbench.pipeline import memory_r2_archive as archive_
 from wcatbench.pipeline import memory_r2_calls as r2_calls
 from wcatbench.pipeline import memory_r2_openviking as viking
+from wcatbench.pipeline import memory_r2_stored as stored_
 from wcatbench.pipeline import memory_r3 as r3
 from wcatbench.pipeline import memory_r3_count as count_
 from wcatbench.pipeline import memory_r3_judge as judge3
@@ -484,12 +485,28 @@ def main(argv: list[str] | None = None) -> int:
     elif args.step == "openviking-build":
         round_ = round_of(args)
         if args.small:
-            units, records = r3.small_records(round_.dataset)
+            units, records, _ = r3.small_slice(round_.dataset, round_.size)
             root = round_.stores / "openviking-b-small"
             try:
                 built = viking.build(round_.dataset, root, 0, lambda _records: units)
             finally:
                 viking.stop(root)
+            native = round_.stores / "wcat-b-small" / "native"
+            if not native.exists():
+                r3.small_native(round_.native, native, {record["id"] for record in records})
+            provenance = r3.slice_provenance(round_.dataset, round_.size, native)
+            built |= provenance
+            (root / "build.json").write_text(json.dumps(built, ensure_ascii=False, indent=1))
+            held_items = stored_.openviking(root).items
+            r3.write_small_audits(
+                root,
+                round_.dataset,
+                round_.size,
+                native,
+                records,
+                held_items,
+                r3.store_check(records, held_items),
+            )
             print(json.dumps(built, indent=1)[:2000])
             held = {unit["id"]: {"files_written": built.get("files", 0)} for unit in units}
             print("inspection bundle:", r3.small_inspection(root, units, records, built, held))

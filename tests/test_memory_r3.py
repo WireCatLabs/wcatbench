@@ -1062,6 +1062,25 @@ def describe_store_reading():
 
 
 def describe_rivals():
+    def it_checks_each_small_store_record_against_the_text_and_fields_it_was_given():
+        item = record("p1", "Bank", "CARD PAYMENT", "payment") | {
+            "timestamp": "2026-03-02T09:00:00+00:00",
+            "metadata": {"counterparty": "Dunmore Parts", "amount": "58.84", "currency": "GBP", "direction": "out"},
+        }
+        checked = r3.store_check([item], [r3.context_text(item)])
+        assert checked["records_given"] == checked["records_found"] == 1
+        assert not checked["records"][0]["missing"]
+        assert not r3.store_check([item], ["CARD PAYMENT"])["records"][0]["found"]
+
+    def it_labels_a_small_coverage_miss_as_a_loader_failure_when_all_evidence_is_selected(
+        world: dict[str, Path], tmp_path: Path
+    ):
+        dataset = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
+        records = [next(r for r in rivals.archive.load(dataset) if r["id"] == "b2c3d4e5f6")]
+        rows = r3.small_coverage(dataset, records, [""])["coverage"]
+        assert rows
+        assert all(row["cause"] == "loader-failure" for row in rows if not row["hit"])
+
     def it_writes_a_small_input_bundle_with_one_unit_per_kind(world: dict[str, Path], tmp_path: Path):
         dataset = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
         units, records = r3.small_records(dataset)

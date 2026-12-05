@@ -248,7 +248,10 @@ class R3WcatBuild:
             if code and not lingering:
                 raise PermanentError(f"{cli} {profile} conversations rebuild exited {code}: {json.dumps(reply)[:300]}")
             step = {"step": f"{cli} {profile} conversations rebuild", "runs": runs, "last_seconds": seconds}
-            out.append(step | ({"known": str(reply.get("error"))[:200]} if lingering else {}))
+            # Accepted only with the whole reply kept; a small load's store-check then proves its records are held.
+            out.append(
+                step | ({"known": str(reply.get("error"))[:200], "exit": code, "reply": reply} if lingering else {})
+            )
         commands = [["tg", p, "conversations", "embed", "--timeout", "30m"] for cli, p in chats if cli == "tg"]
         commands.append(["sync", "--timeout", "30m"])
         for command in commands:

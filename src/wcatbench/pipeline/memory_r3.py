@@ -35,6 +35,8 @@ from typing import Any, ClassVar
 from zoneinfo import ZoneInfo
 
 from wcatbench.core.errors import PermanentError
+from wcatbench.datasets.memory_r3 import export
+from wcatbench.datasets.memory_r3.export.common import Inputs
 from wcatbench.pipeline import memory_r2 as r2
 from wcatbench.pipeline import memory_r2_archive as archive
 from wcatbench.pipeline.memory_r2 import (
@@ -204,6 +206,15 @@ def tree_digest(root: Path) -> str:
     return digest.hexdigest()
 
 
+def native_digest(root: Path) -> str:
+    """A content digest, since small-build provenance must detect changed exported bytes."""
+    digest = hashlib.sha256()
+    for path in sorted(p for p in root.rglob("*") if p.is_file()):
+        digest.update(str(path.relative_to(root)).encode() + b"\0")
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
 # The questions as the round-2 machinery reads them: a folder with corpus.jsonl, questions.json, keys.json, key.json.
 
 
@@ -366,8 +377,90 @@ def small_records(dataset: Path) -> tuple[list[dict[str, Any]], list[dict[str, A
     return picked, [record for record in archive.load(dataset) if record["id"] in wanted]
 
 
+def small_slice(dataset: Path, size: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
+    """Freeze the shared small selection and reject it if the final corpus changed."""
+    from wcatbench.pipeline.memory_r3_rivals import corpus_target
+
+    corpus = corpus_target(dataset, size)
+    picked, records = small_records(dataset)
+    path = STORES / size / "small-slice.json"
+    body = {
+        "units": [unit["id"] for unit in picked],
+        "records": [record["id"] for record in records],
+        "corpus": corpus["corpus"],
+        "corpus_md5": corpus["md5"],
+    }
+    if path.exists():
+        saved = json.loads(path.read_text())
+        if saved.get("corpus_md5") != corpus["md5"]:
+            raise PermanentError(f"{path}: corpus md5 differs from the current frozen corpus")
+        if saved != body:
+            raise PermanentError(f"{path}: small slice differs from the shared selection")
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(body, ensure_ascii=False, indent=1) + "\n")
+    return picked, records, body
+
+
+def slice_provenance(dataset: Path, size: str, native: Path) -> dict[str, Any]:
+    """The immutable inputs that every small-store audit record must name."""
+    from wcatbench.pipeline.memory_r3_rivals import corpus_target
+
+    corpus = corpus_target(dataset, size)
+    slice_path = STORES / size / "small-slice.json"
+    if not slice_path.exists():
+        raise PermanentError(f"small slice is missing at {slice_path}")
+    saved = json.loads(slice_path.read_text())
+    if saved.get("corpus_md5") != corpus["md5"]:
+        raise PermanentError(f"{slice_path}: corpus md5 differs from the current frozen corpus")
+    return {
+        "corpus": corpus["corpus"],
+        "corpus_md5": corpus["md5"],
+        "slice": str(slice_path),
+        "slice_sha256": hashlib.sha256(slice_path.read_bytes()).hexdigest(),
+        "native_sha256": native_digest(native),
+    }
+
+
 def small_native(native: Path, into: Path, record_ids: set[str]) -> list[dict[str, Any]]:
-    """Hard-link precisely the native import inputs used by a representative load into its isolated build folder."""
+    """Re-export only selected records, so container formats cannot smuggle the full corpus into a small load."""
+    size = native.name
+    try:
+        inputs = Inputs.load(DATA, size)
+    except (FileNotFoundError, KeyError):
+        # The tiny in-tree fixture predates the generator inputs. Production data always takes the re-export path.
+        return _legacy_small_native(native, into, record_ids)
+    slice_path = STORES / size / "small-slice.json"
+    if not slice_path.exists():
+        raise PermanentError(f"small slice is missing at {slice_path}")
+    expected = json.loads(slice_path.read_text()).get("corpus_md5")
+    current = hashlib.md5((DATA / "corpus" / size / "corpus.jsonl").read_bytes(), usedforsecurity=False).hexdigest()
+    if current != expected:
+        raise PermanentError(f"{DATA / 'corpus' / size / 'corpus.jsonl'} does not match {slice_path}")
+    if into.exists():
+        shutil.rmtree(into)
+    selected = [record for record in inputs.records if str(record["id"]) in record_ids]
+    if {str(record["id"]) for record in selected} != record_ids:
+        raise PermanentError("small native slice names records absent from the export corpus")
+
+    class SlicedInputs(Inputs):
+        @property
+        def out(self) -> Path:
+            return into
+
+    sliced = SlicedInputs(inputs.data, inputs.size, selected, inputs.specs, inputs.world)
+    into.mkdir(parents=True)
+    entries = [entry for exporter in export.EXPORTERS for entry in exporter(sliced)]
+    written = [entry.json() for entry in entries]
+    (into / "imports.json").write_text(json.dumps(written, ensure_ascii=False, indent=2) + "\n")
+    covered = {str(rid) for entry in written if entry.get("command") for rid in entry.get("records") or []}
+    if covered != record_ids:
+        raise PermanentError(f"small native export covered {len(covered)} records, expected {len(record_ids)}")
+    return written
+
+
+def _legacy_small_native(native: Path, into: Path, record_ids: set[str]) -> list[dict[str, Any]]:
+    """Keep the old unit fixture functional until it is converted to generator inputs."""
     if into.exists():
         shutil.rmtree(into)
     every = imports_of(native)
@@ -433,6 +526,85 @@ def native_inputs(units_: list[dict[str, Any]], entries: list[dict[str, Any]]) -
             "import_entries": used,
         }
     return out
+
+
+def store_check(records: list[dict[str, Any]], items: list[str]) -> dict[str, Any]:
+    """Record the fields a small store actually retained, rather than trusting its input ledger."""
+    from wcatbench.pipeline import setup_gates as setup_
+
+    text = "\n".join(setup_.normalise(item) for item in items)
+    rows = []
+    for record in records:
+        wanted = [str(record.get("text") or ""), record.get("timestamp", "")[:10], *fields(record)]
+        wanted = [value for value in wanted if value.strip()]
+        missing = [value for value in wanted if setup_.normalise(value) not in text]
+        rows.append({"id": record["id"], "given": wanted, "found": not missing, "missing": missing})
+    return {
+        "records_given": len(records),
+        "records_found": sum(row["found"] for row in rows),
+        "records": rows,
+    }
+
+
+def archive_store_check(native: Path, archive_root: Path, records: list[dict[str, Any]]) -> dict[str, Any]:
+    """The ceiling must expose byte-identical exported files, excluding only harness-only inputs."""
+    absent = []
+    changed = []
+    for source in sorted(p for p in native.rglob("*") if p.is_file()):
+        relative = source.relative_to(native)
+        if str(relative) in wcat_only(native):
+            continue
+        target = archive_root / relative
+        if not target.exists():
+            absent.append(str(relative))
+        elif target.read_bytes() != source.read_bytes():
+            changed.append(str(relative))
+    result = store_check(records, [p.read_text(errors="replace") for p in archive_root.rglob("*") if p.is_file()])
+    result["files_missing"] = absent
+    result["files_changed"] = changed
+    return result
+
+
+def small_coverage(dataset: Path, records: list[dict[str, Any]], items: list[str]) -> dict[str, Any]:
+    """Coverage for every checkable dev value, with an explicit reason for each small-load miss."""
+    from wcatbench.pipeline import memory_r3_stores as stores_
+    from wcatbench.pipeline import setup_gates as setup_
+
+    corpus = {str(record["id"]): setup_.normalise(stores_.readable(record)) for record in archive.load(dataset)}
+    selected = {str(record["id"]) for record in records}
+    plan = archive.load_plan(dataset)
+    rows = []
+    for qid, slot in sorted(plan.items()):
+        evidence = {str(rid) for rid in slot.get("evidence") or []}
+        if not evidence & selected:
+            continue
+        for index, value in enumerate(slot.get("value_forms") or []):
+            value_plan = stores_.widened({qid: {**slot, "value_forms": [value]}})
+            needle = setup_.needles(value_plan, corpus)
+            if not needle:
+                continue
+            covered = setup_.coverage(needle, setup_.Exported(items, "small store"))[0]
+            row = {"id": f"{qid}:{index}", "key": qid, "value": value, "hit": covered["hit"]}
+            if not row["hit"]:
+                row["cause"] = "outside-slice" if evidence - selected else "loader-failure"
+            rows.append(row)
+    return {"records": len(records), "coverage": rows}
+
+
+def write_small_audits(
+    folder: Path,
+    dataset: Path,
+    size: str,
+    native: Path,
+    records: list[dict[str, Any]],
+    items: list[str],
+    check: dict[str, Any],
+) -> None:
+    provenance = slice_provenance(dataset, size, native)
+    (folder / "store-check.json").write_text(json.dumps(check | provenance, ensure_ascii=False, indent=1))
+    (folder / "coverage.json").write_text(
+        json.dumps(small_coverage(dataset, records, items) | provenance, ensure_ascii=False, indent=1)
+    )
 
 
 # Session folders.
@@ -682,17 +854,44 @@ class R3Round(R2Round):
 
         if self.native is None:
             raise PermanentError("no native export for small build")
-        picked, records = small_records(self.dataset)
+        picked, records, _ = small_slice(self.dataset, self.size)
         record_ids = {record["id"] for record in records}
         native = self.stores / "wcat-b-small" / "native"
         entries = small_native(self.native, native, record_ids)
+        provenance = slice_provenance(self.dataset, self.size, native)
         wcat_root = self.stores / "wcat-b-small" / "store"
-        wcat = stores_.R3WcatBuild(wcat_root, self.PREFIX, WCAT_BIN, r2.NODE, ENGINES, MODELS).build(native)
+        wcat = stores_.R3WcatBuild(wcat_root, self.PREFIX, WCAT_BIN, r2.NODE, ENGINES, MODELS).build(
+            native, {"corpus": provenance["corpus"], "md5": provenance["corpus_md5"]}
+        )
+        wcat |= provenance
+        (wcat_root / "built.json").write_text(json.dumps(wcat, ensure_ascii=False, indent=1))
         ceiling = self.stores / "ceiling-small" / "archive"
         counts = link_view(native, ceiling)
+        source = ceiling.parent / "archive.source.json"
+        source.write_text(json.dumps(json.loads(source.read_text()) | provenance, ensure_ascii=False, indent=1))
         inputs = native_inputs(picked, entries)
-        small_inspection(self.stores / "wcat-b-small", picked, records, wcat, inputs)
-        small_inspection(self.stores / "ceiling-small", picked, records, counts, inputs)
+        small_inspection(self.stores / "wcat-b-small", picked, records, wcat | provenance, inputs)
+        small_inspection(self.stores / "ceiling-small", picked, records, counts | provenance, inputs)
+        from wcatbench.pipeline import memory_r2_stored as stored_
+
+        write_small_audits(
+            self.stores / "wcat-b-small",
+            self.dataset,
+            self.size,
+            native,
+            records,
+            stored_.wcat(wcat_root).items,
+            store_check(records, stored_.wcat(wcat_root).items),
+        )
+        write_small_audits(
+            self.stores / "ceiling-small",
+            self.dataset,
+            self.size,
+            native,
+            records,
+            [p.read_text(errors="replace") for p in ceiling.rglob("*") if p.is_file()],
+            archive_store_check(native, ceiling, records),
+        )
         return {"wcat": wcat, "ceiling": counts}
 
     def templates(self) -> None:

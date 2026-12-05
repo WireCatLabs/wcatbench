@@ -33,12 +33,13 @@ from wcatbench.core.relay import Tool
 from wcatbench.pipeline import memory_r2_archive as archive
 from wcatbench.pipeline.memory_r2_mem0 import units
 
-VENV = Path("/var/tmp/wcat-r2-rivals/openviking-0.5.6")  # nosec B108
+# Round 3 reinstalled these under ~/.cache after /var/tmp/wcat-r2-rivals was removed; the defaults are round 2's.
+VENV = Path(os.environ.get("WCATBENCH_OPENVIKING_HOME", "/var/tmp/wcat-r2-rivals/openviking-0.5.6"))  # nosec B108
 OV = VENV / "bin" / "ov"
 PORT = 19433
 OLLAMA = "http://127.0.0.1:11535"
-OLLAMA_MODELS = Path("/var/tmp/wcat-r2-rivals/ollama-models")  # nosec B108
-OLLAMA_PID = Path("/var/tmp/wcat-r2-rivals/ollama.pid")  # nosec B108
+OLLAMA_MODELS = Path(os.environ.get("WCATBENCH_OLLAMA_MODELS", "/var/tmp/wcat-r2-rivals/ollama-models"))  # nosec B108
+OLLAMA_PID = Path(os.environ.get("WCATBENCH_OLLAMA_PID", "/var/tmp/wcat-r2-rivals/ollama.pid"))  # nosec B108
 EMBEDDING = {"model": "qwen3-embedding:0.6b", "dimension": 1024}
 VLM = {"provider": "openai-codex", "model": "gpt-5.6-terra", "api_base": "https://chatgpt.com/backend-api/codex"}
 TARGET = "viking://resources/archive"
