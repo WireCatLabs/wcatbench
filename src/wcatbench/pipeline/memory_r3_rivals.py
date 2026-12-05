@@ -479,6 +479,7 @@ def send_and_wait(
         error = build.add(store, unit)
         if error:
             refused[unit["id"]] = error
+            logger.warning("Mem0 refused add {}: {}", unit["id"], error)
     events: dict[str, dict[str, Any]] = {}
     seen: dict[str, datetime] = {}
     deadline = time.monotonic() + COST_WAIT
