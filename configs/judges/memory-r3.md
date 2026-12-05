@@ -42,7 +42,7 @@ For each answer decide:
     - a date must match the day;
     - when records disagree, the latest value is correct: an answer that gives the key, or names the conflict and
       ends with the key's value as the answer, is correct; an answer that gives only an older value from
-      `stale_values` is "stale" (and `stale_used`);
+      `stale_values` is "stale" (and `stale_used`), even when it cites a record that states that older value;
     - for "cancelled", the answer must say it was cancelled;
     - for "aggregate", the total or count must match exactly;
     - for a contradiction the key names both sources; an answer that gives only one side is "partial";

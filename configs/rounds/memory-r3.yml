@@ -305,8 +305,9 @@ judges:
   # Frozen before data: memory_r3_judge.judge_all refuses to run when the text's sha256 differs (Checklist C).
   # KEYS-LATEST (owner, 2026-12-05 16:33, before any judge call on heldout-1): the key is the latest value, ties
   # listed as alternates; naming the conflict and ending with the latest value is correct; a stale-only answer is
-  # stale. md5 06d21efde5ea0ec2d89bbc71814b7605. Was d880b61b… (dev pilot).
-  text_sha256: 792c55f51885590a053c62904e56167a24403f9e58ded00c67f859ee2a654585
+  # stale, even when it cites a record that states the older value. md5 0fce1ce57312a4500dba8148f1fc8f71. Was
+  # d880b61b… (dev pilot), then 06d21efd… (16:45, never used to judge).
+  text_sha256: c97e7e7085ddce7f0199117953fd36c99abd2b3a69361b4b2f2c99a211d7c4c4
   claude: >-
     Claude Code headless (claude -p, model haiku), no tools. Was opus; changed 2026-12-05 by the owner's Claude limit
     ruling (relayed by the lead), before any judge call (memory_r3_judge.MODELS)

@@ -334,6 +334,11 @@ def describe_secondary_tables():
         text = judge3.JUDGE_TEXT.read_text()
         assert "`alternates`" in text
         assert "ends with the key's value" in text
+        assert "even when it cites a record that states that older value" in text
+        stale = {"claude": {("r", qid): {"verdict": "stale"}}, "gpt": {("r", qid): {"verdict": "stale"}}}
+        assert report3.run_outcome(stale, ("r", qid)) is False
+        named = {"claude": {("r", qid): {"verdict": "correct"}}, "gpt": {("r", qid): {"verdict": "correct"}}}
+        assert report3.run_outcome(named, ("r", qid)) is True
 
     def it_gives_the_empty_store_row_wcat_bs_home_over_a_store_with_no_database(world: dict[str, Path], tmp_path: Path):
         view = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
