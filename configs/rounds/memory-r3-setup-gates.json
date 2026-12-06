@@ -15,7 +15,11 @@
     "gate-none": {"all": "control row: no memory by design"},
     "empty-store": {"all": "trivial row (IDEA-23): wcat-b's agent and skill over a wcat store with no data, by design"},
     "trivial-idk": {"all": "trivial row (IDEA-23): no session, answers \"I don't know\" to every question"},
-    "mem0-default": {"records": "lead ruling A, 2026-12-06: Mem0's shipped extraction stored 0 memories from unit 6f818e5dbd7a, which holds the heldout-3 lure 2f73cacb76 of q7bdbcd95; the export lost nothing (Mem0's own count for the unit is 0). Footnote: lure absent from Mem0's store, may make the question easier"}
+    "mem0-default": {"records": "lead ruling A, 2026-12-06: Mem0's shipped extraction stored 0 memories from unit 6f818e5dbd7a, which holds the heldout-3 lure 2f73cacb76 of q7bdbcd95; the export lost nothing (Mem0's own count for the unit is 0). Footnote: lure absent from Mem0's store, may make the question easier"},
+    "openviking-b": {
+      "records": "lead ruling A, 2026-12-06: OpenViking splits a long document into section files (heading in the file name), so a six-word run crosses a section boundary; heldout-1's 2 missing evidence records (pdf, docx) have every word and the key value in their own folder, and the gate counted 2 no-text records as missing too; heldout-3 passed with no waiver. Each later set is checked first by v3-lead/scripts/ov_gate_diag.py. Footnote: OpenViking store checked by words per document folder, not by six-word runs: it splits long documents into section files",
+      "oracle": "lead ruling A, 2026-12-06: the gate's oracle greps one file for 8 words, which a section split cuts apart (heldout-1: 1 of 3); `ov find`, the row's own search, returns the evidence folder for 2 of 3; heldout-3 passed with no waiver. Each later set is checked first by v3-lead/scripts/ov_gate_diag.py (ov find at 2 of 3)"
+    }
   },
   "pilot": {
     "max_questions": 2,
