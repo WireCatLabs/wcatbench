@@ -293,6 +293,9 @@ ROWS = {
     # dropped): its skill was revised after the h3 failure analysis; stages before 2026-12-06 ~06:00 carry the older
     # label "skill revised after reading h3 transcripts".
     "wcat-b-fixed-skill441plus": Row("wcat-b-fixed-skill441plus", "wcat", skill=True),
+    # The code-only arm with only cli-core swapped for the #3779 fix (lead, 2026-12-06): same wirecat and CLI packs,
+    # same skill and store, so the gap to code-only is the core change alone.
+    "wcat-b-3779": Row("wcat-b-3779", "wcat", skill=True),
 }
 # Release day pins the version here (or in the variable) and syncs wcat-b-new's store; "" refuses the rows that use it.
 WCAT_NEW_VERSION = os.environ.get("WCATBENCH_R3_WCAT_NEW_VERSION", "")
@@ -306,6 +309,7 @@ RUNTIME_DIR_ROWS = {
     "wcat-b-fixed-codeonly": "/run/user/1000",
     "wcat-b-fixed-skilld12": "/run/user/1000",
     "wcat-b-fixed-skill441plus": "/run/user/1000",
+    "wcat-b-3779": "/run/user/1000",
 }
 # The skill arms' builds: copies of the fixed build with only wcat skill files replaced (each pins.json `skill_arm`
 # block names the replaced files' sha256 prefixes; the stage preflight checks them). Row: (build, label note).
@@ -320,6 +324,12 @@ SKILL_ARMS = {
         "fixed build + skill 441e251+, skill revised after the h3 failure analysis (general rules, no question-"
         "specific tuning); whole set rerun",
     ),
+}
+# Core arms: the code-only arm (its skill, its store) on a build where only cli-core differs; the build's pins.json
+# label names the core. Row: (build, label note).
+WCAT_3779_VERSION = os.environ.get("WCATBENCH_R3_WCAT_3779_VERSION", "fixed-ff90f81765-coref87c938ce")
+CORE_ARMS = {
+    "wcat-b-3779": (WCAT_3779_VERSION, "previous skill (441e251), on the code-only store"),
 }
 FIXED_SKILL_SHA256 = "0794dd7f1800520f4409a6c627e4c81ec0b72648837b4cf0e236acbd93786d1c"
 # The code-only arm's skill: wcat-b-new's installed skill folder, copied once, so a rebuild of wcat-b-new's home cannot
@@ -1377,7 +1387,8 @@ class R3Round(R2Round):
         LAUNCHER.mkdir(parents=True, exist_ok=True)
         write_executable(LAUNCHER / "wcat", LAUNCHER_TEXT)
         relocated_bin(self.PREFIX, WCAT_BIN)
-        for version in (WCAT_NEW_VERSION, WCAT_FIXED_VERSION, *(v for v, _ in SKILL_ARMS.values())):
+        arms = (*SKILL_ARMS.values(), *CORE_ARMS.values())
+        for version in (WCAT_NEW_VERSION, WCAT_FIXED_VERSION, *(v for v, _ in arms)):
             if version and (wcat_tools(version)[0] / "node_modules").exists():
                 relocated_bin(*wcat_tools(version))
         real = {
@@ -1418,9 +1429,9 @@ class R3Round(R2Round):
         home = self.stores / "wcat-b" / "homes" / "wcat-b"
         old = WcatSetup(WCAT_VERSION, self.PREFIX, WCAT_BIN, self.wcat_root, home)
         name = row.name if row else "wcat-b"
-        if name in ("wcat-b-fixed", "wcat-b-fixed-codeonly", *SKILL_ARMS):
+        if name in ("wcat-b-fixed", "wcat-b-fixed-codeonly", *SKILL_ARMS, *CORE_ARMS):
             store = Path(WCAT_FIXED_STORE) if WCAT_FIXED_STORE else self.stores / "wcat-b-fixed" / "store"
-            arm_version, arm_note = SKILL_ARMS.get(name, (WCAT_FIXED_VERSION, ""))
+            arm_version, arm_note = (SKILL_ARMS | CORE_ARMS).get(name, (WCAT_FIXED_VERSION, ""))
             if name in SKILL_ARMS and not arm_version:
                 raise PermanentError(f"{name}: no build pinned (WCATBENCH_R3_WCAT_SKILL441PLUS_VERSION is empty)")
             prefix, wrappers = wcat_tools(arm_version)
@@ -1435,7 +1446,7 @@ class R3Round(R2Round):
                 fixed,
                 skill_from=str(WCAT_CODEONLY_SKILL),
                 skill_verbatim=True,
-                note="previous skill (441e251), code-only",
+                note=arm_note or "previous skill (441e251), code-only",
             )
         if name not in ("wcat-b-new", "wcat-b-newskill"):
             return old

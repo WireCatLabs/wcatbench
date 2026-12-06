@@ -329,19 +329,37 @@ def wcat_preflight(round_: r3.R3Round, rows: list[str]) -> dict[str, dict[str, A
     pair = [out[n]["skill_sha256"] for n in ("wcat-b-newskill", "wcat-b-new") if n in out]
     if len(pair) == 2 and pair[0] != pair[1]:
         raise PermanentError(f"wcat-b-newskill's skill {pair[0]} is not wcat-b-new's {pair[1]}")
-    if "wcat-b-fixed-codeonly" in out:
+    for name in [n for n in ("wcat-b-fixed-codeonly", *r3.CORE_ARMS) if n in out]:
         # The code-only arm measures the fixes alone: its skill must be the one newskill and main ran, to the byte.
         reference = r3.CODEONLY_SKILL_REFERENCE
         if not reference.exists():
-            raise PermanentError(f"wcat-b-fixed-codeonly: no reference skill sha256 at {reference}")
+            raise PermanentError(f"{name}: no reference skill sha256 at {reference}")
         want = json.loads(reference.read_text())["wcat_rows"]["wcat-b-new"]["skill_sha256"]
-        got = out["wcat-b-fixed-codeonly"]["skill_sha256"]
+        got = out[name]["skill_sha256"]
         if got != want:
-            raise PermanentError(f"wcat-b-fixed-codeonly's skill {got} is not the one newskill and main ran ({want})")
+            raise PermanentError(f"{name}'s skill {got} is not the one newskill and main ran ({want})")
     for name in r3.SKILL_ARMS:
         if name in out:
             skill_arm_check(round_, name, out[name])
+    for name in r3.CORE_ARMS:
+        if name in out:
+            out[name]["cli_core"] = core_arm_check(round_.wcat_setup(r3.ROWS[name]).prefix, name)
     return out
+
+
+def core_arm_check(prefix: Path, name: str) -> dict[str, str]:
+    """A core arm differs from code-only in cli-core alone: the pack its pins.json names must be the one on disk, and
+    every cli-core the install resolves must come from that pack, or the arm would run (or replay) the old core."""
+    core = json.loads((prefix / "pins.json").read_text()).get("cli_core") or {}
+    pack = Path(core.get("pack") or "")
+    if not pack.is_file() or hashlib.sha256(pack.read_bytes()).hexdigest() != core.get("pack_sha256"):
+        raise PermanentError(f"{name}: the cli-core pack {pack} is missing or not the pinned sha256")
+    installed = [p.name for p in (prefix / "node_modules" / ".pnpm").glob("@wirecat+cli-core@*")]
+    # pnpm cuts long folder names, but the pack's own folder (packs-core<sha>) stays whole in them.
+    stem = f"+{pack.parent.name}+"
+    if not installed or any(stem not in p for p in installed):
+        raise PermanentError(f"{name}: cli-core resolves to {installed}, not only the pinned pack {pack.name}")
+    return {"sha": str(core.get("sha")), "package_version": str(core.get("package_version")), "pack": pack.name}
 
 
 def skill_arm_check(round_: r3.R3Round, name: str, row: dict[str, Any]) -> None:

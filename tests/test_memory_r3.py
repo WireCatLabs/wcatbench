@@ -641,6 +641,60 @@ def describe_secondary_tables():
         found = round_script().wcat_preflight(round_, ["wcat-b-fixed-codeonly"])
         assert found["wcat-b-fixed-codeonly"]["skill_sha256"] == digest
 
+    def it_runs_the_3779_arm_as_code_only_with_only_its_core_pack_resolved(
+        world: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setattr(r3, "TOOLS", tmp_path / "tools")
+        monkeypatch.setattr(r3, "WCAT_FIXED_VERSION", "main-fixed")
+        monkeypatch.setitem(r3.CORE_ARMS, "wcat-b-3779", ("main-fixed-core3779", "previous skill (441e251)"))
+        skill = tmp_path / "frozen" / "wcat"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text('---\nname: wcat\nmetadata:\n  version: "3.10.32"\n---\nbody\n')
+        monkeypatch.setattr(r3, "WCAT_CODEONLY_SKILL", skill)
+        reference = tmp_path / "batch-3-b-wcat-b-new" / "stage-preflight.json"
+        reference.parent.mkdir(parents=True)
+        digest = memory_r2.folder_digest(skill)
+        reference.write_text(json.dumps({"wcat_rows": {"wcat-b-new": {"skill_sha256": digest}}}))
+        monkeypatch.setattr(r3, "CODEONLY_SKILL_REFERENCE", reference)
+        view = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
+        round_ = r3.R3Round(dataset=view, size="1x", agent=None)
+        arm, codeonly = r3.ROWS["wcat-b-3779"], r3.ROWS["wcat-b-fixed-codeonly"]
+        store = r3.STORES / "1x" / "wcat-b-fixed" / "store"
+        (store / "home" / ".local/share/WireCat").mkdir(parents=True)
+        (store / "home" / ".local/share/WireCat" / "wirecat.db").write_text("db")
+        pack = tmp_path / "packs-core3779" / "wirecat-cli-core-3.15.2-f87c938ce.tgz"
+        pack.parent.mkdir()
+        pack.write_bytes(b"core")
+        prefix, wrappers = r3.wcat_tools("main-fixed-core3779")
+        (prefix / "node_modules/@wirecat/wirecat").mkdir(parents=True)
+        (prefix / "node_modules/@wirecat/wirecat/package.json").write_text('{"version": "3.10.41"}')
+        pnpm = prefix / "node_modules" / ".pnpm"
+        (pnpm / "@wirecat+cli-core@file+..+packs-core3779+wirecat-cli-core-3.15.2-f87c938c_a1").mkdir(parents=True)
+        pins = {
+            "label": "wcat code-only + cli-core #3779 fix",
+            "cli_core": {"sha": "f87c938ce", "package_version": "3.15.2", "pack": str(pack)},
+        }
+
+        def preflight(sha: str) -> dict[str, Any]:
+            (prefix / "pins.json").write_text(json.dumps(pins | {"cli_core": pins["cli_core"] | {"pack_sha256": sha}}))
+            return dict(round_script().wcat_preflight(round_, ["wcat-b-3779"]))
+
+        setup, same = round_.wcat_setup(arm), round_.wcat_setup(codeonly)
+        assert (setup.prefix, setup.bin, setup.store) == (prefix, wrappers, same.store)
+        assert setup.prefix != same.prefix
+        assert setup.home == store.parent / "homes" / "wcat-b-3779" != same.home
+        assert round_.tools(arm, tmp_path / "run" / "trials" / "a" / "q1").runtime_dir == "/run/user/1000"
+        with pytest.raises(PermanentError, match="not the pinned sha256"):
+            preflight("0" * 64)
+        good = hashlib.sha256(b"core").hexdigest()
+        found = preflight(good)["wcat-b-3779"]
+        assert found["label"] == "wcat code-only + cli-core #3779 fix, previous skill (441e251)"
+        assert found["skill_sha256"] == memory_r2.folder_digest(skill)
+        assert found["cli_core"] == {"sha": "f87c938ce", "package_version": "3.15.2", "pack": pack.name}
+        (pnpm / "@wirecat+cli-core@file+..+packs-coredefbe76953+wirecat-cli-core-3.15.0.tgz_b2").mkdir()
+        with pytest.raises(PermanentError, match="not only the pinned pack"):
+            preflight(good)
+
     def it_runs_the_skill_arm_on_its_own_build_copy_with_the_fixed_store(
         world: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ):
