@@ -303,6 +303,8 @@ ROWS = {
     "wcat-b-fix3": Row("wcat-b-fix3", "wcat", skill=True),
     # fix3b: fix3 with the also: line wired (fix3's build never read cli-core's found.also, so its stages are fix3a).
     "wcat-b-fix3b": Row("wcat-b-fix3b", "wcat", skill=True),
+    # fix3c: fix3b without the status skill clause (coordinator, 2026-12-06); the full run's row.
+    "wcat-b-fix3c": Row("wcat-b-fix3c", "wcat", skill=True),
 }
 # Release day pins the version here (or in the variable) and syncs wcat-b-new's store; "" refuses the rows that use it.
 WCAT_NEW_VERSION = os.environ.get("WCATBENCH_R3_WCAT_NEW_VERSION", "")
@@ -320,6 +322,7 @@ RUNTIME_DIR_ROWS = {
     "wcat-b-3794slim": "/run/user/1000",
     "wcat-b-fix3": "/run/user/1000",
     "wcat-b-fix3b": "/run/user/1000",
+    "wcat-b-fix3c": "/run/user/1000",
 }
 # The skill arms' builds: copies of the fixed build with only wcat skill files replaced (each pins.json `skill_arm`
 # block names the replaced files' sha256 prefixes; the stage preflight checks them). Row: (build, label note).
@@ -343,11 +346,15 @@ SKILL_ARMS = {
         os.environ.get("WCATBENCH_R3_WCAT_FIX3B_VERSION", ""),
         "general behaviour fixes from the failure analysis of all sets, no question tuning; whole sets rerun",
     ),
+    "wcat-b-fix3c": (
+        os.environ.get("WCATBENCH_R3_WCAT_FIX3C_VERSION", ""),
+        "general behaviour fixes from the failure analysis of all sets, no question tuning; whole sets rerun",
+    ),
 }
 # Arms on their own copy of the code-only store (folder under the size's stores): cli-core 3.15.4+ keys the tokenizer
 # cache on the engine version (#3784) and may write a new cache file into the store's models folder on its first run,
-# which the code-only store keeps read-only (lead, 2026-12-06).
-ARM_STORES = {"wcat-b-fix3": "wcat-b-fix3", "wcat-b-fix3b": "wcat-b-fix3b"}
+# which the code-only store keeps read-only (lead, 2026-12-06). fix3c shares fix3b's copy: neither syncs it.
+ARM_STORES = {"wcat-b-fix3": "wcat-b-fix3", "wcat-b-fix3b": "wcat-b-fix3b", "wcat-b-fix3c": "wcat-b-fix3b"}
 # Core arms: the code-only arm (its skill, its store) on a build where only cli-core differs; the build's pins.json
 # label names the core. Row: (build, label note).
 WCAT_3779_VERSION = os.environ.get("WCATBENCH_R3_WCAT_3779_VERSION", "fixed-ff90f81765-coref87c938ce")

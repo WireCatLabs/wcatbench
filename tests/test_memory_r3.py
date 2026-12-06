@@ -763,7 +763,7 @@ def describe_secondary_tables():
         assert note.endswith("whole set rerun")
         assert r3.SKILL_ARMS["wcat-b-fixed-skilld12"][0] == r3.WCAT_SKILLD12_VERSION
 
-    @pytest.mark.parametrize("name", ["wcat-b-fix3", "wcat-b-fix3b"])
+    @pytest.mark.parametrize("name", ["wcat-b-fix3", "wcat-b-fix3b", "wcat-b-fix3c"])
     def it_runs_fix3_on_its_own_build_and_skill_over_a_copy_of_the_code_only_store(
         name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ):
@@ -775,7 +775,7 @@ def describe_secondary_tables():
         prefix.mkdir(parents=True)
         (prefix / "pins.json").write_text(json.dumps({"label": "wcat code-only + fix3 (local build, not on npm)"}))
         setup, codeonly = round_.wcat_setup(r3.ROWS[name]), round_.wcat_setup(r3.ROWS["wcat-b-fixed-codeonly"])
-        assert setup.store == round_.stores / name / "store" != codeonly.store
+        assert setup.store == round_.stores / r3.ARM_STORES[name] / "store" != codeonly.store
         assert setup.home == setup.store.parent / "homes" / name
         assert setup.prefix == prefix != codeonly.prefix
         assert (setup.skill_from, setup.skill_verbatim) == ("", False)
@@ -784,6 +784,9 @@ def describe_secondary_tables():
             "sets, no question tuning; whole sets rerun"
         )
         assert r3.RUNTIME_DIR_ROWS[name] == "/run/user/1000"
+
+    def it_runs_fix3c_on_fix3bs_store_copy():
+        assert r3.ARM_STORES["wcat-b-fix3c"] == r3.ARM_STORES["wcat-b-fix3b"] == "wcat-b-fix3b"
 
     def it_checks_a_whole_build_arms_wirecat_pack_like_its_core_pack(tmp_path: Path):
         pack = tmp_path / "packs-wirecatabc123" / "wirecat-wirecat-3.10.40.tgz"
