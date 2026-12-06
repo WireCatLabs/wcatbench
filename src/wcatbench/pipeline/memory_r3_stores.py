@@ -638,6 +638,9 @@ def exporters(round_: Any, user_of: Callable[[str], tuple[str, str]]) -> dict[st
                 "wcat-b-fix3",
                 "wcat-b-fix3b",
                 "wcat-b-fix3c",
+                "wcat-b-d1",
+                "wcat-b-d2",
+                "wcat-b-d3",
             )
         },
         **{name: functools.partial(local, name) for name in ("basic-memory-md", "mempalace-md")},
