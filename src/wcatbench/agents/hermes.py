@@ -16,6 +16,7 @@ import threading
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Any
 
 from wcatbench.core.egress import closed_network
 from wcatbench.core.errors import PermanentError
@@ -286,7 +287,7 @@ def move(source: Path, target: Path) -> None:
             shutil.move(str(source), str(target))
 
 
-def state_rows(database: Path, *queries: str) -> list[list[tuple]]:
+def state_rows(database: Path, *queries: str) -> list[list[tuple[Any, ...]]]:
     """Rows of Hermes' state.db, read from a copy. A session can end with a hot rollback journal beside the db (an
     FTS rebuild cut short); SQLite must roll it back before any read, which a read-only open cannot do ("attempt to
     write a readonly database", unans-1, 2026-12-06). The copy takes the journal along and leaves the trial as it
