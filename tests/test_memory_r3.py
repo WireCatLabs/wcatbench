@@ -763,26 +763,27 @@ def describe_secondary_tables():
         assert note.endswith("whole set rerun")
         assert r3.SKILL_ARMS["wcat-b-fixed-skilld12"][0] == r3.WCAT_SKILLD12_VERSION
 
+    @pytest.mark.parametrize("name", ["wcat-b-fix3", "wcat-b-fix3b"])
     def it_runs_fix3_on_its_own_build_and_skill_over_a_copy_of_the_code_only_store(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ):
         monkeypatch.setattr(r3, "TOOLS", tmp_path / "tools")
-        monkeypatch.setitem(r3.SKILL_ARMS, "wcat-b-fix3", ("fixed-fix3", r3.SKILL_ARMS["wcat-b-fix3"][1]))
+        monkeypatch.setitem(r3.SKILL_ARMS, name, (f"fixed-{name}", r3.SKILL_ARMS[name][1]))
         round_ = r3.R3Round.__new__(r3.R3Round)
         round_.stores = tmp_path / "stores"
-        prefix = r3.wcat_tools("fixed-fix3")[0]
+        prefix = r3.wcat_tools(f"fixed-{name}")[0]
         prefix.mkdir(parents=True)
         (prefix / "pins.json").write_text(json.dumps({"label": "wcat code-only + fix3 (local build, not on npm)"}))
-        setup, codeonly = round_.wcat_setup(r3.ROWS["wcat-b-fix3"]), round_.wcat_setup(r3.ROWS["wcat-b-fixed-codeonly"])
-        assert setup.store == round_.stores / "wcat-b-fix3" / "store" != codeonly.store
-        assert setup.home == setup.store.parent / "homes" / "wcat-b-fix3"
+        setup, codeonly = round_.wcat_setup(r3.ROWS[name]), round_.wcat_setup(r3.ROWS["wcat-b-fixed-codeonly"])
+        assert setup.store == round_.stores / name / "store" != codeonly.store
+        assert setup.home == setup.store.parent / "homes" / name
         assert setup.prefix == prefix != codeonly.prefix
         assert (setup.skill_from, setup.skill_verbatim) == ("", False)
         assert setup.label == (
             "wcat code-only + fix3 (local build, not on npm), general behaviour fixes from the failure analysis of all "
             "sets, no question tuning; whole sets rerun"
         )
-        assert r3.RUNTIME_DIR_ROWS["wcat-b-fix3"] == "/run/user/1000"
+        assert r3.RUNTIME_DIR_ROWS[name] == "/run/user/1000"
 
     def it_checks_a_whole_build_arms_wirecat_pack_like_its_core_pack(tmp_path: Path):
         pack = tmp_path / "packs-wirecatabc123" / "wirecat-wirecat-3.10.40.tgz"
