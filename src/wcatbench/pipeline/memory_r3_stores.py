@@ -631,6 +631,7 @@ def exporters(round_: Any, user_of: Callable[[str], tuple[str, str]]) -> dict[st
                 "wcat-b-new",
                 "wcat-b-fixed",
                 "wcat-b-fixed-codeonly",
+                "wcat-b-codeonly-ctl",
                 "wcat-b-fixed-skilld12",
                 "wcat-b-fixed-skill441plus",
                 "wcat-b-3779",

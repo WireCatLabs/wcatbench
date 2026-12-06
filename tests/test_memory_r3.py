@@ -788,6 +788,20 @@ def describe_secondary_tables():
     def it_runs_fix3c_on_fix3bs_store_copy():
         assert r3.ARM_STORES["wcat-b-fix3c"] == r3.ARM_STORES["wcat-b-fix3b"] == "wcat-b-fix3b"
 
+    def it_runs_the_code_only_control_as_code_only_on_its_own_store_copy(tmp_path: Path):
+        round_ = r3.R3Round.__new__(r3.R3Round)
+        round_.stores = tmp_path / "stores"
+        codeonly = round_.wcat_setup(r3.ROWS["wcat-b-fixed-codeonly"])
+        control = round_.wcat_setup(r3.ROWS["wcat-b-codeonly-ctl"])
+        assert (control.prefix, control.skill_from, control.skill_verbatim, control.note) == (
+            codeonly.prefix,
+            codeonly.skill_from,
+            True,
+            codeonly.note,
+        )
+        assert control.store == round_.stores / "wcat-b-codeonly-ctl" / "store" != codeonly.store
+        assert r3.RUNTIME_DIR_ROWS["wcat-b-codeonly-ctl"] == "/run/user/1000"
+
     @pytest.mark.parametrize("name", ["wcat-b-d1", "wcat-b-d2", "wcat-b-d3"])
     def it_runs_the_d_arms_on_their_own_build_and_store_copy(
         name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

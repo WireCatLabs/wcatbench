@@ -286,6 +286,9 @@ ROWS = {
     "wcat-b-fixed": Row("wcat-b-fixed", "wcat", skill=True),
     # The fixed build with the skill newskill and main ran (wirecat 441e251): the code fixes alone (ruling A + C).
     "wcat-b-fixed-codeonly": Row("wcat-b-fixed-codeonly", "wcat", skill=True),
+    # Code-only again, on its own store copy (coordinator, 2026-12-06): tells release drift from the day's run
+    # conditions, since every row run that afternoon fell below code-only's overnight count.
+    "wcat-b-codeonly-ctl": Row("wcat-b-codeonly-ctl", "wcat", skill=True),
     # The fixed binary with the skill of wirecat d12cc4a6 (near-record wording), on the fixed store (coordinator,
     # 2026-12-06, after the fixed dev gate failed): a dev check of the skill text alone.
     "wcat-b-fixed-skilld12": Row("wcat-b-fixed-skilld12", "wcat", skill=True),
@@ -321,6 +324,7 @@ WCAT_FIXED_STORE = os.environ.get("WCATBENCH_R3_WCAT_FIXED_STORE", "")
 RUNTIME_DIR_ROWS = {
     "wcat-b-fixed": "/run/user/1000",
     "wcat-b-fixed-codeonly": "/run/user/1000",
+    "wcat-b-codeonly-ctl": "/run/user/1000",
     "wcat-b-fixed-skilld12": "/run/user/1000",
     "wcat-b-fixed-skill441plus": "/run/user/1000",
     "wcat-b-3779": "/run/user/1000",
@@ -375,7 +379,10 @@ ARM_STORES = {
     "wcat-b-d1": "wcat-b-d1",
     "wcat-b-d2": "wcat-b-d2",
     "wcat-b-d3": "wcat-b-d3",
+    "wcat-b-codeonly-ctl": "wcat-b-codeonly-ctl",
 }
+# Rows that are the code-only arm itself: its build, its skill (checked against the reference), only the store moves.
+CODEONLY_ROWS = ("wcat-b-fixed-codeonly", "wcat-b-codeonly-ctl")
 # Core arms: the code-only arm (its skill, its store) on a build where only cli-core differs; the build's pins.json
 # label names the core. Row: (build, label note).
 WCAT_3779_VERSION = os.environ.get("WCATBENCH_R3_WCAT_3779_VERSION", "fixed-ff90f81765-coref87c938ce")
@@ -1484,7 +1491,7 @@ class R3Round(R2Round):
         home = self.stores / "wcat-b" / "homes" / "wcat-b"
         old = WcatSetup(WCAT_VERSION, self.PREFIX, WCAT_BIN, self.wcat_root, home)
         name = row.name if row else "wcat-b"
-        if name in ("wcat-b-fixed", "wcat-b-fixed-codeonly", *SKILL_ARMS, *CORE_ARMS):
+        if name in ("wcat-b-fixed", *CODEONLY_ROWS, *SKILL_ARMS, *CORE_ARMS):
             store = Path(WCAT_FIXED_STORE) if WCAT_FIXED_STORE else self.stores / "wcat-b-fixed" / "store"
             if name in ARM_STORES:
                 store = self.stores / ARM_STORES[name] / "store"
