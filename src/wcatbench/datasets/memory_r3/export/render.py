@@ -120,6 +120,17 @@ def number(cell: str) -> Any:
     return int(raw) if re.fullmatch(r"-?[1-9]\d{0,14}|0", raw) else cell
 
 
+def sheet_name(wanted: str, sheets: list[tuple[str, Any]]) -> str:
+    """A legal, unused sheet name: Excel refuses []:*?/\\, more than 31 characters and a name taken in any case."""
+    taken = {n.lower() for n, _ in sheets}
+    name = re.sub(r"[\[\]:*?/\\]", "", wanted)[:28].strip() or "Sheet"
+    base, n = name, 1
+    while name.lower() in taken:
+        n += 1
+        name = f"{base[:26]} {n}"
+    return name
+
+
 def xlsx(markdown: str, title: str, author: str, when: datetime) -> bytes:
     """Written with XlsxWriter, which lays the package out as Excel does. openpyxl's absolute relationship targets
     (`/xl/worksheets/sheet1.xml`) are valid OPC, but files-cli 0.6.6's xlsx reader refuses them (observed
@@ -137,10 +148,7 @@ def xlsx(markdown: str, title: str, author: str, when: datetime) -> bytes:
             pending.append(block.text)
             continue
         if used:
-            name = re.sub(r"[\[\]:*?/\\]", "", (pending[-1] if pending else "Sheet"))[:28] or "Sheet"
-            while name in {n for n, _ in sheets}:
-                name = f"{name[:26]}_{len(sheets)}"
-            sheets.append((name, []))
+            sheets.append((sheet_name(pending[-1] if pending else "Sheet", sheets), []))
         rows = sheets[-1][1]
         rows += [[text] for text in pending] + ([[]] if pending else [])
         pending = []
@@ -148,7 +156,7 @@ def xlsx(markdown: str, title: str, author: str, when: datetime) -> bytes:
         used = True
     if pending:
         if used:
-            sheets.append(("Notes", []))
+            sheets.append((sheet_name("Notes", sheets), []))
         sheets[-1][1].extend([text] for text in pending)
     for name, rows in sheets:
         sheet = book.add_worksheet(name)

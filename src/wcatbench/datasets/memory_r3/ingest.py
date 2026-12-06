@@ -28,7 +28,6 @@ from wcatbench.datasets.memory_r3.export import IMPORTS, documents, notes, trans
 from wcatbench.datasets.memory_r3.export.common import Inputs, at, file_safe, local, native, pick
 from wcatbench.datasets.memory_r3.export.mail import gmail_decimal
 from wcatbench.datasets.memory_r3.export.render import words_of
-from wcatbench.datasets.memory_r3.export.whatsapp import is_iphone
 from wcatbench.datasets.memory_r3.runner import Profile
 
 # Reader engines (unpdf) installed once online; any pin can use them, so a new pin needs no folder of its own.
@@ -42,12 +41,13 @@ EXPECTED = {
     "zoom-download-names": "known limit: zoom-cli refuses real Zoom download names, so files are named by START time",
     "search-skips-cancelled": "known limit: wcat word search skips cancelled events (found here by store row)",
     "zoom-minute": "DEV-Z: a .vtt name holds HH:MM, so the store's start is the spec start floored to the minute",
-    "whatsapp-minute": "Android export lines hold HH:MM only: the store's time is the spec time floored to the minute",
     "payment-search-time": "pins 3.10.21/3.10.23 only: search shows a transaction's import time; "
     "since cli-core 3.12.10 it shows the statement date at 12:00 UTC",
     "slack-search-all": "DEV-S2, pins 3.10.21/3.10.23 only: `wcat search all` leaves Slack out; "
     "in since cli-core 3.12.10",
     "call-no-text": "DEV-C: a call has no text; I1 counts it, the text check skips it",
+    "notes-tag-review": "WireCat finding (files-cli 0.6.8): `files sync` exits 1 with tag-review.required when vault "
+    "tags differ only by case or form (Easter/easter, repair/repairs); the notes are stored, the tags wait for review",
     "calendar-all-day": "an all-day event (DATE, no zone) is stored at midnight in the machine's zone, not London's",
 }
 PEER_PREFIX = {
@@ -223,6 +223,7 @@ def run_imports(inputs: Inputs, root: Path, engines: Path | None) -> tuple[Profi
                 "error": (last.reply.get("error") or {}).get("message"),
                 "skipped": item.get("skipped") or [],
                 "warnings": item.get("warnings") or [],
+                "failed": sorted({str(f.get("reason_id") or f.get("code")) for f in item.get("failed") or []}),
             }
         )
     return profile, log
@@ -236,6 +237,7 @@ def reported_count(item: dict[str, Any]) -> Any:
     return messages.get("new", messages.get("messages")) if isinstance(messages, dict) else None
 
 
+TAG_REVIEW = "tag-review.required"
 MEDIA_ROW = re.compile(r"\s*‎?(?:<Media omitted>|<attached: )")
 
 
@@ -260,13 +262,10 @@ def match(inputs: Inputs, stored: dict[tuple[str, ...], Row]) -> list[dict[str, 
         want_ms, tolerance, expected = ms(record["timestamp"]), 1000, None
         row: Row | None
         if record["kind"] == "message" and record.get("sub") == "whatsapp":
-            iphone = is_iphone(str(record.get("source")), [record])
-            want = want_ms if iphone else floor_minute(want_ms)
-            expected = None if iphone else "whatsapp-minute"
             candidates = [
                 (k, r)
                 for k, r in whatsapp[key[1]]
-                if k not in used and r.at == want and (record.get("text") or "").strip() in (r.text or "")
+                if k not in used and r.at == want_ms and (record.get("text") or "").strip() in (r.text or "")
             ]
             # An empty (media-only) text is contained in every row: take the exact text first, then a media row for
             # a media record, then the shortest, so it never takes a same-minute row that a worded record needs.
@@ -280,12 +279,15 @@ def match(inputs: Inputs, stored: dict[tuple[str, ...], Row]) -> list[dict[str, 
             )
             found = candidates[0] if candidates else None
             key, row = (found[0], found[1]) if found else (key, None)
-            want_ms = want
         else:
             row = stored.get(key)
             if row is None and record["kind"] == "calendar" and len(key) == 2:
                 # cli-core >= 3.12.8 expands a series: its master is stored as its first instance, `uid/<start UTC>`.
-                first = at(record["timestamp"]).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+                # An all-day series keeps its DATE: the first instance sits at UTC midnight of the local day.
+                if pick(record, "all_day"):
+                    first = f"{local(record['timestamp']):%Y-%m-%d}T00:00:00.000Z"
+                else:
+                    first = at(record["timestamp"]).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z")
                 key = ("event", f"{key[1]}/{first}")
                 row = stored.get(key)
             if record["kind"] == "transcript" and record.get("sub") == "zoom":
@@ -444,7 +446,10 @@ def count_rows(
 
 
 def i1(lines: list[dict[str, Any]], log: list[dict[str, Any]], counts: list[dict[str, Any]]) -> dict[str, Any]:
-    problems: list[Any] = [e for e in log if e["exit"] != 0 or e["warnings"] or e["skipped"]]
+    refused = [e for e in log if e["exit"] != 0 and e["failed"] and set(e["failed"]) <= {TAG_REVIEW}]
+    for entry in refused:
+        entry["expected"] = "notes-tag-review"
+    problems: list[Any] = [e for e in log if (e["exit"] != 0 and e not in refused) or e["warnings"] or e["skipped"]]
     problems += [{"why": "stored rows differ from records", **c} for c in counts if not c["ok"]]
     problems += [
         {"id": x["id"], "kind": x["kind"], "why": "not in store"}
@@ -486,9 +491,7 @@ def t1(lines: list[dict[str, Any]]) -> dict[str, Any]:
         "stored time = spec time (1 s; minute floor where the format has minutes only; statement day for payments); "
         "no stored row with empty text for a record with text",
         problems + stubs,
-        expected={
-            k: EXPECTED[k] for k in ("zoom-minute", "whatsapp-minute", "payment-search-time", "calendar-all-day")
-        },
+        expected={k: EXPECTED[k] for k in ("zoom-minute", "payment-search-time", "calendar-all-day")},
     )
 
 
@@ -583,6 +586,29 @@ def mail_header_domains(inputs: Inputs) -> list[dict[str, str]]:
     return problems
 
 
+ANDROID_LINE = re.compile(r"^\d\d/\d\d/\d{4}, \d\d:\d\d - ")
+ANDROID_MEDIA = re.compile(r"\b(?:IMG|VID|PTT|AUD|STK|DOC)-\d{8}-WA\d{4}|<Media omitted>")
+
+
+def whatsapp_platforms(inputs: Inputs) -> list[dict[str, str]]:
+    """The persona has one phone: every WhatsApp export has one platform's shape. iPhone: a zip with `_chat.txt`,
+    `[dd/mm/yyyy, HH:MM:SS] ` lines and iPhone media names; an Android file, line or media name is a mix."""
+    problems = []
+    for path in sorted((inputs.out / "whatsapp").glob("*")) if (inputs.out / "whatsapp").exists() else []:
+        rel = str(path.relative_to(inputs.out))
+        if path.suffix != ".zip":
+            problems.append({"path": rel, "id": path.suffix, "where": "whatsapp.platform"})
+            continue
+        with zipfile.ZipFile(path) as archive:
+            text = archive.read("_chat.txt").decode() if "_chat.txt" in archive.namelist() else ""
+        if not text:
+            problems.append({"path": rel, "id": "_chat.txt", "where": "whatsapp.platform"})
+        for line in text.splitlines():
+            if ANDROID_LINE.match(line) or ANDROID_MEDIA.search(line):
+                problems.append({"path": rel, "id": line[:60], "where": "whatsapp.platform"})
+    return problems
+
+
 def domain_of(header: str) -> str:
     address = parseaddr(header)[1] or header
     return address.strip("<> ").rsplit("@", 1)[-1].lower()
@@ -617,6 +643,7 @@ def t2(inputs: Inputs) -> dict[str, Any]:
             if LIBRARY.search(value) or (role == "person" and value and value not in people):
                 problems.append({"path": rel, "id": value, "where": f"metadata.{key}"})
     problems += mail_header_domains(inputs)
+    problems += whatsapp_platforms(inputs)
     for record in inputs.records:
         nat = native(record)
         for name in ("message_id", "gmail_id", "thrid", "uid", "ts", "external_id", "key", "chat_id"):

@@ -98,11 +98,25 @@ def describe_export() -> None:
         assert "STATUS:CANCELLED" in text
         assert "DTSTART;VALUE=DATE:20260329" in (data / "native/1x/calendar/Family.ics").read_text()
 
-    def it_writes_whatsapp_as_android_text_and_iphone_zip(data: Path) -> None:
-        android = (data / "native/1x/whatsapp/WhatsApp Chat with Priya.txt").read_text().splitlines()
-        assert android[1] == "29/03/2026, 08:15 - Priya: Kids are with their dad this weekend"
+    def it_writes_every_whatsapp_chat_as_one_iphone_would(data: Path) -> None:
+        assert sorted(p.name for p in (data / "native/1x/whatsapp").iterdir()) == [
+            "WhatsApp Chat - Priya.zip",
+            "WhatsApp Chat - School parents.zip",
+        ]
+        chat = zipfile.ZipFile(data / "native/1x/whatsapp/WhatsApp Chat - Priya.zip").read("_chat.txt").decode()
+        assert chat.splitlines()[1] == "[29/03/2026, 08:15:00] Priya: Kids are with their dad this weekend"
         archive = zipfile.ZipFile(data / "native/1x/whatsapp/WhatsApp Chat - School parents.zip")
         assert "[26/10/2025, 01:30:00] Priya: Swim lessons" in archive.read("_chat.txt").decode()
+
+    def it_flags_an_android_export_beside_iphone_ones(data: Path) -> None:
+        inputs = Inputs.load(data, "1x")
+        android = inputs.out / "whatsapp" / "WhatsApp Chat with Sam.txt"
+        android.write_text("29/03/2026, 08:15 - Sam: IMG-20260329-WA0007.jpg (file attached)\n")
+        try:
+            problems = ingest.t2(inputs)["problems"]
+        finally:
+            android.unlink()
+        assert {"path": "whatsapp/WhatsApp Chat with Sam.txt", "id": ".txt", "where": "whatsapp.platform"} in problems
 
     def it_renders_documents_with_their_text_and_mtime(data: Path) -> None:
         from docx import Document
@@ -169,6 +183,18 @@ def describe_review_2() -> None:
         assert "<Application>Microsoft Office Word</Application>" in app
         assert "<Words>5</Words>" in app
         assert {i.date_time for i in archive.infolist()} == {(1980, 1, 1, 0, 0, 0)}
+
+    def it_never_repeats_a_sheet_name_in_any_case() -> None:
+        from datetime import datetime
+
+        from wcatbench.datasets.memory_r3.export import render
+
+        markdown = "| a |\n|---|\n| 1 |\n\nNOTES\n\n| b |\n|---|\n| 2 |\n\nnotes\n\n| c |\n|---|\n| 3 |\n\nNotes"
+        data = render.render(
+            "xlsx", markdown, "Plan", "Hannah Doyle", datetime.fromisoformat("2026-06-01T11:33:00+01:00")
+        )
+        workbook = zipfile.ZipFile(io.BytesIO(data)).read("xl/workbook.xml").decode()
+        assert workbook.count("<sheet ") == 4
 
     def it_names_iphone_media_as_the_iphone_export_does(data: Path) -> None:
         from datetime import datetime
