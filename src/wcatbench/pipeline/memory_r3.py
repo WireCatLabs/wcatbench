@@ -296,6 +296,8 @@ ROWS = {
     # The code-only arm with only cli-core swapped for the #3779 fix (lead, 2026-12-06): same wirecat and CLI packs,
     # same skill and store, so the gap to code-only is the core change alone.
     "wcat-b-3779": Row("wcat-b-3779", "wcat", skill=True),
+    # The same with the #3794 slim+1 core (27842de6d): a live check on the questions 3779 flipped, not a row.
+    "wcat-b-3794slim": Row("wcat-b-3794slim", "wcat", skill=True),
 }
 # Release day pins the version here (or in the variable) and syncs wcat-b-new's store; "" refuses the rows that use it.
 WCAT_NEW_VERSION = os.environ.get("WCATBENCH_R3_WCAT_NEW_VERSION", "")
@@ -310,6 +312,7 @@ RUNTIME_DIR_ROWS = {
     "wcat-b-fixed-skilld12": "/run/user/1000",
     "wcat-b-fixed-skill441plus": "/run/user/1000",
     "wcat-b-3779": "/run/user/1000",
+    "wcat-b-3794slim": "/run/user/1000",
 }
 # The skill arms' builds: copies of the fixed build with only wcat skill files replaced (each pins.json `skill_arm`
 # block names the replaced files' sha256 prefixes; the stage preflight checks them). Row: (build, label note).
@@ -330,6 +333,10 @@ SKILL_ARMS = {
 WCAT_3779_VERSION = os.environ.get("WCATBENCH_R3_WCAT_3779_VERSION", "fixed-ff90f81765-coref87c938ce")
 CORE_ARMS = {
     "wcat-b-3779": (WCAT_3779_VERSION, "previous skill (441e251), on the code-only store"),
+    "wcat-b-3794slim": (
+        os.environ.get("WCATBENCH_R3_WCAT_3794SLIM_VERSION", "fixed-ff90f81765-core27842de6d"),
+        "previous skill (441e251), on the code-only store; live check on flipped questions only, not a row",
+    ),
 }
 FIXED_SKILL_SHA256 = "0794dd7f1800520f4409a6c627e4c81ec0b72648837b4cf0e236acbd93786d1c"
 # The code-only arm's skill: wcat-b-new's installed skill folder, copied once, so a rebuild of wcat-b-new's home cannot

@@ -641,6 +641,26 @@ def describe_secondary_tables():
         found = round_script().wcat_preflight(round_, ["wcat-b-fixed-codeonly"])
         assert found["wcat-b-fixed-codeonly"]["skill_sha256"] == digest
 
+    def it_sets_every_core_arm_up_as_code_only_on_its_own_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(r3, "TOOLS", tmp_path / "tools")
+        round_ = r3.R3Round.__new__(r3.R3Round)
+        round_.stores = tmp_path / "stores"
+        codeonly = round_.wcat_setup(r3.ROWS["wcat-b-fixed-codeonly"])
+        assert set(r3.CORE_ARMS) == {"wcat-b-3779", "wcat-b-3794slim"}
+        prefixes = set()
+        for name, (version, note) in r3.CORE_ARMS.items():
+            setup = round_.wcat_setup(r3.ROWS[name])
+            assert (setup.store, setup.skill_from, setup.skill_verbatim) == (
+                codeonly.store,
+                codeonly.skill_from,
+                True,
+            )
+            assert setup.prefix == r3.wcat_tools(version)[0] != codeonly.prefix
+            assert setup.note == note
+            assert r3.RUNTIME_DIR_ROWS[name] == "/run/user/1000"
+            prefixes.add(setup.prefix)
+        assert len(prefixes) == len(r3.CORE_ARMS)
+
     def it_runs_the_3779_arm_as_code_only_with_only_its_core_pack_resolved(
         world: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ):
