@@ -249,6 +249,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
     monkeypatch.setattr(r3, "DATA", paths["data"])
     monkeypatch.setattr(r3, "STORES", tmp_path / "stores")
     monkeypatch.setattr(r3, "RUNS", tmp_path / "runs")
+    monkeypatch.setattr(r3, "RIVAL_BIN", tmp_path / "tools" / "rival-bin")
     pyx = tmp_path / "tools" / "pyx"
     (pyx / "bin").mkdir(parents=True)
     (pyx / "bin" / "python3").write_text("")
@@ -1692,6 +1693,10 @@ def describe_dry_stage():
         assert preflight["corpus_md5"] == hashlib.md5(world["corpus"].read_bytes(), usedforsecurity=False).hexdigest()
         assert set(preflight["prompt_sha256"]) == {"ceiling", "gate-key", "gate-none"}
 
+    @pytest.mark.skipif(
+        not (Path("/usr/bin/rg").exists() and Path("/usr/bin/jq").exists()),
+        reason="the ceiling's rg and jq not installed",
+    )
     def it_refuses_prompt_drift_and_records_local_tool_versions(
         world: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ):
