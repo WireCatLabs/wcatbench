@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Any, ClassVar
 from zoneinfo import ZoneInfo
 
+from wcatbench.agents.hermes import settle_state
 from wcatbench.core.errors import PermanentError
 from wcatbench.datasets.memory_r3 import export
 from wcatbench.datasets.memory_r3.export.common import Inputs
@@ -1696,6 +1697,8 @@ class R3Round(R2Round):
     def recount(self, result: dict[str, Any], row: Row, trial: Path) -> dict[str, Any]:
         """Round 2's recount reads hermes-home-after/, which pruning removed: count from the kept transcript."""
         if not (trial / "transcript.db.gz").exists():
+            # A session cached before fa50877 can still hold the journal Hermes left.
+            settle_state(trial / "hermes-home-after" / "state.db")
             return super().recount(result, row, trial)
         recount_dir = tempfile.TemporaryDirectory(prefix="wcat-r3-recount-", dir="/var/tmp")  # nosec B108
         with transcript(trial) as home, recount_dir as tmp:
