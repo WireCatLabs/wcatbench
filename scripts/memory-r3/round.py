@@ -475,6 +475,12 @@ def stage(args: argparse.Namespace, agent_: Any = None, judge: Any = None) -> in
     folder.mkdir(parents=True, exist_ok=True)
     # Sessions per stage: run 2 of a set must not reuse run 1's cached sessions.
     round_ = round_of(args, agent_, run=folder / "sessions")
+    if getattr(args, "keys", ""):
+        # A later key line drops questions with no defensible answer (key review, 2026-12-06): they are not asked.
+        keyed = {k["question_id"] for k in json.loads((round_.dataset / "key.json").read_text())}
+        if dropped := [q for q in questions if q not in keyed]:
+            print(f"no key in --keys {args.keys}, not asked: {','.join(dropped)}")
+            questions = [q for q in questions if q in keyed]
     try:
         preflight = stage_preflight(round_, rows, questions, round_.agent)
     except PermanentError as error:
