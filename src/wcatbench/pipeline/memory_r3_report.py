@@ -40,17 +40,20 @@ def run_outcome(verdicts: Verdicts, key: Key, third: dict[Key, str] | None = Non
     if not said or any(s is None for s in said):
         return None
     right = [s == "correct" for s in said]
+    settled = (third or {}).get(key)
+    if len(set(said)) > 1 and settled is not None:
+        return settled == "correct"
     if all(right) or not any(right):
         return all(right)
-    settled = (third or {}).get(key)
-    return None if settled is None else settled == "correct"
+    return None
 
 
 def splits(verdicts: Verdicts) -> list[Key]:
+    """Every disagreement goes to a third reader, partial against wrong included: a partial can be read as right."""
     keys = set().union(*(set(v) for v in verdicts.values())) if verdicts else set()
     out = []
     for key in sorted(keys):
-        said = {(v.get(key) or {}).get("verdict") == "correct" for v in verdicts.values()}
+        said = {(v.get(key) or {}).get("verdict") for v in verdicts.values()}
         if len(said) > 1:
             out.append(key)
     return out

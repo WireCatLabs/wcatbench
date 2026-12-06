@@ -2850,3 +2850,14 @@ def describe_tests_of_the_preregistration():
         assert report3.splits(split) == [("wcat-b", "k1")]
         assert report3.run_outcome(split, ("wcat-b", "k1")) is None
         assert report3.run_outcome(split, ("wcat-b", "k1"), reads)
+
+    def it_routes_a_partial_against_wrong_split_to_the_third_reader():
+        key = ("wcat-b", "k1")
+        split = {"claude": {key: {"verdict": "partial"}}, "gpt": {key: {"verdict": "wrong"}}}
+        agreed = {"claude": {key: {"verdict": "partial"}}, "gpt": {key: {"verdict": "partial"}}}
+        assert report3.splits(split) == [key]
+        assert report3.splits(agreed) == []
+        assert report3.run_outcome(split, key) is False
+        assert report3.run_outcome(split, key, {key: "correct"}) is True
+        assert report3.run_outcome(split, key, {key: "partial"}) is False
+        assert report3.run_outcome(agreed, key, {key: "correct"}) is False
