@@ -139,7 +139,15 @@ markers = [
 source = ["src/wcatbench"]
 branch = true
 # Run in another project's virtualenv, never imported here.
-omit = ["src/wcatbench/stores/*_worker.py"]
+# The corpus v3 one-off patch steps and the step entry points ran once against the sealed plan; the archive is their
+# test.
+omit = [
+    "src/wcatbench/stores/*_worker.py",
+    "src/wcatbench/datasets/memory_r3/addbg.py",
+    "src/wcatbench/datasets/memory_r3/fixups.py",
+    "src/wcatbench/datasets/memory_r3/__main__.py",
+    "src/wcatbench/datasets/memory_r3/export/__main__.py",
+]
 
 [tool.coverage.report]
 exclude_lines = [

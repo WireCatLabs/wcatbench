@@ -315,3 +315,51 @@ def test_every_native_file_imports_offline_with_its_records_text_and_times(data:
     assert results["T1"]["pass"], results["T1"]["problems"]
     assert by_kind["calendar/work"]["expected_missing"] == (1 if TOOLS.name == "wcat-3.10.21" else 0)
     assert by_kind["document/drive"]["found"] == 7
+
+
+def test_the_import_verdicts_pass_a_clean_store_and_name_each_kind_of_failure() -> None:
+    ok = {"id": "m1", "kind": "message", "sub": "tg", "found": True, "time_ok": True, "words": 10, "words_found": 10}
+    clean_log = [{"file": "a.json", "exit": 0, "failed": [], "warnings": [], "skipped": []}]
+    assert ingest.i1([ok], clean_log, [{"ok": True}])["pass"]
+    assert ingest.t1([ok])["pass"]
+
+    tag_refusal = {"file": "notes.md", "exit": 1, "failed": [ingest.TAG_REVIEW], "warnings": [], "skipped": []}
+    crash = {"file": "b.json", "exit": 2, "failed": ["x"], "warnings": [], "skipped": []}
+    lost = {"id": "m2", "kind": "message", "sub": "tg", "found": False, "words": 4, "words_found": 0}
+    dropped = {"id": "e1", "kind": "event", "sub": "work", "found": False, "expected": "calendar-all-day"}
+    late = ok | {"id": "m3", "time_ok": False, "delta_s": 61}
+    stub = ok | {"id": "m4", "stored_empty": True}
+    lines = [ok, lost, dropped, late, stub]
+    verdict = ingest.i1(lines, [*clean_log, tag_refusal, crash], [{"ok": False, "account": "tg"}])
+    assert not verdict["pass"]
+    assert tag_refusal["expected"] == "notes-tag-review"
+    whys = [p.get("why") for p in verdict["problems"]]
+    assert crash in verdict["problems"]
+    assert "stored rows differ from records" in whys
+    assert "not in store" in whys
+    assert any(str(w).startswith("text ratio") for w in whys)
+    kinds = verdict["value"]["by_kind"]
+    assert kinds["event/work"] == {
+        "records": 1,
+        "found": 0,
+        "expected_missing": 1,
+        "time_ok": 0,
+        "words": 0,
+        "words_found": 0,
+        "text_ratio": None,
+    }
+    times = ingest.t1(lines)
+    assert not times["pass"]
+    assert times["value"] == {"time_ok": 2, "stubs": 1}
+
+
+def test_the_import_helpers_read_counts_domains_and_words() -> None:
+    assert ingest.reported_count({"created": 3}) == 3
+    assert ingest.reported_count({"messages": {"new": 5}}) == 5
+    assert ingest.reported_count({"added": {"messages": 2}}) == 2
+    assert ingest.reported_count({"messages": []}) is None
+    assert ingest.on_domain("mail.kestrel.example", "kestrel.example")
+    assert not ingest.on_domain("kestrelexample.com", "kestrel.example")
+    assert ingest.domain_of("Jo Bloggs <Jo@Kestrel.Example>") == "kestrel.example"
+    found, total = ingest.word_recall("the deposit was paid", "deposit paid today")
+    assert total >= found >= 2
