@@ -274,6 +274,9 @@ WCAT_NEW_VERSION = os.environ.get("WCATBENCH_R3_WCAT_NEW_VERSION", "")
 WCAT_NEW_STORE = os.environ.get("WCATBENCH_R3_WCAT_NEW_STORE", "")
 WCAT_FIXED_VERSION = os.environ.get("WCATBENCH_R3_WCAT_FIXED_VERSION", "")
 WCAT_FIXED_STORE = os.environ.get("WCATBENCH_R3_WCAT_FIXED_STORE", "")
+# The fixed arm runs as a real Linux desktop session does, with XDG_RUNTIME_DIR set: cli-core's warm embedding worker
+# (#3770) starts only then (coordinator ruling, 2026-12-06). No other row gets it.
+RUNTIME_DIR_ROWS = {"wcat-b-fixed": "/run/user/1000"}
 # newskill's skill by hand from the release commit's skills/wcat folder (lead, 2026-12-05); unset, it is copied from
 # wcat-b-new's installed home.
 WCAT_NEWSKILL_SOURCE = os.environ.get("WCATBENCH_R3_WCAT_NEWSKILL_SOURCE", "")
@@ -1485,6 +1488,8 @@ class R3Round(R2Round):
         tools = dataclasses.replace(super().tools(row, trial), devices=GPU_DEVICES, device_info=GPU_INFO)
         if row.name == "empty-store":
             tools = dataclasses.replace(tools, overlays=((self.empty_store(), r2.DB_INSIDE),))
+        if row.name in RUNTIME_DIR_ROWS:
+            tools = dataclasses.replace(tools, runtime_dir=RUNTIME_DIR_ROWS[row.name])
         if row.kind == "qmd":
             # Overlays, like wcat's database: each session's writes (qmd's llm_cache, node-llama-cpp's lock files)
             # vanish with it, so no session sees another's query expansions.

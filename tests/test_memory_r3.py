@@ -567,6 +567,13 @@ def describe_secondary_tables():
         assert (home / ".agents/skills/wcat/SKILL.md").read_text() == "skill of wcat-main-fixed"
         tools = round_.tools(fixed, tmp_path / "run" / "trials" / "wcat-b-fixed" / "q1")
         assert (store / "home" / ".local/share/WireCat", memory_r2.DB_INSIDE) in tools.overlays
+        assert tools.runtime_dir == "/run/user/1000"
+        command = Jail(runtime_dir=tools.runtime_dir).command(["true"])
+        at = command.index("/run/user/1000")
+        assert command[at - 3 : at] == ["--perms", "0700", "--tmpfs"]
+        assert command[command.index("XDG_RUNTIME_DIR") + 1] == "/run/user/1000"
+        assert round_.tools(r3.ROWS["ceiling"], tmp_path / "run" / "trials" / "ceiling" / "q1").runtime_dir == ""
+        assert "XDG_RUNTIME_DIR" not in Jail().command(["true"])
         assert round_.wcat_setup(new) == new_before
 
         other = tmp_path / "elsewhere" / "store"

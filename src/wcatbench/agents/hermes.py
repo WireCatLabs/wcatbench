@@ -84,6 +84,8 @@ class Tools:
     # Host devices and the /sys paths their drivers read (core/jail.py `devices`, `device_info`).
     devices: tuple[str, ...] = ()
     device_info: tuple[str, ...] = ()
+    # core/jail.py `runtime_dir`: a private XDG_RUNTIME_DIR for the session, or none.
+    runtime_dir: str = ""
 
 
 def interpreter_root(python: Path) -> Path:
@@ -196,6 +198,7 @@ class HermesAgent:
             },
             devices=tools.devices,
             device_info=tools.device_info,
+            runtime_dir=tools.runtime_dir,
         )
 
     def session(self, prompt: str, workspace: Path, trial: Path, tools: Tools | None = None) -> SessionResult:

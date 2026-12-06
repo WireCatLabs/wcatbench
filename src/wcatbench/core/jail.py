@@ -66,6 +66,9 @@ class Jail:
     # default: round 2 and every session before memory-r3's GPU ruling ran without them.
     devices: tuple[str, ...] = ()
     device_info: tuple[str, ...] = ()
+    # XDG_RUNTIME_DIR as a desktop session has it: a private tmpfs (mode 700) that vanishes with the session. Empty by
+    # default: only the rows a ruling names get one (wcat's warm embedding worker starts only when it is set).
+    runtime_dir: str = ""
 
     def environ(self) -> dict[str, str]:
         """The environment to start bwrap with: only the secrets. Without them --clearenv empties it anyway."""
@@ -85,6 +88,8 @@ class Jail:
             args += ["--symlink", target, link]
         args += ["--symlink", "/run/systemd/resolve/stub-resolv.conf", "/etc/resolv.conf"]
         args += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--dir", INSIDE_HOME]  # nosec B108
+        if self.runtime_dir:
+            args += ["--perms", "0700", "--tmpfs", self.runtime_dir]
         for device in self.devices:
             args += ["--dev-bind-try", device, device]
         for path in self.device_info:
@@ -107,6 +112,7 @@ class Jail:
             "TMPDIR": "/tmp",  # nosec B108
             "TZ": "UTC",
             "DBUS_SESSION_BUS_ADDRESS": "disabled:",
+            **({"XDG_RUNTIME_DIR": self.runtime_dir} if self.runtime_dir else {}),
             **self.env,
         }
         for name, value in env.items():
