@@ -763,7 +763,7 @@ def describe_secondary_tables():
         assert note.endswith("whole set rerun")
         assert r3.SKILL_ARMS["wcat-b-fixed-skilld12"][0] == r3.WCAT_SKILLD12_VERSION
 
-    def it_runs_fix3_on_its_own_build_and_skill_over_the_code_only_store(
+    def it_runs_fix3_on_its_own_build_and_skill_over_a_copy_of_the_code_only_store(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ):
         monkeypatch.setattr(r3, "TOOLS", tmp_path / "tools")
@@ -774,7 +774,8 @@ def describe_secondary_tables():
         prefix.mkdir(parents=True)
         (prefix / "pins.json").write_text(json.dumps({"label": "wcat code-only + fix3 (local build, not on npm)"}))
         setup, codeonly = round_.wcat_setup(r3.ROWS["wcat-b-fix3"]), round_.wcat_setup(r3.ROWS["wcat-b-fixed-codeonly"])
-        assert setup.store == codeonly.store
+        assert setup.store == round_.stores / "wcat-b-fix3" / "store" != codeonly.store
+        assert setup.home == setup.store.parent / "homes" / "wcat-b-fix3"
         assert setup.prefix == prefix != codeonly.prefix
         assert (setup.skill_from, setup.skill_verbatim) == ("", False)
         assert setup.label == (

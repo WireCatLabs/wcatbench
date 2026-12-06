@@ -337,6 +337,10 @@ SKILL_ARMS = {
         "general behaviour fixes from the failure analysis of all sets, no question tuning; whole sets rerun",
     ),
 }
+# Arms on their own copy of the code-only store (folder under the size's stores): cli-core 3.15.4+ keys the tokenizer
+# cache on the engine version (#3784) and may write a new cache file into the store's models folder on its first run,
+# which the code-only store keeps read-only (lead, 2026-12-06).
+ARM_STORES = {"wcat-b-fix3": "wcat-b-fix3"}
 # Core arms: the code-only arm (its skill, its store) on a build where only cli-core differs; the build's pins.json
 # label names the core. Row: (build, label note).
 WCAT_3779_VERSION = os.environ.get("WCATBENCH_R3_WCAT_3779_VERSION", "fixed-ff90f81765-coref87c938ce")
@@ -1447,6 +1451,8 @@ class R3Round(R2Round):
         name = row.name if row else "wcat-b"
         if name in ("wcat-b-fixed", "wcat-b-fixed-codeonly", *SKILL_ARMS, *CORE_ARMS):
             store = Path(WCAT_FIXED_STORE) if WCAT_FIXED_STORE else self.stores / "wcat-b-fixed" / "store"
+            if name in ARM_STORES:
+                store = self.stores / ARM_STORES[name] / "store"
             arm_version, arm_note = (SKILL_ARMS | CORE_ARMS).get(name, (WCAT_FIXED_VERSION, ""))
             if name in SKILL_ARMS and not arm_version:
                 raise PermanentError(f"{name}: no build pinned (its WCATBENCH_R3_WCAT_*_VERSION is empty)")
