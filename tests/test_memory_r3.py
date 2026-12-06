@@ -1564,6 +1564,21 @@ def describe_oracle_names():
 
 
 def describe_dry_stage():
+    def it_does_not_ask_a_question_the_key_line_dropped(world: dict[str, Path]):
+        round_py = round_script()
+        r3.link_view(world["native"], r3.STORES / "1x" / "ceiling" / "archive")
+        dev = r3.DATA / "questions" / "dev"
+        for name in ("key", "keys"):
+            entries = json.loads((dev / f"{name}.json").read_text())
+            field = "question_id" if name == "key" else "id"
+            (dev / f"{name}-reviewed.json").write_text(json.dumps([e for e in entries if e[field] != "k4"]))
+        agent = FakeAgent()
+        args = round_py.argparse.Namespace(
+            size="1x", set="dev", pilot=False, rows="ceiling", questions="k1,k4", name="reviewed", keys="reviewed"
+        )
+        assert round_py.stage(args, agent, fake_judge) == 0
+        assert len(agent.prompts) == 1
+
     def it_runs_a_pilot_with_the_as_of_line_and_writes_its_tables(
         world: dict[str, Path], monkeypatch: pytest.MonkeyPatch
     ):
