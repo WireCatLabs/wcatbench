@@ -261,14 +261,19 @@ def prompt_hashes(round_: r3.R3Round, rows: list[str], questions: list[str]) -> 
     return out
 
 
-def local_tool_version(command: Path, flag: str = "--version") -> str:
-    """Check a locally installed agent tool without inheriting an account or network configuration."""
+def local_tool_version(command: Path, flag: str = "--version", first: tuple[str, ...] = ()) -> str:
+    """Check a locally installed agent tool without inheriting an account or network configuration. `first` is a
+    one-time setup a user runs after install, run in the same throwaway home (OpenViking 0.5.6 refuses every
+    command, --version too, until a display language is chosen)."""
     if not command.exists():
         raise PermanentError(f"tool is not installed at {command}")
     with tempfile.TemporaryDirectory(prefix="wcat-r3-tool-") as home:
+        env = {"HOME": home, "PATH": "/usr/bin:/bin", "DBUS_SESSION_BUS_ADDRESS": "disabled:"}
+        if first:
+            subprocess.run([str(command), *first], env=env, capture_output=True, timeout=60, check=False)  # noqa: S603  # nosec B603
         done = subprocess.run(  # noqa: S603  # nosec B603
             [str(command), flag],
-            env={"HOME": home, "PATH": "/usr/bin:/bin", "DBUS_SESSION_BUS_ADDRESS": "disabled:"},
+            env=env,
             capture_output=True,
             text=True,
             timeout=60,
@@ -418,7 +423,7 @@ def stage_preflight(round_: r3.R3Round, rows: list[str], questions: list[str], a
         if kind == "mem0":
             versions[name] = rivals.mem0_cli_version()
         elif kind == "openviking":
-            versions[name] = local_tool_version(viking.OV)
+            versions[name] = local_tool_version(viking.OV, first=("language", "en"))
         elif kind == "wcat":
             versions[name] = session_wcat_version(round_, name)
         elif kind in r3.RIVAL_OF_KIND:

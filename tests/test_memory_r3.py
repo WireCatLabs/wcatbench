@@ -1600,6 +1600,18 @@ def describe_dry_stage():
         assert "AGENTS.md sha256" in bank["tool_versions"]["memory-bank-src"]
         assert found["judge_text_sha256"] == "judge-sha"
 
+    def it_runs_a_tools_first_time_setup_in_the_same_throwaway_home_before_its_version(tmp_path: Path):
+        round_py = round_script()
+        tool = tmp_path / "ov"
+        tool.write_text(
+            '#!/bin/sh\nif [ "$1" = language ]; then echo "$2" > "$HOME/lang"; exit 0; fi\n'
+            '[ -f "$HOME/lang" ] || { echo "needs a display language" >&2; exit 2; }\necho "ov 0.5.6"\n'
+        )
+        tool.chmod(0o755)
+        with pytest.raises(PermanentError, match="needs a display language"):
+            round_py.local_tool_version(tool)
+        assert round_py.local_tool_version(tool, first=("language", "en")) == "ov 0.5.6"
+
     def it_checks_wcat_s_version_inside_the_session_jail(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         round_py = round_script()
         ran: list[list[str]] = []
