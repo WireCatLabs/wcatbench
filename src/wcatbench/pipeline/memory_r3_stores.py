@@ -600,7 +600,14 @@ def exporters(round_: Any, user_of: Callable[[str], tuple[str, str]]) -> dict[st
     return {
         **{
             name: functools.partial(wcat, name)
-            for name in ("wcat-b", "wcat-b-newskill", "wcat-b-new", "wcat-b-fixed", "wcat-b-fixed-codeonly")
+            for name in (
+                "wcat-b",
+                "wcat-b-newskill",
+                "wcat-b-new",
+                "wcat-b-fixed",
+                "wcat-b-fixed-codeonly",
+                "wcat-b-fixed-skilld12",
+            )
         },
         **{name: functools.partial(local, name) for name in ("basic-memory-md", "mempalace-md")},
         "ceiling": lambda: Held(setup_.Exported(tree_items(round_.ceiling_root()), "files of the export, as read")),

@@ -336,7 +336,25 @@ def wcat_preflight(round_: r3.R3Round, rows: list[str]) -> dict[str, dict[str, A
         got = out["wcat-b-fixed-codeonly"]["skill_sha256"]
         if got != want:
             raise PermanentError(f"wcat-b-fixed-codeonly's skill {got} is not the one newskill and main ran ({want})")
+    if "wcat-b-fixed-skilld12" in out:
+        skill_arm_check(round_, out["wcat-b-fixed-skilld12"])
     return out
+
+
+def skill_arm_check(round_: r3.R3Round, row: dict[str, Any]) -> None:
+    """The skill arm runs the fixed binary with another skill: its installed skill must differ from wcat-b-fixed's,
+    and the package's two replaced files must be the ones its pins.json names."""
+    if row["skill_sha256"] == r3.FIXED_SKILL_SHA256:
+        raise PermanentError("wcat-b-fixed-skilld12's skill is wcat-b-fixed's: the skill files were not replaced")
+    prefix = round_.wcat_setup(r3.ROWS["wcat-b-fixed-skilld12"]).prefix
+    arm = json.loads((prefix / "pins.json").read_text()).get("skill_arm") or {}
+    skills = prefix / "node_modules" / "@wirecat" / "wirecat" / "skills" / "wcat"
+    for rel in ("SKILL.md", "topics/search.md"):
+        want = arm.get(f"{rel}_sha256_prefix", "")
+        got = hashlib.sha256((skills / rel).read_bytes()).hexdigest()
+        if not want or not got.startswith(want):
+            raise PermanentError(f"wcat-b-fixed-skilld12: {rel} sha256 {got[:16]} is not the pinned {want or '(none)'}")
+        row[f"skill_file_{rel}_sha256"] = got
 
 
 def rival_preflight(rows: list[str]) -> dict[str, dict[str, Any]]:

@@ -641,6 +641,44 @@ def describe_secondary_tables():
         found = round_script().wcat_preflight(round_, ["wcat-b-fixed-codeonly"])
         assert found["wcat-b-fixed-codeonly"]["skill_sha256"] == digest
 
+    def it_runs_the_skill_arm_on_its_own_build_copy_with_the_fixed_store(
+        world: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setattr(r3, "TOOLS", tmp_path / "tools")
+        monkeypatch.setattr(r3, "WCAT_FIXED_VERSION", "main-fixed")
+        monkeypatch.setattr(r3, "WCAT_SKILLD12_VERSION", "main-fixed-skill")
+        view = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
+        round_ = r3.R3Round(dataset=view, size="1x", agent=None)
+        arm, fixed = r3.ROWS["wcat-b-fixed-skilld12"], r3.ROWS["wcat-b-fixed"]
+        database = r3.STORES / "1x" / "wcat-b-fixed" / "store" / "home" / ".local/share/WireCat" / "wirecat.db"
+        database.parent.mkdir(parents=True)
+        database.write_text("db")
+        prefix, wrappers = r3.wcat_tools("main-fixed-skill")
+        skills = prefix / "node_modules/@wirecat/wirecat/skills/wcat"
+        (skills / "topics").mkdir(parents=True)
+        (skills / "SKILL.md").write_text("near record")
+        (skills / "topics" / "search.md").write_text("search")
+        (skills.parent.parent / "package.json").write_text('{"version": "3.10.33"}')
+        sha = {rel: hashlib.sha256((skills / rel).read_bytes()).hexdigest() for rel in ("SKILL.md", "topics/search.md")}
+        pins = {"label": "wcat fixed + skill", "skill_arm": {f"{k}_sha256_prefix": v[:16] for k, v in sha.items()}}
+        (prefix / "pins.json").write_text(json.dumps(pins))
+
+        setup, same = round_.wcat_setup(arm), round_.wcat_setup(fixed)
+        assert (setup.prefix, setup.bin) == (prefix, wrappers) != (same.prefix, same.bin)
+        assert setup.store == same.store == r3.STORES / "1x" / "wcat-b-fixed" / "store"
+        assert setup.home == setup.store.parent / "homes" / "wcat-b-fixed-skilld12" != same.home
+        assert setup.label == "wcat fixed + skill, fixed build + skill d12cc4a6 (near-record wording), dev check"
+        assert r3.RUNTIME_DIR_ROWS["wcat-b-fixed-skilld12"] == r3.RUNTIME_DIR_ROWS["wcat-b-fixed"]
+
+        row = {"skill_sha256": "1" * 64}
+        round_script().skill_arm_check(round_, row)
+        assert row["skill_file_SKILL.md_sha256"] == sha["SKILL.md"]
+        with pytest.raises(PermanentError, match="is wcat-b-fixed's"):
+            round_script().skill_arm_check(round_, {"skill_sha256": r3.FIXED_SKILL_SHA256})
+        (skills / "topics" / "search.md").write_text("old search")
+        with pytest.raises(PermanentError, match="is not the pinned"):
+            round_script().skill_arm_check(round_, {"skill_sha256": "1" * 64})
+
 
 def describe_human_agreement():
     def it_draws_a_blind_stratified_sample_and_scores_each_judge(tmp_path: Path):

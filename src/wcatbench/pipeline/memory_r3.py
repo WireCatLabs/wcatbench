@@ -285,6 +285,9 @@ ROWS = {
     "wcat-b-fixed": Row("wcat-b-fixed", "wcat", skill=True),
     # The fixed build with the skill newskill and main ran (wirecat 441e251): the code fixes alone (ruling A + C).
     "wcat-b-fixed-codeonly": Row("wcat-b-fixed-codeonly", "wcat", skill=True),
+    # The fixed binary with the skill of wirecat d12cc4a6 (near-record wording), on the fixed store (coordinator,
+    # 2026-12-06, after the fixed dev gate failed): a dev check of the skill text alone.
+    "wcat-b-fixed-skilld12": Row("wcat-b-fixed-skilld12", "wcat", skill=True),
 }
 # Release day pins the version here (or in the variable) and syncs wcat-b-new's store; "" refuses the rows that use it.
 WCAT_NEW_VERSION = os.environ.get("WCATBENCH_R3_WCAT_NEW_VERSION", "")
@@ -293,7 +296,17 @@ WCAT_FIXED_VERSION = os.environ.get("WCATBENCH_R3_WCAT_FIXED_VERSION", "")
 WCAT_FIXED_STORE = os.environ.get("WCATBENCH_R3_WCAT_FIXED_STORE", "")
 # The fixed arm runs as a real Linux desktop session does, with XDG_RUNTIME_DIR set: cli-core's warm embedding worker
 # (#3770) starts only then (coordinator ruling, 2026-12-06). No other row gets it.
-RUNTIME_DIR_ROWS = {"wcat-b-fixed": "/run/user/1000", "wcat-b-fixed-codeonly": "/run/user/1000"}
+RUNTIME_DIR_ROWS = {
+    "wcat-b-fixed": "/run/user/1000",
+    "wcat-b-fixed-codeonly": "/run/user/1000",
+    "wcat-b-fixed-skilld12": "/run/user/1000",
+}
+# The skill arm's build: a copy of the fixed build with only the wcat skill's SKILL.md and topics/search.md replaced
+# (its pins.json `skill_arm` block names the two files' sha256 prefixes; the stage preflight checks them).
+WCAT_SKILLD12_VERSION = os.environ.get(
+    "WCATBENCH_R3_WCAT_SKILLD12_VERSION", "fixed-ff90f81765-coredefbe76953-skilld12cc4a6"
+)
+FIXED_SKILL_SHA256 = "0794dd7f1800520f4409a6c627e4c81ec0b72648837b4cf0e236acbd93786d1c"
 # The code-only arm's skill: wcat-b-new's installed skill folder, copied once, so a rebuild of wcat-b-new's home cannot
 # change it; and the stage whose preflight recorded its sha256 (the stage refuses any other skill).
 WCAT_CODEONLY_SKILL = Path(
@@ -1349,7 +1362,7 @@ class R3Round(R2Round):
         LAUNCHER.mkdir(parents=True, exist_ok=True)
         write_executable(LAUNCHER / "wcat", LAUNCHER_TEXT)
         relocated_bin(self.PREFIX, WCAT_BIN)
-        for version in (WCAT_NEW_VERSION, WCAT_FIXED_VERSION):
+        for version in (WCAT_NEW_VERSION, WCAT_FIXED_VERSION, WCAT_SKILLD12_VERSION):
             if version and (wcat_tools(version)[0] / "node_modules").exists():
                 relocated_bin(*wcat_tools(version))
         real = {
@@ -1390,14 +1403,18 @@ class R3Round(R2Round):
         home = self.stores / "wcat-b" / "homes" / "wcat-b"
         old = WcatSetup(WCAT_VERSION, self.PREFIX, WCAT_BIN, self.wcat_root, home)
         name = row.name if row else "wcat-b"
-        if name in ("wcat-b-fixed", "wcat-b-fixed-codeonly"):
+        if name in ("wcat-b-fixed", "wcat-b-fixed-codeonly", "wcat-b-fixed-skilld12"):
             store = Path(WCAT_FIXED_STORE) if WCAT_FIXED_STORE else self.stores / "wcat-b-fixed" / "store"
-            prefix, wrappers = wcat_tools(WCAT_FIXED_VERSION)
+            prefix, wrappers = wcat_tools(
+                WCAT_SKILLD12_VERSION if name == "wcat-b-fixed-skilld12" else WCAT_FIXED_VERSION
+            )
             fixed = WcatSetup(
                 installed_version(prefix) or WCAT_FIXED_VERSION, prefix, wrappers, store, store.parent / "homes" / name
             )
             if name == "wcat-b-fixed":
                 return fixed
+            if name == "wcat-b-fixed-skilld12":
+                return dataclasses.replace(fixed, note="fixed build + skill d12cc4a6 (near-record wording), dev check")
             return dataclasses.replace(
                 fixed,
                 skill_from=str(WCAT_CODEONLY_SKILL),
