@@ -277,6 +277,21 @@ def describe_v2_untouched():
         assert set(config["rows"]) >= {"wcat-b", "mem0-default", "memory-bank-src", "openviking-b", "ceiling"}
 
 
+def describe_prompt_variants():
+    def it_adds_the_dig_line_to_prompt_b_and_leaves_a_b_and_quick_as_recorded():
+        assert r3.DIG_LINE == (
+            "Search thoroughly. Keep trying different queries, people, dates and record types until you find a record "
+            "that states the answer, and answer only from it. If a thorough search finds nothing that states it, say "
+            "it is not found."
+        )
+        assert r3.prompt_template(variant="dig") == "{as_of}\n\n{tool}\n\n{question}\n\n" + r3.DIG_LINE
+        assert r3.prompt_hash(variant="dig") == "4548a50742fdd0a60f34e62f86a8b8fc19aa22aef3a4224582a01a4aaf1e0ba5"
+        assert r3.prompt_hash(variant="b") == "ba85d187730438f96b111018e41b7ad231e778b3f8ec142472ae25cbca25f4bf"
+        assert r3.prompt_hash() == "ca5c607d94a95f7a2ad84cd0b22ab3d98fd39faab8202597adf682068c21dcfd"
+        assert r3.prompt_hash(True) == "a976a0a8063764af0b49765d8d29d5f5b5148bfe1524108d24848b8d95724182"
+        assert "memory tool calls" not in r3.prompt_template(variant="dig")
+
+
 def describe_secondary_tables():
     def it_reports_reliability_per_row_on_answerable_questions():
         means = {("wcat-b", "q1"): 1.0, ("wcat-b", "q2"): 2 / 3, ("wcat-b", "q3"): 0.0, ("wcat-b", "u1"): 1.0}
@@ -529,6 +544,150 @@ def describe_secondary_tables():
         found = round_script().wcat_preflight(round_, ["wcat-b-newskill", "wcat-b-new"])
         assert found["wcat-b-newskill"]["skill_source_sha256"] == memory_r2.folder_digest(source)
         assert found["wcat-b-newskill"]["skill_written_by"] == "3.10.40"
+
+    def it_runs_the_fixed_arm_on_its_own_build_store_and_skill(
+        world: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setattr(r3, "TOOLS", tmp_path / "tools")
+        monkeypatch.setattr(r3, "WCAT_NEW_VERSION", "3.10.40")
+        monkeypatch.setattr(r3, "WCAT_FIXED_VERSION", "")
+        view = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
+        round_ = r3.R3Round(dataset=view, size="1x", agent=None)
+        fixed, new = r3.ROWS["wcat-b-fixed"], r3.ROWS["wcat-b-new"]
+        new_before = round_.wcat_setup(new)
+        store = r3.STORES / "1x" / "wcat-b-fixed" / "store"
+        (store / "home" / ".local/share/WireCat").mkdir(parents=True)
+        (store / "home" / ".local/share/WireCat" / "wirecat.db").write_text("db")
+        assert round_.wcat_setup(fixed).store == store
+        with pytest.raises(PermanentError, match="wcat-b-fixed: wcat \\(no version\\) is not installed"):
+            round_.wcat_home(fixed)
+
+        monkeypatch.setattr(r3, "WCAT_FIXED_VERSION", "main-fixed")
+        prefix, wrappers = r3.wcat_tools("main-fixed")
+        (prefix / "node_modules/@wirecat/wirecat").mkdir(parents=True)
+        (prefix / "node_modules/@wirecat/wirecat/package.json").write_text('{"version": "3.10.41"}')
+
+        def install_skill(into: Path, row: Any = None) -> dict[str, Any]:
+            for folder in r3.WCAT_SKILL_FOLDERS:
+                (into / folder).mkdir(parents=True)
+                (into / folder / "SKILL.md").write_text(f"skill of {round_.wcat_setup(row).prefix.name}")
+            return {}
+
+        monkeypatch.setattr(round_, "install_skill", install_skill)
+        setup = round_.wcat_setup(fixed)
+        assert (setup.version, setup.prefix, setup.bin) == ("3.10.41", prefix, wrappers)
+        assert round_.wcat_mounts(fixed) == ((prefix, "/opt/wcat"), (wrappers, "/opt/wcat/node_modules/.bin"))
+        home = round_.wcat_home(fixed)
+        assert home == store.parent / "homes" / "wcat-b-fixed"
+        assert (home / ".agents/skills/wcat/SKILL.md").read_text() == "skill of wcat-main-fixed"
+        tools = round_.tools(fixed, tmp_path / "run" / "trials" / "wcat-b-fixed" / "q1")
+        assert (store / "home" / ".local/share/WireCat", memory_r2.DB_INSIDE) in tools.overlays
+        assert tools.runtime_dir == "/run/user/1000"
+        command = Jail(runtime_dir=tools.runtime_dir).command(["true"])
+        at = command.index("/run/user/1000")
+        assert command[at - 3 : at] == ["--perms", "0700", "--tmpfs"]
+        assert command[command.index("XDG_RUNTIME_DIR") + 1] == "/run/user/1000"
+        assert round_.tools(r3.ROWS["ceiling"], tmp_path / "run" / "trials" / "ceiling" / "q1").runtime_dir == ""
+        assert "XDG_RUNTIME_DIR" not in Jail().command(["true"])
+        assert round_.wcat_setup(new) == new_before
+
+        other = tmp_path / "elsewhere" / "store"
+        monkeypatch.setattr(r3, "WCAT_FIXED_STORE", str(other))
+        assert round_.wcat_setup(fixed).store == other
+        assert round_.wcat_setup(fixed).home == other.parent / "homes" / "wcat-b-fixed"
+
+    def it_runs_the_code_only_arm_on_the_fixed_build_with_the_previous_skill(
+        world: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setattr(r3, "TOOLS", tmp_path / "tools")
+        monkeypatch.setattr(r3, "WCAT_NEW_VERSION", "")
+        monkeypatch.setattr(r3, "WCAT_FIXED_VERSION", "main-fixed")
+        skill = tmp_path / "frozen" / "wcat"
+        (skill / "topics").mkdir(parents=True)
+        (skill / "SKILL.md").write_text('---\nname: wcat\nmetadata:\n  version: "3.10.32"\n---\nbody\n')
+        (skill / "topics" / "search.md").write_text("search")
+        monkeypatch.setattr(r3, "WCAT_CODEONLY_SKILL", skill)
+        view = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
+        round_ = r3.R3Round(dataset=view, size="1x", agent=None)
+        fixed, codeonly = r3.ROWS["wcat-b-fixed"], r3.ROWS["wcat-b-fixed-codeonly"]
+        store = r3.STORES / "1x" / "wcat-b-fixed" / "store"
+        (store / "home" / ".local/share/WireCat").mkdir(parents=True)
+        (store / "home" / ".local/share/WireCat" / "wirecat.db").write_text("db")
+        prefix, wrappers = r3.wcat_tools("main-fixed")
+        (prefix / "node_modules/@wirecat/wirecat").mkdir(parents=True)
+        (prefix / "node_modules/@wirecat/wirecat/package.json").write_text('{"version": "3.10.41"}')
+        (prefix / "pins.json").write_text('{"label": "wcat main fixed"}')
+
+        setup, same = round_.wcat_setup(codeonly), round_.wcat_setup(fixed)
+        assert (setup.prefix, setup.bin, setup.store) == (same.prefix, same.bin, same.store)
+        assert (setup.prefix, setup.bin, setup.store) == (prefix, wrappers, store)
+        assert setup.home == store.parent / "homes" / "wcat-b-fixed-codeonly" != same.home
+        assert setup.label == "wcat main fixed, previous skill (441e251), code-only"
+        assert round_.tools(codeonly, tmp_path / "run" / "trials" / "c" / "q1").runtime_dir == "/run/user/1000"
+        home = round_.wcat_home(codeonly)
+        for folder in r3.WCAT_SKILL_FOLDERS:
+            assert memory_r2.folder_digest(home / folder) == memory_r2.folder_digest(skill)
+
+        reference = tmp_path / "batch-3-b-wcat-b-new" / "stage-preflight.json"
+        monkeypatch.setattr(r3, "CODEONLY_SKILL_REFERENCE", reference)
+        with pytest.raises(PermanentError, match="no reference skill sha256"):
+            round_script().wcat_preflight(round_, ["wcat-b-fixed-codeonly"])
+        reference.parent.mkdir(parents=True)
+        reference.write_text(json.dumps({"wcat_rows": {"wcat-b-new": {"skill_sha256": "0" * 64}}}))
+        with pytest.raises(PermanentError, match="is not the one newskill and main ran"):
+            round_script().wcat_preflight(round_, ["wcat-b-fixed-codeonly"])
+        digest = memory_r2.folder_digest(skill)
+        reference.write_text(json.dumps({"wcat_rows": {"wcat-b-new": {"skill_sha256": digest}}}))
+        found = round_script().wcat_preflight(round_, ["wcat-b-fixed-codeonly"])
+        assert found["wcat-b-fixed-codeonly"]["skill_sha256"] == digest
+
+    def it_runs_the_skill_arm_on_its_own_build_copy_with_the_fixed_store(
+        world: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setattr(r3, "TOOLS", tmp_path / "tools")
+        monkeypatch.setattr(r3, "WCAT_FIXED_VERSION", "main-fixed")
+        name = "wcat-b-fixed-skill441plus"
+        view = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
+        round_ = r3.R3Round(dataset=view, size="1x", agent=None)
+        arm, fixed = r3.ROWS[name], r3.ROWS["wcat-b-fixed"]
+        monkeypatch.setitem(r3.SKILL_ARMS, name, ("", "note"))
+        with pytest.raises(PermanentError, match="no build pinned"):
+            round_.wcat_setup(arm)
+        monkeypatch.setitem(r3.SKILL_ARMS, name, ("main-fixed-skill", "skill 441e251+, revised after reading h3"))
+        database = r3.STORES / "1x" / "wcat-b-fixed" / "store" / "home" / ".local/share/WireCat" / "wirecat.db"
+        database.parent.mkdir(parents=True)
+        database.write_text("db")
+        prefix, wrappers = r3.wcat_tools("main-fixed-skill")
+        skills = prefix / "node_modules/@wirecat/wirecat/skills/wcat"
+        (skills / "topics").mkdir(parents=True)
+        (skills / "SKILL.md").write_text("near record")
+        (skills / "topics" / "search.md").write_text("search")
+        (skills.parent.parent / "package.json").write_text('{"version": "3.10.33"}')
+        sha = {rel: hashlib.sha256((skills / rel).read_bytes()).hexdigest() for rel in ("SKILL.md", "topics/search.md")}
+        pins = {"label": "wcat fixed + skill", "skill_arm": {f"{k}_sha256_prefix": v[:16] for k, v in sha.items()}}
+        (prefix / "pins.json").write_text(json.dumps(pins))
+
+        setup, same = round_.wcat_setup(arm), round_.wcat_setup(fixed)
+        assert (setup.prefix, setup.bin) == (prefix, wrappers) != (same.prefix, same.bin)
+        assert setup.store == same.store == r3.STORES / "1x" / "wcat-b-fixed" / "store"
+        assert setup.home == setup.store.parent / "homes" / name != same.home
+        assert setup.label == "wcat fixed + skill, skill 441e251+, revised after reading h3"
+        assert r3.RUNTIME_DIR_ROWS[name] == r3.RUNTIME_DIR_ROWS["wcat-b-fixed"]
+
+        row = {"skill_sha256": "1" * 64}
+        round_script().skill_arm_check(round_, name, row)
+        assert row["skill_file_SKILL.md_sha256"] == sha["SKILL.md"]
+        with pytest.raises(PermanentError, match="is wcat-b-fixed's"):
+            round_script().skill_arm_check(round_, name, {"skill_sha256": r3.FIXED_SKILL_SHA256})
+        (skills / "topics" / "search.md").write_text("old search")
+        with pytest.raises(PermanentError, match="is not the pinned"):
+            round_script().skill_arm_check(round_, name, {"skill_sha256": "1" * 64})
+
+    def it_labels_the_441e251_plus_arm_as_revised_after_the_h3_failure_analysis():
+        note = r3.SKILL_ARMS["wcat-b-fixed-skill441plus"][1]
+        assert "skill revised after the h3 failure analysis (general rules, no question-specific tuning)" in note
+        assert note.endswith("whole set rerun")
+        assert r3.SKILL_ARMS["wcat-b-fixed-skilld12"][0] == r3.WCAT_SKILLD12_VERSION
 
 
 def describe_human_agreement():
@@ -1622,6 +1781,28 @@ def describe_wcat_build():
         assert steps[0]["step"] == "slk work conversations rebuild"
         assert steps[0]["runs"] == 2
         assert calls.count(["slk", "work", "conversations", "rebuild"]) == 2
+
+    def it_runs_a_rebuild_again_while_its_reply_says_messages_are_left(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        # slk 0.8.4 on wcat-b-fixed: exit 0 and meta.complete true, with only messages.left showing the work left.
+        def reply(built: list[str], left: list[str], messages_left: int) -> dict[str, Any]:
+            item = {"built": built, "left": left, "messages": {"embedded": 1, "left": messages_left}}
+            return {"item": item, "meta": {"complete": True}}
+
+        replies = [reply(["D1", "D2"], [], 944), reply(["D3"], ["D4"], 0), reply([], [], 0)]
+        calls: list[list[str]] = []
+
+        def run(argv: list[str], **_: Any) -> Any:
+            args = argv[argv.index("--wcat-dispatch") + 1 : -1]
+            calls.append(args)
+            out = replies.pop(0) if "rebuild" in args else {"item": {"left": 0}}
+            return SimpleNamespace(stdout=json.dumps(out), stderr="", returncode=0)
+
+        monkeypatch.setattr(stores_.subprocess, "run", run)
+        build = stores_.R3WcatBuild(tmp_path / "store", tmp_path / "wcat", tmp_path / "bin", tmp_path / "node")
+        steps = build.embed(tmp_path, [{"command": ["slk", "store", "import"], "profile": "work"}])
+        assert steps[0]["runs"] == 3
+        assert calls.count(["slk", "work", "conversations", "rebuild"]) == 3
+        assert not replies
 
     def it_keeps_a_rebuild_that_finished_with_handles_left_open(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         lingering = "tg: finished, but PipeWrap, Immediate stayed open — exiting anyway"

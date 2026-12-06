@@ -329,7 +329,38 @@ def wcat_preflight(round_: r3.R3Round, rows: list[str]) -> dict[str, dict[str, A
     pair = [out[n]["skill_sha256"] for n in ("wcat-b-newskill", "wcat-b-new") if n in out]
     if len(pair) == 2 and pair[0] != pair[1]:
         raise PermanentError(f"wcat-b-newskill's skill {pair[0]} is not wcat-b-new's {pair[1]}")
+    if "wcat-b-fixed-codeonly" in out:
+        # The code-only arm measures the fixes alone: its skill must be the one newskill and main ran, to the byte.
+        reference = r3.CODEONLY_SKILL_REFERENCE
+        if not reference.exists():
+            raise PermanentError(f"wcat-b-fixed-codeonly: no reference skill sha256 at {reference}")
+        want = json.loads(reference.read_text())["wcat_rows"]["wcat-b-new"]["skill_sha256"]
+        got = out["wcat-b-fixed-codeonly"]["skill_sha256"]
+        if got != want:
+            raise PermanentError(f"wcat-b-fixed-codeonly's skill {got} is not the one newskill and main ran ({want})")
+    for name in r3.SKILL_ARMS:
+        if name in out:
+            skill_arm_check(round_, name, out[name])
     return out
+
+
+def skill_arm_check(round_: r3.R3Round, name: str, row: dict[str, Any]) -> None:
+    """A skill arm runs the fixed binary with another skill: its installed skill must differ from wcat-b-fixed's,
+    and every file its pins.json `skill_arm` block names (`<file>_sha256_prefix`) must match."""
+    if row["skill_sha256"] == r3.FIXED_SKILL_SHA256:
+        raise PermanentError(f"{name}'s skill is wcat-b-fixed's: the skill files were not replaced")
+    prefix = round_.wcat_setup(r3.ROWS[name]).prefix
+    arm = json.loads((prefix / "pins.json").read_text()).get("skill_arm") or {}
+    files = [key.removesuffix("_sha256_prefix") for key in arm if key.endswith("_sha256_prefix")]
+    if not files:
+        raise PermanentError(f"{name}: its pins.json names no replaced skill file")
+    skills = prefix / "node_modules" / "@wirecat" / "wirecat" / "skills" / "wcat"
+    for rel in files:
+        want = arm[f"{rel}_sha256_prefix"]
+        got = hashlib.sha256((skills / rel).read_bytes()).hexdigest()
+        if not want or not got.startswith(want):
+            raise PermanentError(f"{name}: {rel} sha256 {got[:16]} is not the pinned {want or '(none)'}")
+        row[f"skill_file_{rel}_sha256"] = got
 
 
 def rival_preflight(rows: list[str]) -> dict[str, dict[str, Any]]:
@@ -636,7 +667,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--name", default="pilot", help="stage: the run's folder name")
     parser.add_argument("--no-judge", action="store_true", help="stage: run the sessions, stop before the judges")
     parser.add_argument("--keys", default="", help="stage: a later key version of the set, `latest` (KEYS-LATEST)")
-    parser.add_argument("--prompt", choices=("a", "b"), default="a", help="stage: b = no answer-form line (pilot)")
+    parser.add_argument(
+        "--prompt",
+        choices=("a", "b", "dig"),
+        default="a",
+        help="stage: b = no answer-form line (pilot); dig = B plus the search-thoroughly line (NEED-3057 side test)",
+    )
     parser.add_argument("--label", default="", help="stage: the test's label for tables.json and the page")
     parser.add_argument(
         "--score-into", default="", help="stage: judge and score into this subfolder (a later key line), sessions kept"

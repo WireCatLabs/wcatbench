@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Any, ClassVar
 from zoneinfo import ZoneInfo
 
+from wcatbench.agents.hermes import settle_state
 from wcatbench.core.errors import PermanentError
 from wcatbench.datasets.memory_r3 import export
 from wcatbench.datasets.memory_r3.export.common import Inputs
@@ -98,6 +99,21 @@ QUICK_PROMPT = PROMPT.replace("{tool}\n\n", "{tool}\n\n" + QUICK_LINE + "\n\n", 
 # The prompt pilot (owner, 2026-12-05, dev only): prompt B is the as-of line, the tool line and the question, with
 # no line on answer form or source.
 PROMPT_B = "{as_of}\n\n{tool}\n\n{question}"
+# Side test "dig until found" (owner ruling NEED-3057, 2026-12-06): B plus one line asking for a thorough search, with
+# no call count; the 30-call guard stays silent as in B. Not the main line.
+DIG_LINE = (
+    "Search thoroughly. Keep trying different queries, people, dates and record types until you find a record that "
+    "states the answer, and answer only from it. If a thorough search finds nothing that states it, say it is not "
+    "found."
+)
+PROMPT_DIG = PROMPT_B + "\n\n" + DIG_LINE
+PROMPT_VARIANTS = {"b": PROMPT_B, "dig": PROMPT_DIG}
+
+
+def prompt_template(quick: bool = False, variant: str = "a") -> str:
+    return PROMPT_VARIANTS.get(variant) or (QUICK_PROMPT if quick else PROMPT)
+
+
 KINDS_LIST = "chats, mail, calls, calendar, documents, notes, payments and tasks"
 TOOL_SENTENCE = {
     "wcat": f"My {KINDS_LIST} are in wcat (command `wcat`).",
@@ -265,10 +281,53 @@ ROWS = {
     # vectors; new minus newskill is the release and its sync. Each has its own binary, store and home (WcatSetup).
     "wcat-b-newskill": Row("wcat-b-newskill", "wcat", skill=True),
     "wcat-b-new": Row("wcat-b-new", "wcat", skill=True),
+    # The search fixes the owner judged general (NEED-3048, 2026-12-05) on their own build and store copy; wcat-b-new
+    # and newskill stay the "before code fixes" line.
+    "wcat-b-fixed": Row("wcat-b-fixed", "wcat", skill=True),
+    # The fixed build with the skill newskill and main ran (wirecat 441e251): the code fixes alone (ruling A + C).
+    "wcat-b-fixed-codeonly": Row("wcat-b-fixed-codeonly", "wcat", skill=True),
+    # The fixed binary with the skill of wirecat d12cc4a6 (near-record wording), on the fixed store (coordinator,
+    # 2026-12-06, after the fixed dev gate failed): a dev check of the skill text alone.
+    "wcat-b-fixed-skilld12": Row("wcat-b-fixed-skilld12", "wcat", skill=True),
+    # The fixed binary with the old skill (441e251) plus general additions (coordinator, 2026-12-06, after d12 was
+    # dropped): its skill was revised after the h3 failure analysis; stages before 2026-12-06 ~06:00 carry the older
+    # label "skill revised after reading h3 transcripts".
+    "wcat-b-fixed-skill441plus": Row("wcat-b-fixed-skill441plus", "wcat", skill=True),
 }
 # Release day pins the version here (or in the variable) and syncs wcat-b-new's store; "" refuses the rows that use it.
 WCAT_NEW_VERSION = os.environ.get("WCATBENCH_R3_WCAT_NEW_VERSION", "")
 WCAT_NEW_STORE = os.environ.get("WCATBENCH_R3_WCAT_NEW_STORE", "")
+WCAT_FIXED_VERSION = os.environ.get("WCATBENCH_R3_WCAT_FIXED_VERSION", "")
+WCAT_FIXED_STORE = os.environ.get("WCATBENCH_R3_WCAT_FIXED_STORE", "")
+# The fixed arm runs as a real Linux desktop session does, with XDG_RUNTIME_DIR set: cli-core's warm embedding worker
+# (#3770) starts only then (coordinator ruling, 2026-12-06). No other row gets it.
+RUNTIME_DIR_ROWS = {
+    "wcat-b-fixed": "/run/user/1000",
+    "wcat-b-fixed-codeonly": "/run/user/1000",
+    "wcat-b-fixed-skilld12": "/run/user/1000",
+    "wcat-b-fixed-skill441plus": "/run/user/1000",
+}
+# The skill arms' builds: copies of the fixed build with only wcat skill files replaced (each pins.json `skill_arm`
+# block names the replaced files' sha256 prefixes; the stage preflight checks them). Row: (build, label note).
+WCAT_SKILLD12_VERSION = os.environ.get(
+    "WCATBENCH_R3_WCAT_SKILLD12_VERSION", "fixed-ff90f81765-coredefbe76953-skilld12cc4a6"
+)
+WCAT_SKILL441PLUS_VERSION = os.environ.get("WCATBENCH_R3_WCAT_SKILL441PLUS_VERSION", "")
+SKILL_ARMS = {
+    "wcat-b-fixed-skilld12": (WCAT_SKILLD12_VERSION, "fixed build + skill d12cc4a6 (near-record wording), dev check"),
+    "wcat-b-fixed-skill441plus": (
+        WCAT_SKILL441PLUS_VERSION,
+        "fixed build + skill 441e251+, skill revised after the h3 failure analysis (general rules, no question-"
+        "specific tuning); whole set rerun",
+    ),
+}
+FIXED_SKILL_SHA256 = "0794dd7f1800520f4409a6c627e4c81ec0b72648837b4cf0e236acbd93786d1c"
+# The code-only arm's skill: wcat-b-new's installed skill folder, copied once, so a rebuild of wcat-b-new's home cannot
+# change it; and the stage whose preflight recorded its sha256 (the stage refuses any other skill).
+WCAT_CODEONLY_SKILL = Path(
+    os.environ.get("WCATBENCH_R3_WCAT_CODEONLY_SKILL", str(TOOLS / "skills" / "wcat-441e251" / "wcat"))
+)
+CODEONLY_SKILL_REFERENCE = RUNS / "1x" / "heldout-3" / "batch-3-b-wcat-b-new" / "stage-preflight.json"
 # newskill's skill by hand from the release commit's skills/wcat folder (lead, 2026-12-05); unset, it is copied from
 # wcat-b-new's installed home.
 WCAT_NEWSKILL_SOURCE = os.environ.get("WCATBENCH_R3_WCAT_NEWSKILL_SOURCE", "")
@@ -314,6 +373,10 @@ class WcatSetup:
     store: Path
     home: Path
     skill_from: str = ""
+    # A skill folder copied byte for byte, with no version line written into it (the code-only arm's frozen skill).
+    skill_verbatim: bool = False
+    # Added to the label: what sets this row apart from another row on the same build.
+    note: str = ""
 
     @property
     def database(self) -> Path:
@@ -329,7 +392,8 @@ class WcatSetup:
         package version is the last release's (coordinator, 2026-12-05)."""
         pins = self.prefix / "pins.json"
         found = json.loads(pins.read_text()).get("label") if pins.exists() else None
-        return str(found) if found else f"wcat {self.version}"
+        base = str(found) if found else f"wcat {self.version}"
+        return f"{base}, {self.note}" if self.note else base
 
 
 IDK_ANSWER = "I don't know."
@@ -356,7 +420,7 @@ VIEWS = {
 
 
 def prompt_hash(quick: bool = False, variant: str = "a") -> str:
-    template = PROMPT_B if variant == "b" else QUICK_PROMPT if quick else PROMPT
+    template = prompt_template(quick, variant)
     text = json.dumps({"prompt": template, "as_of": AS_OF, "tools": TOOL_SENTENCE}, ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(text.encode()).hexdigest()
 
@@ -1313,8 +1377,9 @@ class R3Round(R2Round):
         LAUNCHER.mkdir(parents=True, exist_ok=True)
         write_executable(LAUNCHER / "wcat", LAUNCHER_TEXT)
         relocated_bin(self.PREFIX, WCAT_BIN)
-        if WCAT_NEW_VERSION and (wcat_tools(WCAT_NEW_VERSION)[0] / "node_modules").exists():
-            relocated_bin(*wcat_tools(WCAT_NEW_VERSION))
+        for version in (WCAT_NEW_VERSION, WCAT_FIXED_VERSION, *(v for v, _ in SKILL_ARMS.values())):
+            if version and (wcat_tools(version)[0] / "node_modules").exists():
+                relocated_bin(*wcat_tools(version))
         real = {
             "wcat": f"{r2.LAUNCHER_INSIDE}/wcat",
             "node": "/opt/node/bin/node",
@@ -1333,7 +1398,7 @@ class R3Round(R2Round):
         return TOOL_SENTENCE.get(row.kind) or MORE_TOOL_SENTENCE[row.kind]
 
     def prompt(self, row: Row, qid: str) -> str:
-        template = PROMPT_B if self.prompt_variant == "b" else QUICK_PROMPT if self.stop == QUICK_STOP else PROMPT
+        template = prompt_template(self.stop == QUICK_STOP, self.prompt_variant)
         return template.format(as_of=AS_OF, tool=self.tool_sentence(row), question=self.questions[qid]["text"])
 
     @property
@@ -1353,6 +1418,25 @@ class R3Round(R2Round):
         home = self.stores / "wcat-b" / "homes" / "wcat-b"
         old = WcatSetup(WCAT_VERSION, self.PREFIX, WCAT_BIN, self.wcat_root, home)
         name = row.name if row else "wcat-b"
+        if name in ("wcat-b-fixed", "wcat-b-fixed-codeonly", *SKILL_ARMS):
+            store = Path(WCAT_FIXED_STORE) if WCAT_FIXED_STORE else self.stores / "wcat-b-fixed" / "store"
+            arm_version, arm_note = SKILL_ARMS.get(name, (WCAT_FIXED_VERSION, ""))
+            if name in SKILL_ARMS and not arm_version:
+                raise PermanentError(f"{name}: no build pinned (WCATBENCH_R3_WCAT_SKILL441PLUS_VERSION is empty)")
+            prefix, wrappers = wcat_tools(arm_version)
+            fixed = WcatSetup(
+                installed_version(prefix) or WCAT_FIXED_VERSION, prefix, wrappers, store, store.parent / "homes" / name
+            )
+            if name == "wcat-b-fixed":
+                return fixed
+            if name in SKILL_ARMS:
+                return dataclasses.replace(fixed, note=arm_note)
+            return dataclasses.replace(
+                fixed,
+                skill_from=str(WCAT_CODEONLY_SKILL),
+                skill_verbatim=True,
+                note="previous skill (441e251), code-only",
+            )
         if name not in ("wcat-b-new", "wcat-b-newskill"):
             return old
         store = Path(WCAT_NEW_STORE) if WCAT_NEW_STORE else self.stores / "wcat-b-new" / "store"
@@ -1386,7 +1470,7 @@ class R3Round(R2Round):
             source = self.wcat_setup(self.ROW_SET[setup.skill_from]) if setup.skill_from in self.ROW_SET else None
             folder_source = setup.skill_from not in ("", "placeholder") and source is None
             new = self.wcat_setup(self.ROW_SET["wcat-b-new"])
-            stamped = new.version if folder_source else source.version if source else ""
+            stamped = "" if setup.skill_verbatim else new.version if folder_source else source.version if source else ""
             want = {
                 "version": setup.version,
                 "prefix": str(setup.prefix),
@@ -1424,8 +1508,9 @@ class R3Round(R2Round):
                         shutil.copytree(self.wcat_home(self.ROW_SET[setup.skill_from]) / folder, target)
                     elif folder_source:
                         shutil.copytree(Path(setup.skill_from), target)
-                        skill = target / "SKILL.md"
-                        skill.write_text(with_version_line(skill.read_text(), stamped))
+                        if not setup.skill_verbatim:
+                            skill = target / "SKILL.md"
+                            skill.write_text(with_version_line(skill.read_text(), stamped))
                     else:
                         target.mkdir(parents=True)
                         (target / "SKILL.md").write_text(PLACEHOLDER_SKILL)
@@ -1473,6 +1558,8 @@ class R3Round(R2Round):
         tools = dataclasses.replace(super().tools(row, trial), devices=GPU_DEVICES, device_info=GPU_INFO)
         if row.name == "empty-store":
             tools = dataclasses.replace(tools, overlays=((self.empty_store(), r2.DB_INSIDE),))
+        if row.name in RUNTIME_DIR_ROWS:
+            tools = dataclasses.replace(tools, runtime_dir=RUNTIME_DIR_ROWS[row.name])
         if row.kind == "qmd":
             # Overlays, like wcat's database: each session's writes (qmd's llm_cache, node-llama-cpp's lock files)
             # vanish with it, so no session sees another's query expansions.
@@ -1610,6 +1697,8 @@ class R3Round(R2Round):
     def recount(self, result: dict[str, Any], row: Row, trial: Path) -> dict[str, Any]:
         """Round 2's recount reads hermes-home-after/, which pruning removed: count from the kept transcript."""
         if not (trial / "transcript.db.gz").exists():
+            # A session cached before fa50877 can still hold the journal Hermes left.
+            settle_state(trial / "hermes-home-after" / "state.db")
             return super().recount(result, row, trial)
         recount_dir = tempfile.TemporaryDirectory(prefix="wcat-r3-recount-", dir="/var/tmp")  # nosec B108
         with transcript(trial) as home, recount_dir as tmp:
