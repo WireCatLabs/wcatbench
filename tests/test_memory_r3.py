@@ -646,10 +646,14 @@ def describe_secondary_tables():
     ):
         monkeypatch.setattr(r3, "TOOLS", tmp_path / "tools")
         monkeypatch.setattr(r3, "WCAT_FIXED_VERSION", "main-fixed")
-        monkeypatch.setattr(r3, "WCAT_SKILLD12_VERSION", "main-fixed-skill")
+        name = "wcat-b-fixed-skill441plus"
         view = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
         round_ = r3.R3Round(dataset=view, size="1x", agent=None)
-        arm, fixed = r3.ROWS["wcat-b-fixed-skilld12"], r3.ROWS["wcat-b-fixed"]
+        arm, fixed = r3.ROWS[name], r3.ROWS["wcat-b-fixed"]
+        monkeypatch.setitem(r3.SKILL_ARMS, name, ("", "note"))
+        with pytest.raises(PermanentError, match="no build pinned"):
+            round_.wcat_setup(arm)
+        monkeypatch.setitem(r3.SKILL_ARMS, name, ("main-fixed-skill", "skill 441e251+, revised after reading h3"))
         database = r3.STORES / "1x" / "wcat-b-fixed" / "store" / "home" / ".local/share/WireCat" / "wirecat.db"
         database.parent.mkdir(parents=True)
         database.write_text("db")
@@ -666,18 +670,22 @@ def describe_secondary_tables():
         setup, same = round_.wcat_setup(arm), round_.wcat_setup(fixed)
         assert (setup.prefix, setup.bin) == (prefix, wrappers) != (same.prefix, same.bin)
         assert setup.store == same.store == r3.STORES / "1x" / "wcat-b-fixed" / "store"
-        assert setup.home == setup.store.parent / "homes" / "wcat-b-fixed-skilld12" != same.home
-        assert setup.label == "wcat fixed + skill, fixed build + skill d12cc4a6 (near-record wording), dev check"
-        assert r3.RUNTIME_DIR_ROWS["wcat-b-fixed-skilld12"] == r3.RUNTIME_DIR_ROWS["wcat-b-fixed"]
+        assert setup.home == setup.store.parent / "homes" / name != same.home
+        assert setup.label == "wcat fixed + skill, skill 441e251+, revised after reading h3"
+        assert r3.RUNTIME_DIR_ROWS[name] == r3.RUNTIME_DIR_ROWS["wcat-b-fixed"]
 
         row = {"skill_sha256": "1" * 64}
-        round_script().skill_arm_check(round_, row)
+        round_script().skill_arm_check(round_, name, row)
         assert row["skill_file_SKILL.md_sha256"] == sha["SKILL.md"]
         with pytest.raises(PermanentError, match="is wcat-b-fixed's"):
-            round_script().skill_arm_check(round_, {"skill_sha256": r3.FIXED_SKILL_SHA256})
+            round_script().skill_arm_check(round_, name, {"skill_sha256": r3.FIXED_SKILL_SHA256})
         (skills / "topics" / "search.md").write_text("old search")
         with pytest.raises(PermanentError, match="is not the pinned"):
-            round_script().skill_arm_check(round_, {"skill_sha256": "1" * 64})
+            round_script().skill_arm_check(round_, name, {"skill_sha256": "1" * 64})
+
+    def it_labels_the_441e251_plus_arm_as_revised_after_reading_h3():
+        assert "skill revised after reading h3 transcripts" in r3.SKILL_ARMS["wcat-b-fixed-skill441plus"][1]
+        assert r3.SKILL_ARMS["wcat-b-fixed-skilld12"][0] == r3.WCAT_SKILLD12_VERSION
 
 
 def describe_human_agreement():
