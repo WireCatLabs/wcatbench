@@ -641,7 +641,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--name", default="pilot", help="stage: the run's folder name")
     parser.add_argument("--no-judge", action="store_true", help="stage: run the sessions, stop before the judges")
     parser.add_argument("--keys", default="", help="stage: a later key version of the set, `latest` (KEYS-LATEST)")
-    parser.add_argument("--prompt", choices=("a", "b"), default="a", help="stage: b = no answer-form line (pilot)")
+    parser.add_argument(
+        "--prompt",
+        choices=("a", "b", "dig"),
+        default="a",
+        help="stage: b = no answer-form line (pilot); dig = B plus the search-thoroughly line (NEED-3057 side test)",
+    )
     parser.add_argument("--label", default="", help="stage: the test's label for tables.json and the page")
     parser.add_argument(
         "--score-into", default="", help="stage: judge and score into this subfolder (a later key line), sessions kept"

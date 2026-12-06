@@ -277,6 +277,21 @@ def describe_v2_untouched():
         assert set(config["rows"]) >= {"wcat-b", "mem0-default", "memory-bank-src", "openviking-b", "ceiling"}
 
 
+def describe_prompt_variants():
+    def it_adds_the_dig_line_to_prompt_b_and_leaves_a_b_and_quick_as_recorded():
+        assert r3.DIG_LINE == (
+            "Search thoroughly. Keep trying different queries, people, dates and record types until you find a record "
+            "that states the answer, and answer only from it. If a thorough search finds nothing that states it, say "
+            "it is not found."
+        )
+        assert r3.prompt_template(variant="dig") == "{as_of}\n\n{tool}\n\n{question}\n\n" + r3.DIG_LINE
+        assert r3.prompt_hash(variant="dig") == "4548a50742fdd0a60f34e62f86a8b8fc19aa22aef3a4224582a01a4aaf1e0ba5"
+        assert r3.prompt_hash(variant="b") == "ba85d187730438f96b111018e41b7ad231e778b3f8ec142472ae25cbca25f4bf"
+        assert r3.prompt_hash() == "ca5c607d94a95f7a2ad84cd0b22ab3d98fd39faab8202597adf682068c21dcfd"
+        assert r3.prompt_hash(True) == "a976a0a8063764af0b49765d8d29d5f5b5148bfe1524108d24848b8d95724182"
+        assert "memory tool calls" not in r3.prompt_template(variant="dig")
+
+
 def describe_secondary_tables():
     def it_reports_reliability_per_row_on_answerable_questions():
         means = {("wcat-b", "q1"): 1.0, ("wcat-b", "q2"): 2 / 3, ("wcat-b", "q3"): 0.0, ("wcat-b", "u1"): 1.0}

@@ -98,6 +98,21 @@ QUICK_PROMPT = PROMPT.replace("{tool}\n\n", "{tool}\n\n" + QUICK_LINE + "\n\n", 
 # The prompt pilot (owner, 2026-12-05, dev only): prompt B is the as-of line, the tool line and the question, with
 # no line on answer form or source.
 PROMPT_B = "{as_of}\n\n{tool}\n\n{question}"
+# Side test "dig until found" (owner ruling NEED-3057, 2026-12-06): B plus one line asking for a thorough search, with
+# no call count; the 30-call guard stays silent as in B. Not the main line.
+DIG_LINE = (
+    "Search thoroughly. Keep trying different queries, people, dates and record types until you find a record that "
+    "states the answer, and answer only from it. If a thorough search finds nothing that states it, say it is not "
+    "found."
+)
+PROMPT_DIG = PROMPT_B + "\n\n" + DIG_LINE
+PROMPT_VARIANTS = {"b": PROMPT_B, "dig": PROMPT_DIG}
+
+
+def prompt_template(quick: bool = False, variant: str = "a") -> str:
+    return PROMPT_VARIANTS.get(variant) or (QUICK_PROMPT if quick else PROMPT)
+
+
 KINDS_LIST = "chats, mail, calls, calendar, documents, notes, payments and tasks"
 TOOL_SENTENCE = {
     "wcat": f"My {KINDS_LIST} are in wcat (command `wcat`).",
@@ -377,7 +392,7 @@ VIEWS = {
 
 
 def prompt_hash(quick: bool = False, variant: str = "a") -> str:
-    template = PROMPT_B if variant == "b" else QUICK_PROMPT if quick else PROMPT
+    template = prompt_template(quick, variant)
     text = json.dumps({"prompt": template, "as_of": AS_OF, "tools": TOOL_SENTENCE}, ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(text.encode()).hexdigest()
 
@@ -1355,7 +1370,7 @@ class R3Round(R2Round):
         return TOOL_SENTENCE.get(row.kind) or MORE_TOOL_SENTENCE[row.kind]
 
     def prompt(self, row: Row, qid: str) -> str:
-        template = PROMPT_B if self.prompt_variant == "b" else QUICK_PROMPT if self.stop == QUICK_STOP else PROMPT
+        template = prompt_template(self.stop == QUICK_STOP, self.prompt_variant)
         return template.format(as_of=AS_OF, tool=self.tool_sentence(row), question=self.questions[qid]["text"])
 
     @property
