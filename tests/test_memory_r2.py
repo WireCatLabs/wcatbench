@@ -414,6 +414,30 @@ def describe_judge_bank():
         assert seen == ["q1"]
         assert out["claude"][0]["verdict"] == "correct"
 
+    def it_judges_a_sheet_again_when_its_answer_changed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        seen: list[str] = []
+
+        def fake(given: dict[str, object]) -> dict[str, object]:
+            answer = given["answers"][0]["text"]  # type: ignore[index]
+            seen.append(answer)
+            return {"verdicts": [{"letter": "A001", "verdict": "correct" if answer else "wrong"}]}
+
+        monkeypatch.setitem(memory_r2_judge.JUDGES, "claude", fake)
+        empty = {"question": "q1", "answers": [{"letter": "A001", "text": ""}]}
+        rerun = {"question": "q1", "answers": [{"letter": "A001", "text": "51 hours"}]}
+        memory_r2_judge.judge_all([empty], tmp_path, judges=("claude",))
+        out = memory_r2_judge.judge_all([rerun], tmp_path, judges=("claude",))
+        memory_r2_judge.judge_all([rerun], tmp_path, judges=("claude",))
+        assert seen == ["", "51 hours"]
+        assert out["claude"][0]["verdict"] == "correct"
+
+    def it_keeps_a_verdict_from_before_the_sheet_hash(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        (tmp_path / "claude").mkdir()
+        (tmp_path / "claude" / "q1.json").write_text(json.dumps({"verdicts": [{"letter": "A001", "verdict": "wrong"}]}))
+        monkeypatch.setitem(memory_r2_judge.JUDGES, "claude", lambda _s: pytest.fail("judged again"))
+        sheet = {"question": "q1", "answers": [{"letter": "A001", "text": "x"}]}
+        assert memory_r2_judge.judge_all([sheet], tmp_path, judges=("claude",))["claude"][0]["verdict"] == "wrong"
+
 
 def describe_wcat_records():
     def it_maps_each_kind_to_a_record():

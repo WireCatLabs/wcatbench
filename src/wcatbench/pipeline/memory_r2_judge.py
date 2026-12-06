@@ -8,6 +8,7 @@ settings, instructions, skills and MCP servers switched off by flag, and read th
 
 from __future__ import annotations
 
+import hashlib
 import json
 import random
 import re
@@ -594,11 +595,12 @@ def judge_all(
 ) -> dict[str, list[dict[str, Any]]]:
     """Each judge over every sheet, `workers` calls at a time per judge; a verdict file per judge and sheet, so a
     restart skips what is done. `judge_text` is the round's frozen judge text; `models` overrides a judge's model
-    (memory-r3 runs Claude as haiku)."""
+    (memory-r3 runs Claude as haiku). A verdict is kept only for the sheet it judged: a session run again writes a new
+    answer, and its sheet is judged again."""
     todo = []
     for name in judges:
         (into / name).mkdir(parents=True, exist_ok=True)
-        todo += [(name, sheet) for sheet in sheets if not (into / name / f"{sheet['question']}.json").exists()]
+        todo += [(name, sheet) for sheet in sheets if not judged(into / name / f"{sheet['question']}.json", sheet)]
     pools = {name: ThreadPoolExecutor(max_workers=workers) for name in judges}
     try:
         futures = [
@@ -618,6 +620,19 @@ def judge_all(
             for verdict in json.loads((into / name / f"{sheet['question']}.json").read_text()).get("verdicts", [])
         ]
     return out
+
+
+def sheet_sha256(sheet: dict[str, Any]) -> str:
+    return hashlib.sha256(json.dumps(sheet, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+def judged(path: Path, sheet: dict[str, Any]) -> bool:
+    """A verdict file judged this sheet. Files from before the sheet hash was stored (2026-12-06) count as judged:
+    their stages are audited apart (gateway reruns judged on an empty answer)."""
+    if not path.exists():
+        return False
+    stored = json.loads(path.read_text()).get("sheet_sha256")
+    return stored is None or stored == sheet_sha256(sheet)
 
 
 def judge_one(
@@ -640,4 +655,5 @@ def judge_one(
             if wait is None:
                 raise
             time.sleep(wait)
+    reply = {**reply, "sheet_sha256": sheet_sha256(sheet)}
     (folder / f"{sheet['question']}.json").write_text(json.dumps(reply, ensure_ascii=False, indent=1))
