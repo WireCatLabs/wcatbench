@@ -472,8 +472,17 @@ def build(round_: Any, name: str, small: bool) -> dict[str, Any]:
     view = root / VIEW
     given = copy_view(source, view)
     started = time.monotonic()
+    load_before = os.getloadavg()[1]
     result = tool.build(root, view)
     seconds = round(time.monotonic() - started)
+    # Builds share the machine with timed benchmark sessions and run at nice 19, so seconds are not a tool's speed.
+    timing = {
+        "nice": os.nice(0),
+        "load_5min_start": round(load_before, 1),
+        "load_5min_end": round(os.getloadavg()[1], 1),
+        "cores": os.cpu_count(),
+        "fair_speed_number": False,
+    }
     if r3.native_digest(source) != before:
         raise PermanentError(f"{tool.name} changed the shared folder {source}")
     held = tool.export(root, view)
@@ -493,6 +502,7 @@ def build(round_: Any, name: str, small: bool) -> dict[str, Any]:
         "units_indexed": indexed,
         "indexed_characters": sum(len(text) for text in held.values()),
         "seconds": seconds,
+        "timing": timing,
         # The store itself: not the fed copy and not model caches (rglob does not follow the shared model link).
         "disk_bytes": sum(
             p.stat().st_size
