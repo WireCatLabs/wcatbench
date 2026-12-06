@@ -268,6 +268,8 @@ ROWS = {
     # The search fixes the owner judged general (NEED-3048, 2026-12-05) on their own build and store copy; wcat-b-new
     # and newskill stay the "before code fixes" line.
     "wcat-b-fixed": Row("wcat-b-fixed", "wcat", skill=True),
+    # The fixed build with the skill newskill and main ran (wirecat 441e251): the code fixes alone (ruling A + C).
+    "wcat-b-fixed-codeonly": Row("wcat-b-fixed-codeonly", "wcat", skill=True),
 }
 # Release day pins the version here (or in the variable) and syncs wcat-b-new's store; "" refuses the rows that use it.
 WCAT_NEW_VERSION = os.environ.get("WCATBENCH_R3_WCAT_NEW_VERSION", "")
@@ -276,7 +278,13 @@ WCAT_FIXED_VERSION = os.environ.get("WCATBENCH_R3_WCAT_FIXED_VERSION", "")
 WCAT_FIXED_STORE = os.environ.get("WCATBENCH_R3_WCAT_FIXED_STORE", "")
 # The fixed arm runs as a real Linux desktop session does, with XDG_RUNTIME_DIR set: cli-core's warm embedding worker
 # (#3770) starts only then (coordinator ruling, 2026-12-06). No other row gets it.
-RUNTIME_DIR_ROWS = {"wcat-b-fixed": "/run/user/1000"}
+RUNTIME_DIR_ROWS = {"wcat-b-fixed": "/run/user/1000", "wcat-b-fixed-codeonly": "/run/user/1000"}
+# The code-only arm's skill: wcat-b-new's installed skill folder, copied once, so a rebuild of wcat-b-new's home cannot
+# change it; and the stage whose preflight recorded its sha256 (the stage refuses any other skill).
+WCAT_CODEONLY_SKILL = Path(
+    os.environ.get("WCATBENCH_R3_WCAT_CODEONLY_SKILL", str(TOOLS / "skills" / "wcat-441e251" / "wcat"))
+)
+CODEONLY_SKILL_REFERENCE = RUNS / "1x" / "heldout-3" / "batch-3-b-wcat-b-new" / "stage-preflight.json"
 # newskill's skill by hand from the release commit's skills/wcat folder (lead, 2026-12-05); unset, it is copied from
 # wcat-b-new's installed home.
 WCAT_NEWSKILL_SOURCE = os.environ.get("WCATBENCH_R3_WCAT_NEWSKILL_SOURCE", "")
@@ -322,6 +330,10 @@ class WcatSetup:
     store: Path
     home: Path
     skill_from: str = ""
+    # A skill folder copied byte for byte, with no version line written into it (the code-only arm's frozen skill).
+    skill_verbatim: bool = False
+    # Added to the label: what sets this row apart from another row on the same build.
+    note: str = ""
 
     @property
     def database(self) -> Path:
@@ -337,7 +349,8 @@ class WcatSetup:
         package version is the last release's (coordinator, 2026-12-05)."""
         pins = self.prefix / "pins.json"
         found = json.loads(pins.read_text()).get("label") if pins.exists() else None
-        return str(found) if found else f"wcat {self.version}"
+        base = str(found) if found else f"wcat {self.version}"
+        return f"{base}, {self.note}" if self.note else base
 
 
 IDK_ANSWER = "I don't know."
@@ -1362,11 +1375,19 @@ class R3Round(R2Round):
         home = self.stores / "wcat-b" / "homes" / "wcat-b"
         old = WcatSetup(WCAT_VERSION, self.PREFIX, WCAT_BIN, self.wcat_root, home)
         name = row.name if row else "wcat-b"
-        if name == "wcat-b-fixed":
+        if name in ("wcat-b-fixed", "wcat-b-fixed-codeonly"):
             store = Path(WCAT_FIXED_STORE) if WCAT_FIXED_STORE else self.stores / "wcat-b-fixed" / "store"
             prefix, wrappers = wcat_tools(WCAT_FIXED_VERSION)
-            return WcatSetup(
+            fixed = WcatSetup(
                 installed_version(prefix) or WCAT_FIXED_VERSION, prefix, wrappers, store, store.parent / "homes" / name
+            )
+            if name == "wcat-b-fixed":
+                return fixed
+            return dataclasses.replace(
+                fixed,
+                skill_from=str(WCAT_CODEONLY_SKILL),
+                skill_verbatim=True,
+                note="previous skill (441e251), code-only",
             )
         if name not in ("wcat-b-new", "wcat-b-newskill"):
             return old
@@ -1401,7 +1422,7 @@ class R3Round(R2Round):
             source = self.wcat_setup(self.ROW_SET[setup.skill_from]) if setup.skill_from in self.ROW_SET else None
             folder_source = setup.skill_from not in ("", "placeholder") and source is None
             new = self.wcat_setup(self.ROW_SET["wcat-b-new"])
-            stamped = new.version if folder_source else source.version if source else ""
+            stamped = "" if setup.skill_verbatim else new.version if folder_source else source.version if source else ""
             want = {
                 "version": setup.version,
                 "prefix": str(setup.prefix),
@@ -1439,8 +1460,9 @@ class R3Round(R2Round):
                         shutil.copytree(self.wcat_home(self.ROW_SET[setup.skill_from]) / folder, target)
                     elif folder_source:
                         shutil.copytree(Path(setup.skill_from), target)
-                        skill = target / "SKILL.md"
-                        skill.write_text(with_version_line(skill.read_text(), stamped))
+                        if not setup.skill_verbatim:
+                            skill = target / "SKILL.md"
+                            skill.write_text(with_version_line(skill.read_text(), stamped))
                     else:
                         target.mkdir(parents=True)
                         (target / "SKILL.md").write_text(PLACEHOLDER_SKILL)

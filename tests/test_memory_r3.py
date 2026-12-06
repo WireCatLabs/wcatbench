@@ -581,6 +581,51 @@ def describe_secondary_tables():
         assert round_.wcat_setup(fixed).store == other
         assert round_.wcat_setup(fixed).home == other.parent / "homes" / "wcat-b-fixed"
 
+    def it_runs_the_code_only_arm_on_the_fixed_build_with_the_previous_skill(
+        world: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setattr(r3, "TOOLS", tmp_path / "tools")
+        monkeypatch.setattr(r3, "WCAT_NEW_VERSION", "")
+        monkeypatch.setattr(r3, "WCAT_FIXED_VERSION", "main-fixed")
+        skill = tmp_path / "frozen" / "wcat"
+        (skill / "topics").mkdir(parents=True)
+        (skill / "SKILL.md").write_text('---\nname: wcat\nmetadata:\n  version: "3.10.32"\n---\nbody\n')
+        (skill / "topics" / "search.md").write_text("search")
+        monkeypatch.setattr(r3, "WCAT_CODEONLY_SKILL", skill)
+        view = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
+        round_ = r3.R3Round(dataset=view, size="1x", agent=None)
+        fixed, codeonly = r3.ROWS["wcat-b-fixed"], r3.ROWS["wcat-b-fixed-codeonly"]
+        store = r3.STORES / "1x" / "wcat-b-fixed" / "store"
+        (store / "home" / ".local/share/WireCat").mkdir(parents=True)
+        (store / "home" / ".local/share/WireCat" / "wirecat.db").write_text("db")
+        prefix, wrappers = r3.wcat_tools("main-fixed")
+        (prefix / "node_modules/@wirecat/wirecat").mkdir(parents=True)
+        (prefix / "node_modules/@wirecat/wirecat/package.json").write_text('{"version": "3.10.41"}')
+        (prefix / "pins.json").write_text('{"label": "wcat main fixed"}')
+
+        setup, same = round_.wcat_setup(codeonly), round_.wcat_setup(fixed)
+        assert (setup.prefix, setup.bin, setup.store) == (same.prefix, same.bin, same.store)
+        assert (setup.prefix, setup.bin, setup.store) == (prefix, wrappers, store)
+        assert setup.home == store.parent / "homes" / "wcat-b-fixed-codeonly" != same.home
+        assert setup.label == "wcat main fixed, previous skill (441e251), code-only"
+        assert round_.tools(codeonly, tmp_path / "run" / "trials" / "c" / "q1").runtime_dir == "/run/user/1000"
+        home = round_.wcat_home(codeonly)
+        for folder in r3.WCAT_SKILL_FOLDERS:
+            assert memory_r2.folder_digest(home / folder) == memory_r2.folder_digest(skill)
+
+        reference = tmp_path / "batch-3-b-wcat-b-new" / "stage-preflight.json"
+        monkeypatch.setattr(r3, "CODEONLY_SKILL_REFERENCE", reference)
+        with pytest.raises(PermanentError, match="no reference skill sha256"):
+            round_script().wcat_preflight(round_, ["wcat-b-fixed-codeonly"])
+        reference.parent.mkdir(parents=True)
+        reference.write_text(json.dumps({"wcat_rows": {"wcat-b-new": {"skill_sha256": "0" * 64}}}))
+        with pytest.raises(PermanentError, match="is not the one newskill and main ran"):
+            round_script().wcat_preflight(round_, ["wcat-b-fixed-codeonly"])
+        digest = memory_r2.folder_digest(skill)
+        reference.write_text(json.dumps({"wcat_rows": {"wcat-b-new": {"skill_sha256": digest}}}))
+        found = round_script().wcat_preflight(round_, ["wcat-b-fixed-codeonly"])
+        assert found["wcat-b-fixed-codeonly"]["skill_sha256"] == digest
+
 
 def describe_human_agreement():
     def it_draws_a_blind_stratified_sample_and_scores_each_judge(tmp_path: Path):

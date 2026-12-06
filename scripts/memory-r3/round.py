@@ -327,6 +327,15 @@ def wcat_preflight(round_: r3.R3Round, rows: list[str]) -> dict[str, dict[str, A
     pair = [out[n]["skill_sha256"] for n in ("wcat-b-newskill", "wcat-b-new") if n in out]
     if len(pair) == 2 and pair[0] != pair[1]:
         raise PermanentError(f"wcat-b-newskill's skill {pair[0]} is not wcat-b-new's {pair[1]}")
+    if "wcat-b-fixed-codeonly" in out:
+        # The code-only arm measures the fixes alone: its skill must be the one newskill and main ran, to the byte.
+        reference = r3.CODEONLY_SKILL_REFERENCE
+        if not reference.exists():
+            raise PermanentError(f"wcat-b-fixed-codeonly: no reference skill sha256 at {reference}")
+        want = json.loads(reference.read_text())["wcat_rows"]["wcat-b-new"]["skill_sha256"]
+        got = out["wcat-b-fixed-codeonly"]["skill_sha256"]
+        if got != want:
+            raise PermanentError(f"wcat-b-fixed-codeonly's skill {got} is not the one newskill and main ran ({want})")
     return out
 
 
