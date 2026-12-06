@@ -1734,6 +1734,28 @@ def describe_wcat_build():
         assert steps[0]["runs"] == 2
         assert calls.count(["slk", "work", "conversations", "rebuild"]) == 2
 
+    def it_runs_a_rebuild_again_while_its_reply_says_messages_are_left(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        # slk 0.8.4 on wcat-b-fixed: exit 0 and meta.complete true, with only messages.left showing the work left.
+        def reply(built: list[str], left: list[str], messages_left: int) -> dict[str, Any]:
+            item = {"built": built, "left": left, "messages": {"embedded": 1, "left": messages_left}}
+            return {"item": item, "meta": {"complete": True}}
+
+        replies = [reply(["D1", "D2"], [], 944), reply(["D3"], ["D4"], 0), reply([], [], 0)]
+        calls: list[list[str]] = []
+
+        def run(argv: list[str], **_: Any) -> Any:
+            args = argv[argv.index("--wcat-dispatch") + 1 : -1]
+            calls.append(args)
+            out = replies.pop(0) if "rebuild" in args else {"item": {"left": 0}}
+            return SimpleNamespace(stdout=json.dumps(out), stderr="", returncode=0)
+
+        monkeypatch.setattr(stores_.subprocess, "run", run)
+        build = stores_.R3WcatBuild(tmp_path / "store", tmp_path / "wcat", tmp_path / "bin", tmp_path / "node")
+        steps = build.embed(tmp_path, [{"command": ["slk", "store", "import"], "profile": "work"}])
+        assert steps[0]["runs"] == 3
+        assert calls.count(["slk", "work", "conversations", "rebuild"]) == 3
+        assert not replies
+
     def it_keeps_a_rebuild_that_finished_with_handles_left_open(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         lingering = "tg: finished, but PipeWrap, Immediate stayed open — exiting anyway"
 

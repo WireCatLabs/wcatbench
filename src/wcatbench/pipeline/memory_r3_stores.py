@@ -243,12 +243,14 @@ class R3WcatBuild:
         )
         for cli, profile in chats:
             # The CLI stops a long rebuild at its own time limit and keeps what it did; the next run goes on (round
-            # 10 pilot, slk: timed out once, then finished in 2 s).
+            # 10 pilot, slk: timed out once, then finished in 2 s). It can also stop early with exit 0 and work left
+            # (wcat-b-fixed, 2026-12-06: slk-work left 1472 message chunks unbuilt), so the reply's left decides.
             runs = 0
             while True:
                 runs += 1
                 code, reply, seconds = self.run(native, [cli, profile, "conversations", "rebuild"])
-                if not code or "timed-out" not in json.dumps(reply) or runs == EMBED_RUNS:
+                timed_out = code and "timed-out" in json.dumps(reply)
+                if (not timed_out and (code or not rebuild_left(reply))) or runs == EMBED_RUNS:
                     break
             # tg 2026-12-05: the rebuild completes, then exits 9 because handles stay open ("finished, but … stayed
             # open — exiting anyway"). The work is done; the step keeps the message so the build record shows it.
@@ -305,6 +307,13 @@ def download_models(into: Path, prefix: Path, bin_: Path, node: Path, tries: int
 def item_of(reply: dict[str, Any]) -> dict[str, Any]:
     value = reply.get("item")
     return value if isinstance(value, dict) else {}
+
+
+def rebuild_left(reply: dict[str, Any]) -> bool:
+    """A `conversations rebuild` reply that still has chats or messages left to build."""
+    item = item_of(reply)
+    messages = item.get("messages")
+    return bool(item.get("left")) or bool(isinstance(messages, dict) and messages.get("left"))
 
 
 def imports(native: Path) -> list[dict[str, Any]]:
