@@ -927,6 +927,35 @@ def describe_prune():
         with gzip.open(trial / "transcript.db.gz") as packed:
             assert packed.read(16).startswith(b"SQLite format 3")
 
+    def it_recounts_a_cached_session_left_with_a_hot_journal_as_its_pruned_twin(tmp_path: Path):
+        live = tmp_path / "live" / "state.db"
+        commands = ["rg boiler archive/", "cat archive/notes.md"]
+        memory_r2_canary.write_state(live, [turn(commands)])
+        db = sqlite3.connect(live)
+        db.execute("PRAGMA cache_size=1")
+        db.execute("BEGIN")
+        db.execute("UPDATE messages SET content = 'y', tool_calls = '[]'")
+        trials = []
+        for name in ("cached", "pruned"):
+            trial = tmp_path / name
+            (trial / "hermes-home-after").mkdir(parents=True)
+            (trial / "out").mkdir()
+            for suffix in ("", "-journal"):
+                shutil.copyfile(f"{live}{suffix}", trial / "hermes-home-after" / f"state.db{suffix}")
+            trials.append(trial)
+        db.rollback()
+        db.close()
+        r3.prune(trials[1])
+        # Round 2's recount opens state.db read-only, which fails while a hot journal waits (h1, 2026-12-06).
+        round_ = r3.R3Round.__new__(r3.R3Round)
+        row = round_.ROW_SET["ceiling"]
+
+        counted = [round_.recount({"calls": {}}, row, trial)["calls"] for trial in trials]
+
+        assert counted[0] == counted[1]
+        assert counted[0]["memory"] == 2
+        assert r3.tool_outputs(trials[0] / "hermes-home-after" / "state.db") == [json.dumps({"output": "ok"})] * 2
+
     def it_writes_a_pilot_bundle_from_the_saved_transcript(tmp_path: Path):
         trial = tmp_path / "sessions" / "trials" / "ceiling" / "k1"
         trial.mkdir(parents=True)
