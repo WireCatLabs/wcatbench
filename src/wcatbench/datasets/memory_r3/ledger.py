@@ -20,7 +20,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from wcatbench.datasets.memory_r3 import AS_OF, SEED, rhythm, sealed_dir, write_sealed
+from wcatbench.datasets.memory_r3 import AS_OF, SEED, evenmix, rhythm, sealed_dir, write_sealed
 from wcatbench.datasets.memory_r3 import senders as senders_mod
 from wcatbench.datasets.memory_r3 import world as world_mod
 from wcatbench.datasets.memory_r3.world import SUPPLY_NEED
@@ -102,6 +102,14 @@ FAMILIES = {
     "status": ("status", "recurring"),
 }
 WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+# REVIEW-3 RISK-5: a club's £4,890 entry income became the owner's card payment to the club, and £1,562 rent went on
+# the card. Money the owner receives or that is not hers has no outgoing row; big sums and rent leave by bank.
+INCOME_WORDS = ("income", "payout", "takings", "revenue", "raised", "proceeds", "earnings", "salary", "grant")
+BANK_WORDS = ("rent", "standing order", "mortgage", "deposit")
+CARD_MAX = 1500.0
+AUTO_MAIL_TYPES = ("money", "date", "time", "count")
+# REVIEW-3 RISK-12: "I've reserved Thursday" posted on a Friday points at the next week, not one eleven weeks on.
+HINT_DAYS = 6
 
 
 def bucket_of(spec: dict[str, Any]) -> list[str]:
@@ -128,14 +136,15 @@ EXACT_MONEY = ("receipt", "bill", "statement", "refund", "order", "balance", "sh
 LIMIT_WORDS = ("cap", "limit", "max", "target", "word", "budget", "quota", "goal")
 
 
-def round_money(value: float, low: float, high: float, pence: bool, words: str = "") -> float:
+def round_money(value: float, low: float, high: float, pence: bool, words: str = "", mix: float = 1.0) -> float:
     """RISK-9: a planted £452.63 fee stands out; people quote fees and prices in whole pounds or fives, and only
-    receipts, bills and shop totals keep their pence."""
-    if pence or any(w in words for w in EXACT_MONEY):
+    receipts, bills and shop totals keep their pence. Round 11: every key ended in 0 or 50 and GV-1 read "50", so
+    `mix` (a draw in [0, 1)) keeps a fifth of prices at their pence (£37.49) and a third at whole pounds."""
+    if pence or any(w in words for w in EXACT_MONEY) or (mix < 0.2 and high <= 3000):
         return round(value, 2)
-    if high <= 60:
-        return float(max(low, round(value * 2) / 2))
-    step = 1 if high <= 150 else 5 if high <= 3000 else 50 if high <= 30000 else 250
+    if mix < 0.55 or high <= 150:
+        return float(max(low, round(value)))
+    step = 5 if high <= 3000 else 50 if high <= 30000 else 250
     return float(max(low, round(value / step) * step))
 
 
@@ -145,7 +154,7 @@ def round_count(value: int, low: int, high: int, words: str, draw: random.Random
     step = 0
     if any(w in words for w in LIMIT_WORDS) and value >= 20:
         step = 100 if value >= 500 else 50 if value >= 100 else 10
-    elif value >= 20 and draw.random() < 0.8:
+    elif value >= 20 and draw.random() < 0.55:
         step = 5
     if not step:
         return value
@@ -158,6 +167,8 @@ class Ledger:
         self.world = world
         self.units = units
         self.draw = random.Random(f"{seed}:ledger")  # noqa: S311  # nosec B311  # data generation
+        # Its own stream, so the rounding habit changes no other draw of the ledger.
+        self.mix = random.Random(f"{seed}:ledger:mix")  # noqa: S311  # nosec B311
         self.seed = seed
         self.arcs = {a["id"]: a for a in world["arcs"]}
         self.people = {p["id"]: p for p in world["people"]}
@@ -192,7 +203,7 @@ class Ledger:
                 low, high = plan["range"]
                 out: dict[str, Any] = {
                     "type": "money",
-                    "v": round_money(draw.uniform(low, high), low, high, pence, plan_words(plan)),
+                    "v": round_money(draw.uniform(low, high), low, high, pence, plan_words(plan), self.mix.random()),
                     "currency": "GBP",
                     "range": [low, high],
                 }
@@ -272,9 +283,12 @@ class Ledger:
         if plan.get("type") != "person":
             # A call log row has no text: it can only hold who called (the pilot had booking statuses in calls).
             avoid = (*avoid, "call")
-        if not self.arc_sender.get(arc["id"]):
+        if not self.arc_sender.get(arc["id"]) or plan.get("type") not in AUTO_MAIL_TYPES:
             # Automated mail comes from the organisation the matter is with; a matter with none gets no such mail.
+            # A template fills in a figure or a date; "your breakfast club place at Devon coast" states nothing.
             avoid = (*avoid, "auto_mail")
+        if any(w in plan_words(plan) for w in INCOME_WORDS):
+            avoid = (*avoid, "payment")
         kinds = [k for k in plan.get("kinds") or [] if k in allowed and k not in avoid]
         anywhere = [k for k in allowed if k not in avoid and self.domain_ok(k, arc["domain"])]
         # A planned place already far over its §4.4 row gives way to one still short: every extra statement in a
@@ -323,7 +337,7 @@ class Ledger:
         elif shape == "qa":
             fact = self.new_fact(plan, self.value(plan), "current", True)
             bucket = self.pick_bucket(plan, CONVERSATION)
-            req(fact, "asks", bucket, other_speaker=True)
+            req(fact, "asks", bucket, other_speaker=True, avoid_author=speaker)
             req(fact, "answers", bucket, same_unit=True)
         elif shape == "correction":
             old = self.new_fact(plan, self.value(plan), "superseded", False)
@@ -377,13 +391,15 @@ class Ledger:
             kinds = [
                 k
                 for k in plan.get("kinds") or []
-                if k in SUPPLY_NEED and (k != "auto_mail" or self.arc_sender.get(plan["arc"]))
+                if k in SUPPLY_NEED
+                and (k != "auto_mail" or (self.arc_sender.get(plan["arc"]) and plan.get("type") in AUTO_MAIL_TYPES))
             ][:3]
             # A work fee is paid by the company, not on the owner's card at 22:21 on a Saturday (review 2, RISK-5).
-            if self.arcs[plan["arc"]]["domain"] == "work":
+            no_row = self.arcs[plan["arc"]]["domain"] == "work" or any(w in plan_words(plan) for w in INCOME_WORDS)
+            if no_row:
                 kinds = [k for k in kinds if k != "payment"]
             for k in ("document", "payment"):
-                if k == "payment" and self.arcs[plan["arc"]]["domain"] == "work":
+                if k == "payment" and no_row:
                     continue
                 if plan["type"] == "money" and k not in kinds and len(kinds) < 3:
                     kinds.append(k)
@@ -603,6 +619,7 @@ class Ledger:
         last_unit: dict[str, Any] | None = None
         last_date = lo
         last_time: datetime | None = None
+        asker: str | None = None
         early_at = 0
         span = max(1, (hi - lo).days)
         for item in reqs:
@@ -611,6 +628,19 @@ class Ledger:
             if item.get("later") or item["role"] in LATER_ROLES:
                 # An answer or correction comes after what it follows, also on the same day (BUG-3).
                 item["not_before"] = last_time
+            if item["role"] == "answers" and asker:
+                item["avoid_author"] = asker
+            if item.get("series"):
+                found = self.own_series(plan, item, arc, target)
+                if found is None:
+                    self.problems.append(f"plan {plan['plan']}: no week for its own series near {target}")
+                    continue
+                self.attach(*found, item, arc)
+                last_unit, last_date = found[0], date.fromisoformat(found[1]["time"][:10])
+                continue
+            if item["role"] == "implies" and event is not None and item["bucket"] != "calendar":
+                item["window"] = (event - timedelta(days=HINT_DAYS), event - timedelta(days=1))
+                target = event - timedelta(days=self.draw.randint(1, HINT_DAYS))
             if item["bucket"] == "document" and item.get("version") and plan["arc"] in chains:
                 unit = chains[plan["arc"]]
                 versions = unit["slots"]
@@ -633,16 +663,122 @@ class Ledger:
                         found = self.locate(item, arc, target, last_date if item.get("later") else lo, hi, last_unit)
                         if found is not None:
                             break
+            moved = False
+            if found is None and item.pop("window", None):
+                # No record in the week before the date: the hint goes where talk fits and the date follows it.
+                found = self.locate(item, arc, target, lo, hi, last_unit)
+                moved = found is not None
             if found is None:
                 self.problems.append(f"plan {plan['plan']}: no unit or slot for {item['bucket']} near {target}")
                 continue
             unit, slot = found
             # Read before attach: a calendar slot is moved onto the event it states.
             said = datetime.fromisoformat(slot["time"])
+            if moved and not self.date_after_hint(plan, item["fact"], said.date()):
+                self.problems.append(f"plan {plan['plan']}: implied date kept {(event or said.date()) - said.date()}")
             self.attach(unit, slot, item, arc)
+            if item["role"] == "asks":
+                asker = slot["author"]
             last_unit, last_date = unit, said.date()
             if unit["kind"] != "calendar":
                 last_time = said
+
+    def date_after_hint(self, plan: dict[str, Any], fact: dict[str, Any], said: date) -> bool:
+        """An implied date moved one to six days after its hint, on the plan's weekday when it names one."""
+        words = plan_words(plan)
+        if "bank holiday" in words or "bank-holiday" in words:
+            return False
+        want = named_weekday(words)
+        days = [said + timedelta(days=n) for n in range(1, HINT_DAYS + 1)]
+        days = [d for d in days if want is None or d.weekday() == want]
+        if not days:
+            return False
+        fact["value"]["v"] = self.draw.choice(days).isoformat()
+        return True
+
+    def own_series(
+        self, plan: dict[str, Any], item: dict[str, Any], arc: dict[str, Any], day: date
+    ) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        """REVIEW-3 BUG-9: a routine went into an unrelated series' description ("Book club / School-gate handover
+        has moved to Thu 6:30pm"), at a time the event did not have. A routine gets its own weekly series, titled
+        after it, on its weekday and at its time; G2's series carry no facts."""
+        fact = item["fact"]
+        value = fact["value"]
+        weekday = WEEKDAYS.index(value["weekday"]) if value.get("weekday") in WEEKDAYS else day.weekday()
+        minute = to_minutes(value["v"]) if value.get("type") == "time" else 18 * 60
+        first = day + timedelta(days=(weekday - day.weekday()) % 7)
+        while first > AS_OF.date() - timedelta(days=7):
+            first -= timedelta(days=7)
+        rule = f"FREQ=WEEKLY;BYDAY={CODES[weekday]}"
+        every = expand_rrule(rule, rhythm.local(first, minute), AS_OF)
+        if not every:
+            return None
+        instances = every[: self.draw.randint(4, 16)]
+        cal = "work" if arc["domain"] == "work" else "family"
+        people = [
+            p
+            for p in arc.get("people") or []
+            if p != "owner" and self.people.get(p, {}).get("relation") in world_mod.WORK_RELATIONS
+        ]
+        attendees = sorted(self.draw.sample(people, min(len(people), self.draw.randint(1, 4)))) if cal == "work" else []
+        number = 1 + max(
+            (
+                int(u["unit"].rsplit("-", 1)[1])
+                for u in self.units
+                if u["kind"] == "calendar" and u["unit"][-1].isdigit()
+            ),
+            default=0,
+        )
+        start = rhythm.iso(instances[0])
+        slot: dict[str, Any] = {
+            "slot": 0,
+            "id": self.rid(),
+            "time": start,
+            "author": "owner",
+            "reply_to_slot": None,
+            "thread": None,
+            "native": {
+                "uid": f"{self.rid(26)}@gcal.example",
+                "recurrence_id": None,
+                "sequence": 0,
+                "exdate": [],
+                "calendar_name": "Work" if cal == "work" else "Family",
+            },
+            "facts": [],
+            "len": 60,
+            "attendees": attendees,
+            "meeting": "solo" if not attendees else "one_to_one" if len(attendees) == 1 else "group",
+            "duration_min": self.draw.choice((30, 45, 60)),
+            "all_day": False,
+            "recurrence_id": None,
+        }
+        unit: dict[str, Any] = {
+            "unit": f"u-calendar-{number}",
+            "kind": "calendar",
+            "sub": cal,
+            "account": f"calendar-{cal}",
+            "container": f"cal-{cal}",
+            "date": instances[0].date().isoformat(),
+            "start": start,
+            "end": start,
+            "sizes": ["1x", "10x"],
+            "pilot": False,
+            "arc": arc["id"],
+            "people": ["owner"],
+            "topic": arc.get("title"),
+            "allowed_attributes": [],
+            "forbid": [],
+            "length": {"tokens": 15},
+            "slots": [slot],
+            "series": True,
+            "title": series_title(str(plan.get("about") or fact["about"])),
+            "rrule": f"{rule};COUNT={len(instances)}",
+            "domain": arc["domain"],
+            "own_plan": plan["plan"],
+        }
+        self.units.append(unit)
+        self.by_bucket["calendar"].append(unit)
+        return unit, slot
 
     def locate(
         self,
@@ -662,7 +798,9 @@ class Ledger:
                 return last_unit, slot
         tried: set[str] = set()
         windows = (
-            [(lo, hi), (lo - timedelta(days=21), hi)]
+            [item["window"]]
+            if item.get("window")
+            else [(lo, hi), (lo - timedelta(days=21), hi)]
             if item.get("before_event")
             else [(lo, hi), (lo, min(AS_OF.date(), hi + timedelta(days=21)))]
         )
@@ -687,17 +825,12 @@ class Ledger:
             if skip and spec["unit"] in skip:
                 continue
             day = date.fromisoformat(spec["date"])
-            # A recurring series runs from its first day on, so only its start must come before the window ends.
-            if item.get("series") and spec.get("series"):
-                if day > hi:
-                    continue
-                if "COUNT=" in spec.get("rrule", ""):
-                    inst = expand_rrule(spec["rrule"], datetime.fromisoformat(spec["slots"][0]["time"]), AS_OF)
-                    if not inst or inst[-1].date() < lo:
-                        continue
-            elif not (lo - timedelta(days=3) <= day <= hi + timedelta(days=3)):
+            if not (lo - timedelta(days=3) <= day <= hi + timedelta(days=3)):
                 continue
-            if bucket == "calendar" and bool(item.get("series")) != bool(spec.get("series")):
+            if spec.get("series"):
+                # A series holds only its own routine (own_series), never another matter's line (REVIEW-3 BUG-9).
+                continue
+            if spec["kind"] == "payment" and spec["account"] != "bank-current" and by_bank(item["fact"], self.plans):
                 continue
             if spec["kind"] in EXCLUSIVE | {"mail"} and spec["arc"] not in (None, arc["id"]):
                 continue
@@ -706,6 +839,13 @@ class Ledger:
                 # account is handed to that sender when the fact is attached.
                 own = self.arc_sender.get(arc["id"])
                 if own is None or spec["arc"] is not None or any(s["facts"] for s in spec["slots"]):
+                    continue
+                # Personal automated mail also sits in the personal_mail bucket; a template carries a figure, a date
+                # or a cancellation notice, never a place, a person or a list ("your place at Devon coast").
+                fact = item["fact"]
+                if item["role"] == "asks" or (
+                    fact["value"]["type"] not in AUTO_MAIL_TYPES and fact["shape"] != "cancellation"
+                ):
                     continue
                 if spec["account"] != self.senders[own]["account"]:
                     continue
@@ -761,6 +901,12 @@ class Ledger:
             slots = [s for s in slots if datetime.fromisoformat(s["time"]) > item["not_before"]]
         if item.get("event") and unit["kind"] != "calendar":
             slots = [s for s in slots if datetime.fromisoformat(s["time"]).date() < item["event"]]
+        if item.get("window"):
+            first, last = item["window"]
+            slots = [s for s in slots if first <= datetime.fromisoformat(s["time"]).date() <= last]
+        if item.get("avoid_author"):
+            # Nobody asks a question and answers it themself (DEBT-7: 28 Q&A facts had one speaker for both).
+            slots = [s for s in slots if s["author"] != item["avoid_author"]]
         if unit["kind"] == "payment" or unit["kind"] == "call":
             if item.get("not_before") and date.fromisoformat(unit["date"]) < item["not_before"].date():
                 return None
@@ -831,10 +977,15 @@ class Ledger:
         party = self.counterparty(fact, arc)
         if unit["kind"] == "payment":
             amount = fact["value"]["v"] if fact["value"]["type"] == "money" else round(self.draw.uniform(12, 90), 2)
+            bank = unit["account"] == "bank-current"
+            standing = bank and any(
+                w in plan_words(self.plans.get(fact["plan"], {})) for w in ("rent", "standing order")
+            )
+            code = ("SO" if standing else "FPO") if bank else "POS"
             slot |= {
                 "account": unit["account"],
-                "type": "FPO" if unit["account"] == "bank-current" else "POS",
-                "payment_type": "transfer" if unit["account"] == "bank-current" else "card",
+                "type": code,
+                "payment_type": ("standing_order" if standing else "transfer") if bank else "card",
                 "counterparty": party,
                 "direction": "out",
                 "amount": f"{float(amount):.2f}",
@@ -842,7 +993,7 @@ class Ledger:
                 # As specs.py writes a reference: the payee's name, never the subject id (its arc id leaked here).
                 "reference": f"{str(party)[:12].upper()} {self.rid(6).upper()}",
                 "native": {
-                    "type": "FPO" if unit["account"] == "bank-current" else "POS",
+                    "type": code,
                     "external_id": self.rid(18).upper(),
                 },
             }
@@ -862,7 +1013,8 @@ class Ledger:
             number = (person or {}).get("accounts", {}).get("phone") or "+44 20 7946 0555"
             slot |= {
                 "author": person["id"] if person else "unknown",
-                "direction": self.draw.choice(("in", "out", "missed")),
+                # A call that states a fact was answered; a missed one has no talk.
+                "direction": self.draw.choice(("in", "out", "in")),
                 "duration_s": self.draw.randint(20, 420),
                 "counterparty": person["name"] if person else number,
                 "native": {"phone": number},
@@ -891,14 +1043,7 @@ class Ledger:
             unit["promoted"] = True
         org_sender = self.arc_sender.get(arc["id"])
         if unit["kind"] == "mail" and unit.get("mail_type") == "auto" and org_sender:
-            # BUG-6: the record's author and its Message-ID domain follow the new sender, or the mbox shows the old.
-            sender = self.senders[org_sender]
-            unit["sender"] = sender["id"]
-            for s in unit["slots"]:
-                s["author"] = sender["id"]
-                old = str(s.get("native", {}).get("message_id") or "")
-                if "@mail." in old:
-                    s["native"]["message_id"] = f"{old.split('@mail.')[0]}@mail.{sender['domain']}.example>"
+            evenmix.set_sender(unit, self.senders[org_sender])
         entry = {"fact": fact["fact"], "role": item["role"], "plan": fact["plan"]}
         if "item" in item:
             entry["item"] = item["item"]
@@ -940,6 +1085,8 @@ class Ledger:
         if fact["value"]["type"] == "time":
             hour, minute = (int(x) for x in str(value).split(":"))
             new = rhythm.local(moment.date(), hour * 60 + minute)
+            if slot.get("all_day"):
+                slot["all_day"], slot["duration_min"] = False, 30
         else:
             day = date.fromisoformat(str(value))
             new = rhythm.local(day, moment.hour * 60 + moment.minute)
@@ -961,6 +1108,11 @@ class Ledger:
                     and bucket not in self.fact_buckets[f["fact"]]
                     and f["statements"]
                     and f["value"]["type"] != "list"
+                    and (bucket != "auto_mail" or f["value"]["type"] in AUTO_MAIL_TYPES)
+                    and (
+                        bucket != "payment"
+                        or not any(w in plan_words(self.plans.get(f["plan"], {})) for w in INCOME_WORDS)
+                    )
                     and self.domain_ok(bucket, self.arcs[f["arc"]]["domain"])
                 ]
                 if not candidates:
@@ -1037,6 +1189,18 @@ class Ledger:
         for fact in self.facts:
             if fact["shape"] != "background" and isinstance(fact["value"]["v"], str) and len(fact["value"]["v"]) > 3:
                 key_texts[fact["arc"]].add(fact["value"]["v"].lower())
+        self.key_ranges: dict[tuple[str, str], list[tuple[float, float]]] = defaultdict(list)
+        for f in self.facts:
+            rng = f["value"].get("range")
+            if (
+                f["shape"] != "background"
+                and f["arc"] in self.arcs
+                and f["value"]["type"] in ("money", "count")
+                and rng
+            ):
+                low, high = float(rng[0]), float(rng[1])
+                if 0 < low < high:
+                    self.key_ranges[(str(self.arcs[f["arc"]]["domain"]), f["value"]["type"])].append((low, high))
         lines: dict[str, list[tuple[str, str, str]]] = {}
         for arc in self.arcs.values():
             subject = (arc.get("subjects") or [f"{arc['id']}-s0"])[0]
@@ -1049,8 +1213,12 @@ class Ledger:
         for arc in self.arcs.values():
             for cid in arc.get("containers") or []:
                 by_container[cid].append(arc["id"])
+        per_free = self.background_per_free()
+        shape_rates = key_shape_rates(self.facts, self.units)
         for spec in self.units:
-            if spec["kind"] in ("payment", "call"):
+            if spec["kind"] in ("payment", "call") or spec.get("series"):
+                # A series description is invite text, not talk: "Book club / Francesca's custody spreadsheet joke"
+                # was a REVIEW-3 BUG-9 tell.
                 continue
             share = BACKGROUND_SHARE.get(
                 f"mail:{spec.get('mail_type')}" if spec["kind"] == "mail" else spec["kind"], 0.3
@@ -1075,35 +1243,91 @@ class Ledger:
                 for s in spec["slots"]
                 if not s["facts"] and not s.get("bot") and (not s.get("media") or s.get("caption"))
             ]
-            # Not reduced by the unit's key slots: the other records of an evidence unit need values as often too.
-            exact = share * len(spec["slots"])
+            # One density per free slot in every unit of a kind, at the evidence-unit level (lead, round 16: the
+            # non-key slots of evidence units carried 0.72 background and fact-free 10x WhatsApp 0.46).
+            exact = per_free.get(background_key(spec), share) * len(free)
             want = int(exact) + (self.draw.random() < exact - int(exact))
-            for slot in self.draw.sample(free, max(0, min(len(free), want))):
+            picked = sorted(self.draw.sample(free, max(0, min(len(free), want))), key=lambda s: int(s["slot"]))
+            while picked:
+                slot = picked.pop(0)
                 subject, plan_id, about = self.draw.choice(mentions)
-                fact = self.new_fact(
-                    {
-                        "arc": arc_id,
-                        "subject": subject,
-                        "attribute": "background",
-                        "shape": "background",
-                        "plan": plan_id,
-                        "about": about,
-                    },
-                    self.background_value(about, slot, domain, key_values[arc_id]),
-                    "current",
-                    False,
-                )
-                fact["partition"] = "background"
-                slot["facts"].append({"fact": fact["fact"], "role": "background", "plan": plan_id})
-                fact["statements"].append(
-                    {
-                        "unit": spec["unit"],
-                        "slot": slot["slot"],
-                        "role": "background",
-                        "speaker": slot["author"],
-                        "wording_hint": about,
-                    }
-                )
+                plan = {
+                    "arc": arc_id,
+                    "subject": subject,
+                    "attribute": "background",
+                    "shape": "background",
+                    "plan": plan_id,
+                    "about": about,
+                }
+                value = self.background_value(about, slot, domain, key_values[arc_id])
+                mix = shape_rates.get(background_key(spec), BACKGROUND_SHAPES)
+                shape = background_shape(f"{spec['unit']}:{slot['slot']}", value["type"], mix)
+                later = [s for s in picked if shape != "qa" or s["author"] != slot["author"]]
+                if shape in PAIR_VOICES and later:
+                    partner = later[0]
+                    picked.remove(partner)
+                    first, second = PAIR_VOICES[shape]
+                    fact = self.new_background(plan, value, "current")
+                    if shape == "correction":
+                        old = self.new_background(plan, self.other_value(value, about, slot, domain), "superseded")
+                        old["superseded_by"], fact["supersedes"] = fact["fact"], old["fact"]
+                        self.say_background(spec, slot, old, first)
+                    else:
+                        self.say_background(spec, slot, fact, first)
+                    self.say_background(spec, partner, fact, second)
+                    continue
+                self.say_background(spec, slot, self.new_background(plan, value, "current"), LONE_VOICE.get(shape, ""))
+
+    def background_per_free(self) -> dict[str, float]:
+        """Background per free slot in units holding a key fact: the kind's share over all their slots, spread over
+        the slots the keys left free. Every unit of the kind then gets that density on its own free slots."""
+        slots: Counter[str] = Counter()
+        free: Counter[str] = Counter()
+        for spec in self.units:
+            if spec["kind"] in ("payment", "call") or spec.get("series") or spec.get("mail_type") == "auto":
+                continue
+            if not any(s["facts"] for s in spec["slots"]):
+                continue
+            key = background_key(spec)
+            slots[key] += len(spec["slots"])
+            free[key] += sum(1 for s in spec["slots"] if not s["facts"] and not s.get("bot"))
+        return {key: min(1.0, BACKGROUND_SHARE.get(key, 0.3) * slots[key] / free[key]) for key in slots if free[key]}
+
+    def new_background(self, plan: dict[str, Any], value: dict[str, Any], status: str) -> dict[str, Any]:
+        fact = self.new_fact(plan, value, status, False)
+        fact["partition"] = "background"
+        return fact
+
+    def other_value(self, value: dict[str, Any], about: str, slot: dict[str, Any], domain: str) -> dict[str, Any]:
+        """The earlier value a background correction replaces: same type, never the same value."""
+        for _ in range(8):
+            old = self.draw_background_value(about, slot, domain)
+            if old["type"] == value["type"] and old["v"] != value["v"]:
+                return old
+        if value["type"] == "date":
+            return dict(value, v=(date.fromisoformat(str(value["v"])) - timedelta(days=7)).isoformat())
+        if value["type"] == "time":
+            hour, minute = (int(x) for x in str(value["v"]).split(":"))
+            return dict(value, v=f"{(hour + 1) % 24:02d}:{minute:02d}")
+        step = 1 if value["type"] == "count" else max(5, round(float(value["v"]) * 0.1))
+        return dict(value, v=value["v"] + step)
+
+    @staticmethod
+    def say_background(spec: dict[str, Any], slot: dict[str, Any], fact: dict[str, Any], voice: str) -> None:
+        """The tag stays "background"; `say` is the role the writer is told, drawn like a key's (write.said_role)."""
+        entry = {"fact": fact["fact"], "role": "background", "plan": fact["plan"]}
+        if voice and voice != "states":
+            entry["say"] = voice
+        slot["facts"].append(entry)
+        fact["statements"].append(
+            {
+                "unit": spec["unit"],
+                "slot": slot["slot"],
+                "role": "background",
+                "speaker": slot["author"],
+                "wording_hint": fact["about"],
+            }
+        )
 
     def unit_domain(self, spec: dict[str, Any], arc_id: str | None) -> str:
         if arc_id in self.arcs:
@@ -1130,10 +1354,22 @@ class Ledger:
         draw = self.draw
         types, money, count = background_kind(about, domain)
         kind = draw.choice(types) if types and draw.random() < 0.85 else "text"
+        # Sizes as keys have them (lead, after round 15: key money median £1,340, background £39, so 3+ digit
+        # numbers and "2k" lifted evidence): a key range of the same domain, unless the thing is small by nature.
+        key_ranges: dict[tuple[str, str], list[tuple[float, float]]] = getattr(self, "key_ranges", {})
+        ranges = key_ranges.get((domain, kind)) if not any(w in about.lower() for w in SMALL_THINGS) else None
+        if ranges and kind in ("money", "count"):
+            low, high = draw.choice(ranges)
+            # A4 bounds counts at 100,000; a money key's range gave counts like [90000, 240000] (f1376).
+            money, count = (low, high), (int(low), min(int(high), COUNT_MAX))
+            if count[0] > COUNT_MAX:
+                count = (8, 400)
+        if kind != "text" and draw.random() < BACKGROUND_PERCENT:
+            return {"type": "count", "v": draw.randint(2, 60), "range": [2, 60], "unit": "%"}
         if kind == "money":
             low, high = money
             amount = math.exp(draw.uniform(math.log(low), math.log(high)))
-            v = round_money(amount, low, high, False, about.lower())
+            v = round_money(amount, low, high, False, about.lower(), self.mix.random())
             return {"type": "money", "v": v, "currency": "GBP", "range": [low, high]}
         if kind == "date":
             # Ahead of the slot: talk of a date already past ("may want them around mid-June", posted 26 Jun) read
@@ -1153,7 +1389,19 @@ class Ledger:
         for fact in self.facts:
             if fact["shape"] != "background":
                 keys[fact["arc"]].add(f"{fact['subject']}.{fact['attribute']}")
+        by_id = self.units_by_id()
+        near: dict[str, set[str]] = defaultdict(set)
+        for fact in self.facts:
+            if fact["shape"] != "background":
+                for st in fact["statements"]:
+                    near[by_id[st["unit"]]["container"]].add(fact["arc"])
         for spec in self.units:
+            # Round 11: "panel" and "Mum's lunch" were said only in evidence, so GV-1 read the topic. Other talk in
+            # the same chat touches the topic too, and a leak there (f0356 "your mum's offer of a school run") is
+            # forbidden like in the arc's own units.
+            others = sorted(near[spec["container"]] - {spec["arc"]})
+            spec["near_arcs"] = others[:2]
+            spec["forbid"] = sorted({k for a in others for k in keys[a]})
             if spec["arc"] is None:
                 continue
             stated = {
@@ -1162,7 +1410,9 @@ class Ledger:
                 for st in f["statements"]
                 if st["unit"] == spec["unit"]
             }
-            spec["forbid"] = sorted(keys[spec["arc"]] - stated)
+            # The unit's own arc first: the prompt names only the first 12.
+            own = sorted(keys[spec["arc"]] - stated)
+            spec["forbid"] = own + [k for k in spec["forbid"] if k not in stated and k not in own]
             spec["allowed_attributes"] = sorted(
                 {
                     f"{f['subject']}.{f['attribute']}"
@@ -1182,6 +1432,21 @@ class Ledger:
             got = sum(len(u["slots"]) for u in units if "1x" in u["sizes"])
             rest = [u for u in units if "1x" not in u["sizes"]]
             self.draw.shuffle(rest)
+            if kind == "call":
+                # R9 wants 0.12-0.28 of calls missed; the fact-holding days are all answered, so the filler days
+                # bring the missed ones (round 10 had 0 of 14 at 1x).
+                def missed(u: dict[str, Any]) -> int:
+                    return sum(s.get("direction") == "missed" for s in u["slots"])
+
+                need = round(0.2 * target) - sum(missed(u) for u in units if "1x" in u["sizes"])
+                with_missed = [u for u in rest if missed(u)]
+                first = []
+                for u in with_missed:
+                    if need <= 0:
+                        break
+                    first.append(u)
+                    need -= missed(u)
+                rest = first + [u for u in rest if u not in first]
             for unit in rest:
                 if got >= target:
                     break
@@ -1424,10 +1689,19 @@ class Ledger:
         for spec in self.units:
             if "1x" in spec["sizes"]:
                 groups[(spec["kind"], spec["account"])].append(spec)
-        for _key, units in sorted(groups.items()):
-            take = max(1, round(len(units) * 0.05))
-            chosen |= {u["unit"] for u in draw.sample(units, min(take, len(units)))}
         by_id = self.units_by_id()
+        key_rooms = {by_id[u]["container"] for u in chosen if by_id[u]["kind"] in ("message", "mail")}
+        for (kind, _account), units in sorted(groups.items()):
+            take = max(1, round(len(units) * 0.05))
+            if kind in ("message", "mail"):
+                # Round 10: the keys' topics ("panel", "top rewrites") showed up only in evidence, because the 5 %
+                # sample came from other chats. Half the chat and mail sample comes from the keys' own rooms.
+                near = [u for u in units if u["container"] in key_rooms and u["unit"] not in chosen]
+                picked = draw.sample(near, min(take // 2 + 1, len(near)))
+                chosen |= {u["unit"] for u in picked}
+                take -= len(picked)
+            rest = [u for u in units if u["unit"] not in chosen]
+            chosen |= {u["unit"] for u in draw.sample(rest, max(0, min(take, len(rest))))}
         containers = sorted({by_id[u]["container"] for u in chosen if by_id[u]["kind"] in ("message", "mail")})
         extra = 0
         for cid in containers:
@@ -1544,7 +1818,84 @@ def background_kind(about: str, domain: str) -> tuple[tuple[str, ...], tuple[flo
         if any(w in text for w in words):
             return types, money, count
     # Money only where the line is about spending: a "£" in other records but not in Slack evidence was a GV-1 cue.
-    return (("date", "time", "count"), ((15, 2500) if domain == "work" else (4, 120)), (2, 40))
+    # Work lines may carry a budget-sized sum: key money had a median of £1,340 and background £39, so "£" with
+    # 3+ digits and "2k" lifted evidence in GV-3 (round 14).
+    if domain == "work":
+        return (("date", "time", "count", "money"), (150, 9000), (2, 40))
+    return (("date", "time", "count"), (4, 120), (2, 40))
+
+
+# Key shapes on the round-15 ledger, closed world left out (1,232 facts): correction 20 %, contradiction 10 %, qa
+# 7.5 %, implied 2.5 %, and a "confirms" after a statement in about 15 %. Background facts are planned with the
+# same shapes at those rates (lead, after round 15: correction words and "agreed"/"yes" lifted evidence in 23 and 15
+# arcs because only keys had a real earlier statement, an ask before an answer or a confirm).
+# Percent keys (discount_percent, response_rate_percent...) are 3.3 % of numeric keys; background had none, so a
+# "%" marked evidence (round 16: 4.3 % of evidence records, 0 of background).
+BACKGROUND_PERCENT = 0.035
+BACKGROUND_SHAPES = (
+    ("correction", 0.20),
+    ("contradiction", 0.10),
+    ("qa", 0.075),
+    ("implied", 0.025),
+    ("confirm", 0.15),
+)
+# A shape that needs a later slot falls back to one statement in this voice when the unit has none to spare.
+LONE_VOICE = {
+    "correction": "corrects",
+    "contradiction": "contradicts",
+    "qa": "answers",
+    "implied": "implies",
+    "confirm": "confirms",
+}
+PAIR_VOICES = {"correction": ("states", "corrects"), "qa": ("asks", "answers"), "confirm": ("states", "confirms")}
+# Everyday things whose price or count stays small whatever key money looks like (RISK-4: biscuits at £876).
+SMALL_THINGS = (
+    "coffee", "biscuit", "snack", "cake", "sandwich", "lunch", "dinner", "meal", "takeaway", "restaurant", "train",
+    "bus", "taxi", "parking", "petrol", "fuel", "parcel", "delivery", "purchase", "shop", "bought", "kit", "uniform",
+    "present", "gift", "ticket", "queue",
+)  # fmt: skip
+
+
+def background_key(spec: dict[str, Any]) -> str:
+    return f"mail:{spec.get('mail_type')}" if spec["kind"] == "mail" else str(spec["kind"])
+
+
+SHAPE_OF_ROLE = {"corrects": "correction", "contradicts": "contradiction", "asks": "qa", "implies": "implied"}
+
+
+def key_shape_rates(
+    facts: list[dict[str, Any]], units: list[dict[str, Any]]
+) -> dict[str, tuple[tuple[str, float], ...]]:
+    """Per unit kind, the share of key statements in each shape's voice, so a background correction, confirm or ask
+    lands in mail threads and documents as often as a key one (lead, after round 16: key corrections sat in formal
+    mail and versioned documents, background ones in chat). Kinds with few key statements use the overall mix."""
+    kind_of = {u["unit"]: background_key(u) for u in units}
+    roles: dict[str, Counter[str]] = defaultdict(Counter)
+    for fact in facts:
+        if fact["shape"] in ("background", "closed_world"):
+            continue
+        for st in fact["statements"]:
+            if st["unit"] in kind_of:
+                roles[kind_of[st["unit"]]][st["role"]] += 1
+    rates = {}
+    for kind, got in roles.items():
+        total = sum(got.values())
+        if total < 20:
+            continue
+        mix = [(SHAPE_OF_ROLE[r], n / total) for r, n in got.items() if r in SHAPE_OF_ROLE]
+        mix.append(("confirm", got["confirms"] / total))
+        rates[kind] = tuple(mix)
+    return rates
+
+
+def background_shape(seed: str, kind: str, mix: tuple[tuple[str, float], ...] = BACKGROUND_SHAPES) -> str:
+    draw = random.Random(f"{seed}:shape").random()  # noqa: S311  # nosec B311
+    for shape, share in mix:
+        if draw < share:
+            # A text background value is the line's own words: there is no other value to correct it from.
+            return "direct" if kind == "text" and shape in ("correction", "contradiction") else shape
+        draw -= share
+    return "direct"
 
 
 FIRST_ROLES = ("states", "asks")
@@ -1630,8 +1981,8 @@ def snap_date(day: date, words: str, last: date) -> date:
     return ahead if ahead <= last else ahead - timedelta(days=7)
 
 
-# England and Wales bank holidays over the span (gov.uk/bank-holidays; 2026 Boxing Day falls on a Saturday, so the
-# substitute day is Monday 28 December).
+# England and Wales bank holidays over the span, as https://www.gov.uk/bank-holidays.json lists them (fetched
+# 2026-12-04 to data/v3-lists/raw/uk-bank-holidays/; a test compares). 2026 Boxing Day is substituted by 28 December.
 UK_BANK_HOLIDAYS = tuple(
     date.fromisoformat(d)
     for d in (
@@ -1692,6 +2043,106 @@ def to_minutes(text: str) -> int:
 
 
 DAYCODE = {"MO": 0, "TU": 1, "WE": 2, "TH": 3, "FR": 4, "SA": 5, "SU": 6}
+CODES = tuple(DAYCODE)
+DAY_WORDS = "|".join(WEEKDAYS)
+
+
+def series_title(about: str) -> str:
+    """A calendar title from a routine's plan text: "Time of the weekly Tuesday evening physio session, moved once"
+    → "Physio session"."""
+    text = re.sub(r"^(the |a |an )?(start )?time of (the |a |an )?", "", about.strip(), flags=re.IGNORECASE)
+    text = re.split(
+        r"[,;(]| moved\b| shifted\b| every\b| each\b| at this time\b| at the end\b", text, flags=re.IGNORECASE
+    )[0]
+    text = re.sub(
+        rf"\b({DAY_WORDS})s?\b(\s+(to|and|or)\s+({DAY_WORDS})s?\b)?([- ](morning|afternoon|evening|lunchtime|night))?",
+        " ",
+        text,
+        flags=re.IGNORECASE,
+    )
+    text = re.sub(r"\b(weekly|fortnightly|monthly|regular)\b", " ", text, flags=re.IGNORECASE)
+    text = re.sub(r"\s+", " ", text).strip(" .-")
+    text = re.sub(r"^(the|a|an)\s+", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"\s+((start )?time|meets|runs|takes place)$", "", text, flags=re.IGNORECASE)
+    text = " ".join(text.split()[:7])
+    return text[:1].upper() + text[1:] if text else "Weekly slot"
+
+
+def by_bank(fact: dict[str, Any], plans: dict[Any, dict[str, Any]]) -> bool:
+    """A payment the owner would not put on a card: a big sum, rent or a deposit."""
+    value = fact["value"]
+    if value.get("type") == "money" and float(value["v"]) > CARD_MAX:
+        return True
+    return any(w in plan_words(plans.get(fact["plan"], {})) for w in BANK_WORDS)
+
+
+QA_WORDS = re.compile(r"\b(asks?(?! for)|asked|answers?|answered)\b", re.IGNORECASE)
+
+
+def qa_core(about: str, attribute: str) -> str:
+    """What a Q&A fact is about, without who asks and who answers."""
+    kept = []
+    for part in about.split(";"):
+        part = re.sub(r",?\s*\b(asked|answered)\b.*$", "", part.strip(), flags=re.IGNORECASE)
+        if QA_WORDS.search(part):
+            part = re.sub(r"^\s*(\S+|a parent|the \w+) asks,?\s*(if |whether )?", "", part, flags=re.IGNORECASE)
+            part = re.sub(r"[,;]?\s*(and )?(\S+ )?gets? (the|an) answer.*$", "", part, flags=re.IGNORECASE)
+            part = re.sub(r"[,;]?\s*(and )?(\S+|the \w+) answers.*$", "", part, flags=re.IGNORECASE)
+        part = part.strip(" .,")
+        if part and not QA_WORDS.search(part):
+            kept.append(part)
+    text = "; ".join(kept) or attribute.replace("_", " ")
+    return text[:1].upper() + text[1:]
+
+
+def qa_abouts(facts: list[dict[str, Any]], units: list[dict[str, Any]], world: dict[str, Any]) -> None:
+    """DEBT-7: "Jackie asks, Sarah answers" stayed in `about` while Byron asked and Jackie answered. Every statement
+    takes its slot's final author, and a Q&A fact's `about` names those people."""
+    by_unit = {u["unit"]: u for u in units}
+    names = {p["id"]: str(p["name"]).split()[0] for p in world["people"]}
+    names |= {k: str(s.get("name") or "someone") for k, s in senders_mod.all_senders(world).items()}
+    for fact in facts:
+        for st in fact["statements"]:
+            st["speaker"] = by_unit[st["unit"]]["slots"][st["slot"]]["author"]
+        if fact["shape"] != "qa":
+            continue
+        who = {st["role"]: names.get(st["speaker"], "someone") for st in fact["statements"]}
+        core = qa_core(str(fact["about"]), str(fact["attribute"]))
+        said = f"{who['asks']} asks" if "asks" in who else ""
+        if "answers" in who:
+            said = f"{said}, {who['answers']} answers" if said else f"{who['answers']} answers"
+        fact["about"] = f"{core}; {said}" if said else core
+
+
+def shared_lists(facts: list[dict[str, Any]], arcs: dict[str, dict[str, Any]]) -> list[str]:
+    """RISK-10: two matters' "People on the interview panel" shared most of their people, so a question could not
+    say which panel. A key list sharing two or more items with another matter's names its matter in `about`."""
+    lists = [f for f in facts if f["shape"] == "list" and f["key_eligible"] and isinstance(f["value"]["v"], list)]
+    marked: dict[str, dict[str, Any]] = {}
+    for n, a in enumerate(lists):
+        for b in lists[n + 1 :]:
+            if a["arc"] != b["arc"] and len(set(a["value"]["v"]) & set(b["value"]["v"])) >= 2:
+                marked[a["fact"]], marked[b["fact"]] = a, b
+    for fact in marked.values():
+        fact["about"] = f"{str(fact['about']).rstrip('. ')} ({arcs[fact['arc']]['title']})"
+    return sorted(marked)
+
+
+def implied_gaps(facts: list[dict[str, Any]], units: dict[str, dict[str, Any]]) -> list[str]:
+    """RISK-12 as a check: a hint at a date ("I've reserved Thursday") is posted one to six days before it."""
+    out = []
+    for fact in facts:
+        if fact["value"].get("type") != "date" or fact["shape"] == "background":
+            continue
+        day = date.fromisoformat(str(fact["value"]["v"])[:10])
+        for st in fact["statements"]:
+            unit = units[st["unit"]]
+            if st["role"] != "implies" or unit["kind"] == "calendar":
+                continue
+            gap = (day - date.fromisoformat(unit["slots"][st["slot"]]["time"][:10])).days
+            if not 1 <= gap <= HINT_DAYS:
+                out.append(f"{fact['fact']} implied {gap} days before {day}")
+    return out
 
 
 def expand_rrule(rule: str, start: datetime, until: datetime) -> list[datetime]:
@@ -1734,7 +2185,9 @@ def build(world_dir: Path, data: Path, seed: int = SEED) -> dict[str, Any]:
     units = [json.loads(line) for line in (sealed / "specs-g2.jsonl").read_text().splitlines()]
     led = Ledger(world, units, seed)
     led.place_all()
+    led.problems += implied_gaps(led.facts, led.units_by_id())
     orphans = led.drop_orphans()
+    shared = shared_lists(led.facts, led.arcs)
     led.top_up()
     plan_supply = led.planned_supply()
     # Rebalance before background lines: those would make every unit look fact-bearing and block demotion.
@@ -1742,6 +2195,7 @@ def build(world_dir: Path, data: Path, seed: int = SEED) -> dict[str, Any]:
     density = led.fill_density()
     led.background()
     led.select_script_days()
+    mix = evenmix.run(led)
     led.forbid()
     closed = led.closed_world()
     pilot = led.pilot()
@@ -1753,6 +2207,7 @@ def build(world_dir: Path, data: Path, seed: int = SEED) -> dict[str, Any]:
     from wcatbench.datasets.memory_r3.specs import author_ids
 
     author_ids(units, world, seed)
+    qa_abouts(led.facts, units, world)
     write_sealed(sealed / "specs.jsonl", "".join(json.dumps(u, ensure_ascii=False) + "\n" for u in units))
     write_sealed(sealed / "ledger.jsonl", "".join(json.dumps(f, ensure_ascii=False) + "\n" for f in led.facts))
     write_sealed(sealed / "closed-world.json", json.dumps(closed, indent=2))
@@ -1769,7 +2224,10 @@ def build(world_dir: Path, data: Path, seed: int = SEED) -> dict[str, Any]:
         "pilot": pilot,
         "versions": led.versions,
         "orphans": orphans,
+        "shared_lists": shared,
+        "own_series": sum(1 for u in units if u.get("own_plan")),
         "density_fill": density,
+        "script_mix": mix,
         "closed_world": {"keys": len(closed), "eligible": sum(1 for v in closed.values() if v["eligible"])},
         "facts": len(led.facts),
         "counts": summary(units),

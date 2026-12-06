@@ -60,7 +60,8 @@ def test_transcript_slips() -> None:
 def test_spoken_forms_follow_the_slot_time() -> None:
     date = {"type": "date", "v": "2025-10-21"}
     live = write_mod.spoken_forms(date, CTX, "2025-10-20T09:00:00+01:00")
-    assert {"the 21st", "21/10"} <= set(live)
+    assert {"Tue 21st", "21/10", "21 Oct"} <= set(live)
+    assert "the 21st" not in live
     assert "tomorrow" not in live
     fixed = write_mod.spoken_forms(date, CTX, "2025-10-20T09:00:00+01:00", fixed=True)
     assert "tomorrow" not in fixed
@@ -68,9 +69,13 @@ def test_spoken_forms_follow_the_slot_time() -> None:
     assert not {"Tuesday", "next Tuesday", "Tuesday week"} & set(week_on)
     assert write_mod.doc_form(date, CTX) == "21 Oct"
     assert not any(textcheck.full_dates(f) for f in live + fixed)
-    assert write_mod.spoken_forms(date, CTX, background=True)[0] == "the 21st"
+    recurring = {"type": "time", "v": "18:30", "weekday": "Wednesday"}
+    assert not any(f.startswith("Wed ") for f in write_mod.spoken_forms(recurring, CTX))
     assert "half 8" in write_mod.spoken_forms({"type": "time", "v": "20:30"}, CTX)
-    assert write_mod.spoken_forms({"type": "money", "v": 812.4}, CTX, background=True)[0] == "£800"
+    assert write_mod.spoken_forms({"type": "money", "v": 812.4}, CTX)[0] == "£812.40"
+    assert write_mod.spoken_forms({"type": "count", "v": 12, "unit": "%"}, CTX)[0] == "12%"
+    firsts = {write_mod.spoken_forms(date, CTX, f"2025-10-{d:02d}T09:00:00+01:00")[0] for d in range(1, 20)}
+    assert firsts == {"21/10", "Tue 21st"}
     assert not write_mod.has_value("see you tomorrow then", date, CTX, "2025-10-20T09:00:00+01:00")
     assert write_mod.has_value("see you tomorrow then, the 21st", date, CTX, "2025-10-20T09:00:00+01:00")
     assert write_mod.has_value("half 8 at the pool", {"type": "time", "v": "20:30", "weekday": "Tuesday"}, CTX)
@@ -150,8 +155,14 @@ def test_bare_noise_needs_many_chatty_noise_slots_without_digits() -> None:
 def test_asides_mark_only_chatty_fact_free_slots() -> None:
     slots = [{"slot": n, "facts": [], "len": 60} for n in range(400)]
     marks = [write_mod.aside({"unit": "u1"}, s) for s in slots]
-    assert 0.3 < marks.count("aside: number") / 400 < 0.5
+    assert 0.25 < marks.count("aside: number") / 400 < 0.4
+    assert 0.18 < marks.count("aside: price") / 400 < 0.3
     assert 0.06 < marks.count("aside: slip") / 400 < 0.18
     assert marks == [write_mod.aside({"unit": "u1"}, s) for s in slots]
-    assert not write_mod.aside({"unit": "u1"}, {"slot": 0, "facts": [{"fact": "f1", "role": "states"}], "len": 60})
+    keyed = [{"slot": n, "facts": [{"fact": "f1", "role": "states"}], "len": 60} for n in range(400)]
+    checks = [write_mod.aside({"unit": "u1"}, s) for s in keyed]
+    assert set(checks) == {"aside: as a check", ""}
+    assert 0.07 < checks.count("aside: as a check") / 400 < 0.18
+    background = {"slot": 0, "facts": [{"fact": "f1", "role": "background"}], "len": 60}
+    assert not write_mod.aside({"unit": "u1"}, background)
     assert not write_mod.aside({"unit": "u1"}, {"slot": 0, "facts": [], "len": 10})

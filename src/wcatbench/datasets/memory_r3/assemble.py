@@ -375,13 +375,20 @@ class Assembler:
                     return False
                 if key["slot"] == "text" and not text_fits(key["shown"], template):
                     return False
+                if not unit_fits(key["key"], template):
+                    return False
             return True
 
         choose = wanted
-        if not wanted and sender["id"].startswith("ms-org-"):
-            # An organisation's evidence mail needs a template with the value's slot, mostly {amount}; its other mail
-            # picks templates the same way, or "£" alone told evidence apart (GV-1 mail.auto 0.86, round 10).
-            choose = {self.draw("org-slot", slot["id"]).choice(("amount", "amount", "amount", "date", "time", "text"))}
+        if not wanted:
+            # An organisation's evidence mail needs a template with the value's slot, mostly {amount}; all other mail
+            # picks templates the same way, or "£" alone told evidence apart (GV-1 mail.auto 0.86, round 10), and
+            # service mail had 6.6 digits against evidence's 10.5 (full 1x). A service sender keeps to the slots of
+            # its main template, or R4's within-sender similarity falls (0.74 -> 0.32 on the scratch 1x).
+            slots: tuple[str, ...] = ("amount", "amount", "amount", "date", "time", "text")
+            if not sender["id"].startswith("ms-org-"):
+                slots = tuple(s for s in slots if s in options[0]["slots"]) or slots
+            choose = {self.draw("org-slot", slot["id"]).choice(slots)}
         fitting = [t for t in options if fits(t, choose)] or [t for t in options if fits(t, wanted)]
         if not fitting:
             # G5 carried the key only in templates whose wording contradicts the value: any template that fits it.
@@ -400,6 +407,15 @@ class Assembler:
         # 19 in 20 use its main template when the values fit it, and the rest spread over the others.
         draw = float(slot.get("template_draw", 0.0))
         main = draw < 0.95 and options[0] in fitting and options[0].get("kind") != "cancellation"
+        own_mail = sender["id"].startswith("ms-org-") and not keys
+        if own_mail:
+            # An organisation's evidence sits in the template that carries the key (main template in 0.18 of
+            # evidence against 0.67 of other mail, cancellations 0.25 against 0.03): its other mail spreads the same.
+            pick = self.draw("org-template", slot["id"])
+            main = main and pick.random() < ORG_MAIN
+            cancels = [t for t in options if t.get("kind") == "cancellation"]
+            if cancels and pick.random() < ORG_CANCEL:
+                fitting = cancels
         template = options[0] if main else fitting[int(draw * 997) % len(fitting)]
         fills = self.auto_values(slot, sender, own.get("vocabulary") or {}, template)
         fills |= {k["slot"]: k["shown"] for k in keys}
@@ -407,8 +423,7 @@ class Assembler:
         if weekday in WEEKDAYS and "date" not in wanted:
             sent = datetime.fromisoformat(slot["time"])
             ahead = (WEEKDAYS.index(weekday) - sent.weekday()) % 7 or 7
-            style = self.draw(sender["id"], "date").randrange(len(DATE_STYLES))
-            fills["date"] = date_text(sent + timedelta(days=ahead), style)
+            fills["date"] = date_text(sent + timedelta(days=ahead), KEY_DATE_STYLE)
         subject = tidy(fill(template["subject"], fills))
         body = tidy(fill(template["body"], fills))
         rec = self.base(spec, slot, body, str(sender["name"]), "script", "Inbox", slot["native"].get("thrid"))
@@ -453,6 +468,21 @@ class Assembler:
             )
         return out
 
+    def key_times(self, sender_id: str) -> set[str]:
+        """Key time values of the matters whose organisation is this sender."""
+        if not hasattr(self, "_key_times"):
+            from wcatbench.datasets.memory_r3 import senders as senders_mod
+
+            by_org: dict[str, set[str]] = defaultdict(set)
+            arcs = getattr(self.ctx, "arcs", {})
+            org_of = {a: senders_mod.arc_org(self.ctx.world, arc) for a, arc in arcs.items()}
+            for fact in self.ctx.facts.values():
+                org = org_of.get(fact.get("arc") or "")
+                if org and fact["value"]["type"] == "time" and fact["shape"] not in ("background", "closed_world"):
+                    by_org["ms-org-" + org.removeprefix("org-")].add(str(fact["value"]["v"])[:5])
+            self._key_times = by_org
+        return self._key_times.get(sender_id, set())
+
     def auto_values(
         self, slot: dict[str, Any], sender: dict[str, Any], vocabulary: dict[str, Any], template: dict[str, Any]
     ) -> dict[str, str]:
@@ -467,7 +497,18 @@ class Assembler:
         count_low, count_high = template.get("count_low") or 0, template.get("count_high") or 0
         if not 1 <= count_low <= count_high:
             count_low, count_high = COUNT_RANGE.get(str(sender.get("category")), (1, 12))
-        style = self.draw(sender["id"], "date").randrange(len(DATE_STYLES))
+        # Key dates are written as show_value writes them ("Tuesday 3 March 2026"), so filler dates are too: weekday
+        # names marked evidence (0.55 of evidence, 0.25 of other mail on the scratch 1x, round 17).
+        style = KEY_DATE_STYLE
+        clock = f"{rnd.randint(8, 18):02d}:{rnd.choice(('00', '15', '30', '45'))}"
+        if clock in self.key_times(sender["id"]):
+            # A drawn time equal to a key time of the sender's own matters read as a leak of it (A1: f0852 17:45 in
+            # two Acorn mails, full 1x); the next free quarter hour keeps the stream.
+            quarters = [f"{h:02d}:{m}" for h in range(8, 19) for m in ("00", "15", "30", "45")]
+            free = [c for c in quarters if c not in self.key_times(sender["id"])]
+            clock = ([c for c in free if c > clock] or free or [clock])[0]
+        if "date" not in template["slots"] and rnd.random() < TIME_WEEKDAY:
+            clock = f"{WEEKDAYS[(sent + timedelta(days=rnd.randint(1, 7))).weekday()]} {clock}"
 
         def word(key: str) -> str:
             # A sender mostly mails about the same thing (one subscription, one standing order); R4's within-sender
@@ -480,8 +521,8 @@ class Assembler:
             "first_name": self.owner["name"].split()[0],
             "date": date_text(sent + timedelta(days=rnd.randint(1, 20)), style),
             "date_past": date_text(sent - timedelta(days=rnd.randint(1, 20)), style),
-            "time": f"{rnd.randint(8, 18):02d}:{rnd.choice(('00', '15', '30', '45'))}",
-            "amount": f"£{price(rnd, float(low), float(high)):,.2f}",
+            "time": clock,
+            "amount": money_text(price(rnd, float(low), float(high))),
             "item": word("item"),
             "place": word("place"),
             "ref": "".join(rnd.choice(string.ascii_uppercase + string.digits) for _ in range(8)),
@@ -652,7 +693,7 @@ class Assembler:
         slot = spec["slots"][0]
         day = datetime.fromisoformat(slot["time"])
         title = day.strftime("%Y-%m-%d") if spec.get("daily") else safe_name(str(reply.get("title") or "Note"))
-        tags = [str(t).lstrip("#") for t in reply.get("tags", [])][:6]
+        tags = [vault_tag(t) for t in reply.get("tags", [])][:6]
         rec = self.base(spec, slot, str(reply.get("text", "")), self.owner["name"], writer, "Vault", None)
         rec["metadata"] |= {"title": title, "subject": title, "tags": tags}
         rec["metadata"]["native"] |= {
@@ -736,7 +777,25 @@ def late_corrections(ctx: Context, spec: dict[str, Any]) -> list[tuple[int, dict
     return out
 
 
-DATE_STYLES = ("{d:%a} {day} {d:%b}", "{d:%d/%m/%Y}", "{day} {d:%B %Y}", "{d:%A} {day} {d:%B}", "{day} {d:%b %Y}")
+DATE_STYLES = (
+    "{d:%a} {day} {d:%b}",
+    "{d:%d/%m/%Y}",
+    "{day} {d:%B %Y}",
+    "{d:%A} {day} {d:%B}",
+    "{day} {d:%b %Y}",
+    "{d:%A} {day} {d:%B %Y}",
+)
+KEY_DATE_STYLE = 5
+ORG_MAIN = 0.2
+ORG_CANCEL = 0.25
+# Share of key times shown with a weekday ("Tuesday 08:00"): 37 of 91 on the full 1x.
+TIME_WEEKDAY = 0.4
+
+
+def money_text(amount: float) -> str:
+    """As show_value writes a key: whole pounds without pence (filler "£40.00" was in 0.46 of other mail, 0.05 of
+    evidence)."""
+    return f"£{amount:,.2f}" if amount != int(amount) else f"£{int(amount):,}"
 
 
 def date_text(day: datetime, style: int) -> str:
@@ -769,6 +828,37 @@ def key_slot(fact: dict[str, Any], sent: str) -> str:
 
 WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 STATUS_LABEL = re.compile(r"status[^\n{]*\{text\}", re.IGNORECASE)
+
+
+UNITS = {
+    "month": r"months?",
+    "week": r"weeks?",
+    "day": r"days?",
+    "hour": r"hours?",
+    "place": r"places?",
+    "percent": r"percent|per cent|%",
+    "km": r"km|kilometres?",
+    "session": r"sessions?",
+    # A licence invoice counts seats.
+    "licence": r"licen[cs]es?|seats?",
+}
+
+
+def unit_fits(key: str, template: dict[str, Any]) -> bool:
+    """A key whose attribute names a unit ("break_clause_notice_months") never sits on a line that names another
+    one ("Notice period: {count} weeks", "Places booked: {count}" for weeks_booked)."""
+    attribute, slot = key.split(":")
+    if slot != "count":
+        return True
+    own = {u for u, pattern in UNITS.items() if any(re.fullmatch(pattern, part) for part in attribute.split("_"))}
+    if not own:
+        return True
+    lines = [line for line in (template["subject"] + "\n" + template["body"]).split("\n") if f"{{{slot}}}" in line]
+    for line in lines:
+        named = {u for u, pattern in UNITS.items() if re.search(rf"(?<![a-z])({pattern})", line, re.IGNORECASE)}
+        if named and not named & own:
+            return False
+    return True
 
 
 def text_fits(shown: str, template: dict[str, Any]) -> bool:
@@ -830,6 +920,11 @@ def safe_name(name: str) -> str:
     return re.sub(r"[\\/:*?\"<>|\x00-\x1f]+", " ", name).strip(" .")[:100] or "Untitled"
 
 
+def vault_tag(tag: object) -> str:
+    """Obsidian tags take no spaces ("Fenner Close" was written by G6): words join with "-"."""
+    return re.sub(r"[^\w/-]+", "-", str(tag).strip().lstrip("#")).strip("-")
+
+
 def big_tables(rnd: random.Random, title: str) -> str:
     """The bulk of a large file (§5: 80-150 KB): a script-made appendix table, never a fact value."""
     rows = rnd.randint(900, 1500)
@@ -848,12 +943,52 @@ def big_tables(rnd: random.Random, title: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+def unplanned_statements(ctx: Context, tags: list[dict[str, str]], text_of: dict[str, str]) -> list[dict[str, str]]:
+    """A writer asked for one fact of an arc sometimes states a sibling too (round 10: the Moorland mail planned for
+    f0503 also lists the kit, f0815). Such a record gets a `states` tag marked found, so the key lists it and its
+    quoting replies inherit it. Only facts of the arcs already tagged on the record are tried: a list needs two of
+    its items in the text, any other value its subject's name as well."""
+    from wcatbench.datasets.memory_r3.write import has_value
+
+    arcs: dict[str, set[str]] = defaultdict(set)
+    tagged = {(t["record"], t["fact"]) for t in tags}
+    # A record planned for one value of a subject's attribute is never also tagged with its successor or rival: the
+    # old version of a document then held both, and A2 found no trap record for 4 keys (full 1x, 652009a6).
+    attributes: dict[str, set[tuple[str, str]]] = defaultdict(set)
+    for t in tags:
+        if t["role"] != "background":
+            arcs[t["record"]].add(ctx.facts[t["fact"]]["arc"])
+            attributes[t["record"]].add((ctx.facts[t["fact"]]["subject"], ctx.facts[t["fact"]]["attribute"]))
+    by_arc: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for fact in ctx.facts.values():
+        if fact["shape"] != "background" and fact["status"] == "current":
+            by_arc[fact["arc"]].append(fact)
+    out = []
+    for record in sorted(arcs):
+        text = text_of.get(record, "")
+        low = text.lower()
+        for arc in sorted(arcs[record]):
+            for fact in by_arc[arc]:
+                if (record, fact["fact"]) in tagged or (fact["subject"], fact["attribute"]) in attributes[record]:
+                    continue
+                value = fact["value"]
+                if isinstance(value["v"], list):
+                    said = sum(ctx.name(str(item)).lower() in low for item in value["v"])
+                    hit = said >= 2
+                else:
+                    hit = ctx.subject_name(fact["subject"]).lower() in low and has_value(text, value, ctx, fixed=True)
+                if hit:
+                    out.append({"record": record, "fact": fact["fact"], "role": "states", "found": "text"})
+    return out
+
+
 def quote_tags(quotes: dict[str, str], tags: list[dict[str, str]], ids: set[str]) -> list[dict[str, str]]:
     """A quoting reply carries the fact tags of every record in its "> " block, nested quotes included, as copy_of."""
     by_record: dict[str, list[dict[str, str]]] = defaultdict(list)
     for tag in tags:
-        if tag["role"] != "background":
-            by_record[tag["record"]].append(tag)
+        # Background too: a quoted background value untagged read as a stray number in key evidence (u-mail-505
+        # £2,526, full 1x).
+        by_record[tag["record"]].append(tag)
     out = []
     for reply in sorted(quotes):
         if reply not in ids:
@@ -889,8 +1024,13 @@ def run(ctx: Context, out_root: Path, pilot: bool, seed: int) -> dict[str, Any]:
                 tags += [{"record": slot["id"], "fact": f["fact"], "role": f["role"]} for f in slot["facts"]]
     from wcatbench.datasets.memory_r3.write import has_value
 
-    tags += quote_tags(asm.quotes, tags, ids)
     text_of = {r["id"]: str(r.get("text") or "") for r in records}
+    tags += unplanned_statements(ctx, tags, text_of)
+    tags += quote_tags(asm.quotes, tags, ids)
+    extra = sealed_dir(out_root) / "extra-tags.jsonl"
+    if extra.exists():
+        # Reviewed tags a text matcher missed (fixups.a1_tags), kept only for records this assemble made.
+        tags += [t for t in map(json.loads, extra.read_text().splitlines()) if t["record"] in ids]
     tagged = {(t["record"], t["fact"]) for t in tags}
     by_record: dict[str, set[str]] = defaultdict(set)
     for t in tags:
