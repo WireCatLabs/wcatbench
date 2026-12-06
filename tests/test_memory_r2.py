@@ -437,17 +437,24 @@ def describe_session_helpers():
         (tmp_path / "stderr.txt").write_text("HTTP 429 Too Many Requests")
         assert memory_r2.quota_refused(tmp_path)
 
-    def it_reads_a_transcript_left_with_a_hot_rollback_journal(tmp_path: Path):
+    def it_settles_a_transcript_left_with_a_hot_rollback_journal(tmp_path: Path):
+        import gzip
         import shutil
+        from contextlib import closing
 
-        from wcatbench.agents.hermes import transcript_text
+        from wcatbench.agents.hermes import settle_state, transcript_text
+        from wcatbench.pipeline import memory_r3
 
-        live, after = tmp_path / "live", tmp_path / "after"
+        live, trial = tmp_path / "live", tmp_path / "trial"
+        after = trial / "hermes-home-after"
         live.mkdir()
-        after.mkdir()
+        after.mkdir(parents=True)
         db = sqlite3.connect(live / "state.db")
-        db.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY, role TEXT, content TEXT, tool_calls TEXT)")
-        db.executemany("INSERT INTO messages (role, content) VALUES ('user', ?)", [("x" * 500,)] * 200)
+        db.execute(
+            "CREATE TABLE messages (id INTEGER PRIMARY KEY, role TEXT, content TEXT, tool_calls TEXT, "
+            "tool_call_id TEXT, timestamp REAL)"
+        )
+        db.executemany("INSERT INTO messages (role, content) VALUES ('tool', ?)", [("x" * 500,)] * 200)
         db.commit()
         # A small cache makes the update spill into the db file, so the copy needs the journal rolled back.
         db.execute("PRAGMA cache_size=1")
@@ -457,14 +464,26 @@ def describe_session_helpers():
             shutil.copyfile(live / name, after / name)
         db.rollback()
         db.close()
-        with pytest.raises(sqlite3.OperationalError, match="readonly"):
-            sqlite3.connect(f"file:{after / 'state.db'}?mode=ro", uri=True).execute("SELECT 1 FROM messages").fetchall()
+        with (
+            closing(sqlite3.connect(f"file:{after / 'state.db'}?mode=ro", uri=True)) as before,
+            pytest.raises(sqlite3.OperationalError, match="readonly"),
+        ):
+            before.execute("SELECT 1 FROM messages").fetchall()
 
+        settle_state(after / "state.db")
         text = transcript_text(after)
 
         assert text.count("x" * 500) == 200
         assert "y" not in text
-        assert (after / "state.db-journal").exists()
+        assert memory_r3.tool_outputs(after / "state.db") == ["x" * 500] * 200
+        assert count_session(after / "state.db", tmp_path / "none.jsonl", WCAT).tool_calls == 0
+
+        memory_r3.prune(trial)
+
+        packed = tmp_path / "packed.db"
+        packed.write_bytes(gzip.decompress((trial / "transcript.db.gz").read_bytes()))
+        with closing(sqlite3.connect(f"file:{packed}?mode=ro", uri=True)) as unpacked:
+            assert unpacked.execute("SELECT content FROM messages").fetchall() == [("x" * 500,)] * 200
 
     def it_digests_a_folder(tmp_path: Path):
         (tmp_path / "a").write_text("1")

@@ -16,7 +16,6 @@ import threading
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
 
 from wcatbench.core.egress import closed_network
 from wcatbench.core.errors import PermanentError
@@ -247,6 +246,7 @@ class HermesAgent:
             outcome = Outcome.ERROR
         after = trial / "hermes-home-after"
         self.collect(after)
+        settle_state(after / "state.db")
         usage = Usage(
             input_tokens=int(usage_raw.get("input_tokens") or 0),
             output_tokens=int(usage_raw.get("output_tokens") or 0),
@@ -287,33 +287,35 @@ def move(source: Path, target: Path) -> None:
             shutil.move(str(source), str(target))
 
 
-def state_rows(database: Path, *queries: str) -> list[list[tuple[Any, ...]]]:
-    """Rows of Hermes' state.db, read from a copy. A session can end with a hot rollback journal beside the db (an
-    FTS rebuild cut short); SQLite must roll it back before any read, which a read-only open cannot do ("attempt to
-    write a readonly database", unans-1, 2026-12-06). The copy takes the journal along and leaves the trial as it
-    was."""
+def settle_state(database: Path) -> None:
+    """Apply a rollback journal Hermes left beside its state.db (an FTS rebuild cut short when the session ended).
+    Every later reader opens the db read-only, and SQLite must roll a hot journal back before any read, which a
+    read-only open cannot do ("attempt to write a readonly database"; unans-1 and heldout-1, 2026-12-06). The db
+    alone may also hold half-written pages, so the packed transcript needs the rollback too. Runs on the trial's
+    copy of the home, never on the live one."""
     import sqlite3
-    import tempfile
 
-    with tempfile.TemporaryDirectory() as folder:
-        copy_ = Path(folder) / database.name
-        for suffix in ("", "-journal", "-wal"):
-            source = database.with_name(database.name + suffix)
-            if source.exists():
-                shutil.copyfile(source, copy_.with_name(copy_.name + suffix))
-        db = sqlite3.connect(copy_)
-        try:
-            return [db.execute(query).fetchall() for query in queries]
-        finally:
-            db.close()
+    if not database.with_name(database.name + "-journal").exists():
+        return
+    db = sqlite3.connect(database)
+    try:
+        db.execute("SELECT count(*) FROM sqlite_master").fetchall()
+    finally:
+        db.close()
 
 
 def transcript_text(after: Path) -> str:
     """Every message and tool call of the session, as one text, for the scan."""
+    import sqlite3
+
     parts: list[str] = []
     database = after / "state.db"
     if database.exists():
-        (rows,) = state_rows(database, "SELECT coalesce(content, ''), coalesce(tool_calls, '') FROM messages")
+        db = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
+        try:
+            rows = db.execute("SELECT coalesce(content, ''), coalesce(tool_calls, '') FROM messages").fetchall()
+        finally:
+            db.close()
         parts += [f"{content}\n{calls}" for content, calls in rows]
     for dump in sorted((after / "sessions").glob("*.json")) if (after / "sessions").exists() else []:
         parts.append(dump.read_text(errors="replace"))
@@ -322,14 +324,17 @@ def transcript_text(after: Path) -> str:
 
 def tool_activity(after: Path) -> dict[str, object]:
     """How many tool calls the session made, by tool, and the text the tools returned (the retrieved stage)."""
+    import sqlite3
+
     database = after / "state.db"
     if not database.exists():
         return {"tool_calls": 0, "by_tool": {}, "outputs": ""}
-    calls, outputs = state_rows(
-        database,
-        "SELECT coalesce(tool_calls, '') FROM messages WHERE role = 'assistant'",
-        "SELECT coalesce(content, '') FROM messages WHERE role = 'tool'",
-    )
+    db = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
+    try:
+        calls = db.execute("SELECT coalesce(tool_calls, '') FROM messages WHERE role = 'assistant'").fetchall()
+        outputs = db.execute("SELECT coalesce(content, '') FROM messages WHERE role = 'tool'").fetchall()
+    finally:
+        db.close()
     by_tool: dict[str, int] = {}
     for (raw,) in calls:
         try:
