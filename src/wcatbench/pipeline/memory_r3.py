@@ -289,7 +289,8 @@ ROWS = {
     # 2026-12-06, after the fixed dev gate failed): a dev check of the skill text alone.
     "wcat-b-fixed-skilld12": Row("wcat-b-fixed-skilld12", "wcat", skill=True),
     # The fixed binary with the old skill (441e251) plus general additions (coordinator, 2026-12-06, after d12 was
-    # dropped): its skill was revised after reading h3 transcripts.
+    # dropped): its skill was revised after the h3 failure analysis; stages before 2026-12-06 ~06:00 carry the older
+    # label "skill revised after reading h3 transcripts".
     "wcat-b-fixed-skill441plus": Row("wcat-b-fixed-skill441plus", "wcat", skill=True),
 }
 # Release day pins the version here (or in the variable) and syncs wcat-b-new's store; "" refuses the rows that use it.
@@ -315,7 +316,8 @@ SKILL_ARMS = {
     "wcat-b-fixed-skilld12": (WCAT_SKILLD12_VERSION, "fixed build + skill d12cc4a6 (near-record wording), dev check"),
     "wcat-b-fixed-skill441plus": (
         WCAT_SKILL441PLUS_VERSION,
-        "fixed build + skill 441e251+ (written after the h3 flip read), skill revised after reading h3 transcripts",
+        "fixed build + skill 441e251+, skill revised after the h3 failure analysis (general rules, no question-"
+        "specific tuning); whole set rerun",
     ),
 }
 FIXED_SKILL_SHA256 = "0794dd7f1800520f4409a6c627e4c81ec0b72648837b4cf0e236acbd93786d1c"

@@ -683,8 +683,10 @@ def describe_secondary_tables():
         with pytest.raises(PermanentError, match="is not the pinned"):
             round_script().skill_arm_check(round_, name, {"skill_sha256": "1" * 64})
 
-    def it_labels_the_441e251_plus_arm_as_revised_after_reading_h3():
-        assert "skill revised after reading h3 transcripts" in r3.SKILL_ARMS["wcat-b-fixed-skill441plus"][1]
+    def it_labels_the_441e251_plus_arm_as_revised_after_the_h3_failure_analysis():
+        note = r3.SKILL_ARMS["wcat-b-fixed-skill441plus"][1]
+        assert "skill revised after the h3 failure analysis (general rules, no question-specific tuning)" in note
+        assert note.endswith("whole set rerun")
         assert r3.SKILL_ARMS["wcat-b-fixed-skilld12"][0] == r3.WCAT_SKILLD12_VERSION
 
 
