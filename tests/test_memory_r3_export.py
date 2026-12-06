@@ -194,6 +194,46 @@ def describe_review_2() -> None:
                 assert fields["DTSTAMP"].startswith("20261130T")
 
 
+def slack_message(rid: str, author: str, uid: str, ts: str) -> dict[str, object]:
+    native = {"ts": ts, "channel_id": "C1", "channel_name": "general", "channel_type": "channel", "user_id": uid}
+    return {
+        "id": rid,
+        "author": author,
+        "text": rid,
+        "timestamp": "2025-01-10T08:00:00+00:00",
+        "metadata": {"native": native},
+    }
+
+
+def describe_slack_sender_ids() -> None:
+    def it_names_each_message_by_its_corpus_author() -> None:
+        from wcatbench.datasets.memory_r3.export.slack import sender_ids, slack_export
+
+        # The owner writes first under Louise's id, then Louise writes twice under it, Terrance once.
+        records = [
+            slack_message("r1", "Hannah Doyle", "U_LOU", "1.0"),
+            slack_message("r2", "Louise Metcalfe", "U_LOU", "2.0"),
+            slack_message("r3", "Louise Metcalfe", "U_LOU", "3.0"),
+            slack_message("r4", "Terrance Bond", "U_LOU", "4.0"),
+            slack_message("r5", "Terrance Bond", "U_TER", "5.0"),
+        ]
+        given = {r["id"]: r["metadata"]["native"]["user_id"] for r in records}  # type: ignore[index]
+        uids = sender_ids(records, given, "Hannah Doyle", "U_OWN")
+        assert uids == {"r1": "U_OWN", "r2": "U_LOU", "r3": "U_LOU", "r4": "U_TER", "r5": "U_TER"}
+        people = [{"id": "U_LOU", "name": "Louise Metcalfe"}, {"id": "U_TER", "name": "Terrance Bond"}]
+        seed = {"people": people, "members": {}}
+        zipped = zipfile.ZipFile(io.BytesIO(slack_export(records, seed, "Hannah Doyle", "U_OWN", uids=uids)))
+        names = {u["id"]: u["real_name"] for u in json.loads(zipped.read("users.json"))}
+        day = json.loads(zipped.read("general/2025-01-10.json"))
+        assert {m["text"]: names[m["user"]] for m in day} == {
+            "r1": "Hannah Doyle",
+            "r2": "Louise Metcalfe",
+            "r3": "Louise Metcalfe",
+            "r4": "Terrance Bond",
+            "r5": "Terrance Bond",
+        }
+
+
 def describe_checks() -> None:
     def it_finds_no_generator_ids_in_native_files(data: Path) -> None:
         assert ingest.t2(Inputs.load(data, "1x"))["pass"]

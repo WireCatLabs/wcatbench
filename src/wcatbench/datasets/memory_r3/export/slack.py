@@ -11,7 +11,7 @@ from __future__ import annotations
 import io
 import json
 import zipfile
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import UTC
 from typing import Any
 
@@ -43,6 +43,31 @@ def user_id(inputs: Inputs, record: dict[str, Any], workspace: str) -> str:
     return str(ids.get(workspace) if isinstance(ids, dict) else ids)
 
 
+def sender_ids(records: list[dict[str, Any]], given: dict[str, str], owner: str, owner_id: str) -> dict[str, str]:
+    """Each message's Slack user id as the export writes it. The corpus reuses a colleague's id on some of the owner's
+    messages and on some other colleagues' (audit D1, 2026-12-06: 15 ids carry two authors), so an export that copies
+    it names the wrong sender. An id belongs to the colleague who writes most under it; the owner's messages carry the
+    owner's id, and another author's message under an id moves to that author's own id."""
+    counts: dict[str, Counter[str]] = defaultdict(Counter)
+    for record in records:
+        if record.get("author") != owner:
+            counts[given[record["id"]]][str(record.get("author"))] += 1
+    holder = {uid: c.most_common(1)[0][0] for uid, c in counts.items()}
+    own: dict[str, str] = {}
+    for uid in sorted(counts, key=lambda u: (-counts[u][holder[u]], u)):
+        own.setdefault(holder[uid], uid)
+    out = {}
+    for record in records:
+        uid, author = given[record["id"]], str(record.get("author"))
+        if author == owner:
+            out[record["id"]] = owner_id
+        elif holder.get(uid) == author or author not in own:
+            out[record["id"]] = uid
+        else:
+            out[record["id"]] = own[author]
+    return out
+
+
 def build(inputs: Inputs) -> list[Entry]:
     entries: list[Entry] = []
     by_space: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -53,13 +78,16 @@ def build(inputs: Inputs) -> list[Entry]:
         records.sort(key=lambda r: float(native(r)["ts"]))
         owner_ids = (owner.get("accounts") or {}).get("slack_user_id") or {}
         account_id = str(owner_ids.get(workspace) if isinstance(owner_ids, dict) else owner_ids)
+        uids = sender_ids(
+            records, {r["id"]: user_id(inputs, r, workspace) for r in records}, str(owner["name"]), account_id
+        )
         people: dict[str, dict[str, Any]] = {}
         chats: dict[str, dict[str, Any]] = {}
         members: dict[str, list[str]] = defaultdict(list)
         messages = []
         for record in records:
             nat = native(record)
-            uid = user_id(inputs, record, workspace)
+            uid = uids[record["id"]]
             people.setdefault(uid, {"id": uid, "name": record.get("author"), "username": None})
             channel = str(nat["channel_id"])
             kind = str(nat.get("channel_type") or "channel")
@@ -108,7 +136,7 @@ def build(inputs: Inputs) -> list[Entry]:
             ),
         ]
         stamp = exported_at(newest)
-        ceiling = slack_export(records, seed, owner["name"], account_id, stamp.astimezone(UTC).timetuple()[:6])
+        ceiling = slack_export(records, seed, owner["name"], account_id, stamp.astimezone(UTC).timetuple()[:6], uids)
         zipped = out / f"{workspace} Slack export.zip"
         zipped.write_bytes(ceiling)
         set_mtime(zipped, stamp)
@@ -122,9 +150,14 @@ def slack_export(
     owner: str,
     owner_id: str,
     stamp: tuple[int, ...] = (2026, 11, 30, 9, 18, 0),
+    uids: dict[str, str] | None = None,
 ) -> bytes:
     """Slack's workspace export layout; message objects as the export writes them (type, user, text, ts, thread_ts,
-    reply_count and replies on a thread's parent)."""
+    reply_count and replies on a thread's parent). `uids` gives each record's user id (sender_ids)."""
+
+    def uid_of(record: dict[str, Any]) -> Any:
+        return (uids or {}).get(record["id"], native(record).get("user_id"))
+
     names = {p["id"]: p["name"] for p in seed["people"]} | {owner_id: owner}
     users = [
         {"id": uid, "name": str(name).lower().replace(" ", "."), "real_name": name, "deleted": False, "is_bot": False}
@@ -135,7 +168,7 @@ def slack_export(
         nat = native(record)
         if nat.get("thread_ts") and nat["thread_ts"] != nat["ts"]:
             replies[(str(nat["channel_id"]), str(nat["thread_ts"]))].append(
-                {"user": nat.get("user_id", ""), "ts": nat["ts"]}
+                {"user": uid_of(record) or "", "ts": nat["ts"]}
             )
     days: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     lists: dict[str, list[dict[str, Any]]] = {"channel": [], "dm": [], "group_dm": []}
@@ -153,7 +186,7 @@ def slack_export(
             )
         body: dict[str, Any] = {
             "type": "message",
-            "user": nat.get("user_id"),
+            "user": uid_of(record),
             "text": record.get("text") or "",
             "ts": nat["ts"],
         }
