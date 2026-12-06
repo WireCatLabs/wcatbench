@@ -16,7 +16,7 @@ import pytest
 from tests.r3_fixture import HINT_SENTINEL, RECORD_SENTINEL, append_record, make_round
 from tests.r3_fixture import world as fixture_world
 from wcatbench.datasets.archive_round import llm
-from wcatbench.datasets.memory_r3.questions import audit, gate, leak, picker, pipeline, supply, writer
+from wcatbench.datasets.memory_r3.questions import audit, gate, leak, picker, pipeline, supply, text, writer
 from wcatbench.datasets.memory_r3.questions import keys as qkeys
 from wcatbench.datasets.memory_r3.questions import sets as qsets
 from wcatbench.datasets.memory_r3.questions.data import Round
@@ -192,6 +192,27 @@ def describe_question_pipeline() -> None:
         assert out["set"]["n"] == done["final-dev"]["answerable"]
 
 
+def describe_value_forms() -> None:
+    @pytest.mark.parametrize(
+        ("value", "said"),
+        [
+            ("19:00", "see you at 7pm"),
+            ("19:30", "Tue 7.30 then"),
+            ("19:30", "it starts 7:30pm"),
+            ("19:30", "back for half 7"),
+            ("19:45", "leave at quarter to 8"),
+            ("19:15", "quarter past 7 works"),
+            ("19:30", "booked for 19:30"),
+        ],
+    )
+    def it_reads_a_key_time_the_way_people_say_it(value: str, said: str) -> None:
+        forms = text.forms_of({"type": "time", "v": value})[0]
+        assert text.holds(text.norm(said), forms)
+
+    def it_does_not_read_half_past_another_hour() -> None:
+        assert not text.holds(text.norm("back for half 8"), text.forms_of({"type": "time", "v": "19:30"})[0])
+
+
 def describe_audit_input() -> None:
     def it_caps_snippets_at_30k_tokens_and_400_chars_each_side(tmp_path: Path) -> None:
         root = make_round(tmp_path / "r")["root"]
@@ -202,6 +223,12 @@ def describe_audit_input() -> None:
         pieces, used = audit.snippets(data, gate.index(data), key)
         assert used <= audit.CAP_TOKENS
         assert all(len(p["text"]) <= 2 * audit.WINDOW for p in pieces)
+
+    def it_tells_the_auditor_the_rounds_today(tmp_path: Path) -> None:
+        root = make_round(tmp_path / "r")["root"]
+        data = Round.load(root / "corpus" / "1x", root / "sealed")
+        key = {"id": "q1", "text": "last month's quote", "subject": "s_kitchen", "value_forms": [], "answerable": True}
+        assert audit.prompt(data, gate.index(data), key)[0].startswith("Today is Monday 30 November 2026")
 
 
 def describe_supply_for_the_generator() -> None:
@@ -218,6 +245,17 @@ def describe_picker() -> None:
         assert picker.arc_caps(100) == {"heldout": 65, "dev": 25, "spare": 10}
         assert picker.arc_caps(7) == {"heldout": 4, "dev": 2, "spare": 1}
 
+    def it_drops_a_lookalike_question_that_a_record_answers(tmp_path: Path) -> None:
+        paths = make_round(tmp_path / "r", size="10x")
+        data = Round.load(paths["size_dir"], paths["sealed"])
+        assert not picker.Answered(data)("s_dinner", "venue")
+        said = ADDED | {"id": "d1d1d1d1d1", "text": "The club dinner venue is the Old Mill this year."}
+        append_record(paths["size_dir"], said)
+        data = Round.load(paths["size_dir"], paths["sealed"])
+        assert picker.Answered(data)("s_dinner", "venue")
+        specs = picker.unanswerable(data, ["a_04"], 20, Counter(), 7)
+        assert ("s_dinner", "venue") not in {(s["subject"], s["attribute"]) for s in specs}
+
     def it_finds_lookalike_subjects_through_their_projects(tmp_path: Path) -> None:
         paths = make_round(tmp_path / "r")
         data = Round.load(paths["size_dir"], paths["sealed"])
@@ -232,10 +270,11 @@ def describe_domain_quota() -> None:
         assert sizes["heldout-1"] == {"answerable": 40, "unanswerable": 7}
         assert sizes["heldout-2"] == {"answerable": 20, "unanswerable": 3}
         assert sizes["dev"] == {"answerable": 60, "unanswerable": 10}
+        assert sizes["heldout-3"] == {"answerable": 40, "unanswerable": 5}
         needs = picker.group_needs(sizes)
-        assert needs["heldout"].total == 75
-        assert needs["heldout"].quota == {"work": 38, "private": 37}
-        assert sum(needs["heldout"].types.values()) == 75
+        assert needs["heldout"].total == 115
+        assert needs["heldout"].quota == {"work": 58, "private": 57}
+        assert sum(needs["heldout"].types.values()) == 115
         assert needs["dev"].quota == {"work": 30, "private": 30}
 
     def it_takes_no_more_of_a_domain_once_its_quota_is_full() -> None:
@@ -319,9 +358,64 @@ def describe_answer_leak_gate() -> None:
 
         out = pipeline.leak(root, "dev", knows)
         assert out["dropped_by_model"] + out["dropped_by_script"] == len(keys)
+        # Before replace writes rejected.json, the dropped questions and their variants already leave the keys.
+        kept = {pipeline.base_id(k["id"]) for k in pipeline.build_keys(data, root, "dev") if k["answerable"]}
+        assert not kept & {k["id"] for k in keys}
         assert json.loads((root / "questions" / "dev-leak.json").read_text()) == out
         assert pipeline.replace(root, "dev", 7)["rejected"] == len(keys)
         assert pipeline.finalize(root, "dev")["dropped_by_leak_gate"] == len(keys)
+
+    def it_rejects_a_question_that_asks_two_things_unless_its_type_is_composite(done: dict[str, Any]) -> None:
+        root = done["root"]
+        folder = pipeline.set_dir(root, "dev")
+        items = [i for i in pipeline.items_of(root, "dev") if not i.get("variant_of")]
+        single = next(i for i in items if i["v3_type"] not in pipeline.COMPOSITE | {"unanswerable"})
+        final = json.loads((folder / "errors.json").read_text())
+        final[single["id"]] = "Who led the onboarding, and had that been settled?"
+        composite = next((i for i in items if i["v3_type"] in pipeline.COMPOSITE), None)
+        if composite:
+            final[composite["id"]] = "Who came to the dinner and who paid for it?"
+        (folder / "errors.json").write_text(json.dumps(final))
+        assert pipeline.errors(root, "dev", done["stub"])["two_asks_rejected"] == 1
+        data = Round.load(root / "corpus" / "1x", root / "sealed")
+        assert single["id"] not in {k["id"] for k in pipeline.build_keys(data, root, "dev")}
+        assert pipeline.replace(root, "dev", 7)["rejected"] >= 1
+
+    def it_replaces_a_question_once_when_its_variants_are_flagged_too(done: dict[str, Any]) -> None:
+        root = done["root"]
+        folder = pipeline.set_dir(root, "dev")
+        items = pipeline.items_of(root, "dev")
+        base = next(i["id"] for i in items if any(j["id"].startswith(i["id"] + "-") for j in items))
+        family = [i["id"] for i in items if pipeline.base_id(i["id"]) == base]
+        flagged = {q: {"problem": True, "alternative_is_wrong": False} for q in family}
+        (folder / "audit-1x.json").write_text(json.dumps(flagged))
+        out = pipeline.replace(root, "dev", 7)
+        assert out["rejected"] == 1
+        assert set(family) <= set(json.loads((folder / "rejected.json").read_text()))
+
+    def it_applies_key_fixes_on_every_key_build(done: dict[str, Any]) -> None:
+        root = done["root"]
+        folder = pipeline.set_dir(root, "dev")
+        data = Round.load(root / "corpus" / "1x", root / "sealed")
+        keys = [k for k in pipeline.build_keys(data, root, "dev") if k["answerable"] and not k.get("variant_of")]
+        gone, fixed = keys[0]["id"], keys[1]["id"]
+        extra = next(r for r in data.records if r not in keys[1]["evidence"])
+        fixes = {gone: {"drop": "A1"}, fixed: {"add_evidence": [extra], "drop_stale": True}}
+        (folder / "key-fixes.json").write_text(json.dumps(fixes))
+        after = {k["id"]: k for k in pipeline.build_keys(data, root, "dev")}
+        assert gone not in after
+        assert not any(pipeline.base_id(q) == gone for q in after)
+        assert extra in after[fixed]["evidence"]
+        assert after[fixed]["stale_forms"] == []
+        assert after[fixed]["key_fixes"] == ["add_evidence", "drop_stale"]
+
+    def it_replaces_a_question_a_check_flagged(done: dict[str, Any]) -> None:
+        root = done["root"]
+        folder = pipeline.set_dir(root, "dev")
+        qid = next(i["id"] for i in pipeline.items_of(root, "dev") if i.get("fact") and not i.get("variant_of"))
+        (folder / "flagged.json").write_text(json.dumps({qid: "S1"}))
+        assert pipeline.replace(root, "dev", 7)["rejected"] == 1
+        assert qid in json.loads((folder / "rejected.json").read_text())
 
 
 def describe_key_exports() -> None:
@@ -347,3 +441,71 @@ def describe_key_exports() -> None:
         rows = json.loads((done["root"] / "questions" / "dev" / "key.json").read_text())
         assert all({"stale_answers", "stale_kinds", "evidence_rank", "rank_bucket"} <= set(r) for r in rows)
         assert "rank_buckets" in done["final-dev"]
+
+
+def drop_tags(root: Path, fact: str) -> None:
+    path = root / "sealed" / "tags.jsonl"
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows if r["fact"] != fact))
+
+
+def first_answerable(root: Path, part: str) -> dict[str, Any]:
+    items = json.loads((pipeline.set_dir(root, part) / "plan.json").read_text())["items"]
+    return next(i for i in items if i.get("fact") and not i.get("variant_of"))
+
+
+def describe_reprofile() -> None:
+    def it_keeps_the_picks_and_counts_items_that_lost_their_evidence(tmp_path: Path) -> None:
+        root = make_round(tmp_path / "r")["root"]
+        pipeline.pick(root, 7, SIZES)
+        dev, held = first_answerable(root, "dev"), first_answerable(root, "heldout-1")
+        data = pipeline.round_data(root)
+        for item in (dev, held):
+            for fid in [item["fact"], *(f["fact"] for f in qkeys.contradicting(data, data.facts[item["fact"]]))]:
+                drop_tags(root, fid)
+        report = pipeline.reprofile(root)
+        assert report["dev"]["lost all evidence"] >= 1
+        assert dev["id"] in report["dev"]["lost ids"]
+        assert report["heldout-1"]["lost all evidence"] >= 1
+        assert held["id"] not in json.dumps(report)
+        lost = root / "sealed" / "reprofile-lost.json"
+        assert held["id"] in json.loads(lost.read_text())["heldout-1"]
+        plan = pipeline.set_dir(root, "heldout-1") / "plan.json"
+        assert stat.S_IMODE(lost.stat().st_mode) == stat.S_IMODE(plan.stat().st_mode) == 0o600
+        after = first_answerable(root, "dev")
+        assert after["fact"] == dev["fact"]
+        assert after["profile"]["evidence"] == []
+
+    def it_refuses_the_original_data_root() -> None:
+        with pytest.raises(SystemExit, match="copied root"):
+            pipeline.reprofile(pipeline.DATA)
+
+
+def describe_error_pass_rewrite() -> None:
+    drafts = {
+        "qa": "what was the final amount I paid for the school residential",
+        "qb": "what time was the farm trip meant to start on the original date",
+    }
+
+    def it_keeps_a_rewrite_of_its_own_draft() -> None:
+        got = "what was the final amout I paid for the school residental"
+        assert pipeline._own_rewrite("qa", got, drafts) == got
+
+    def it_refuses_a_sibling_question_returned_under_its_id() -> None:
+        got = "what time was the farm trip meant start on the original date"
+        assert pipeline._own_rewrite("qa", got, drafts) == drafts["qa"]
+
+    def it_falls_back_to_the_draft_when_nothing_came_back() -> None:
+        assert pipeline._own_rewrite("qa", None, drafts) == drafts["qa"]
+
+
+def describe_apply_fix_set() -> None:
+    def it_sets_answer_fields_and_names_the_fix() -> None:
+        key = {"answer": "30 or 25", "required": ["30", "25"], "evidence": ["r1"]}
+        fixed = pipeline.apply_fix(key, {"set": {"answer": "25 months", "required": ["25"], "stale_forms": ["30"]}})
+        assert (fixed["answer"], fixed["required"], fixed["stale_forms"]) == ("25 months", ["25"], ["30"])
+        assert fixed["key_fixes"] == ["set"]
+
+    def it_refuses_a_field_outside_the_answer() -> None:
+        with pytest.raises(SystemExit, match="cannot set"):
+            pipeline.apply_fix({"evidence": []}, {"set": {"text": "a new question"}})

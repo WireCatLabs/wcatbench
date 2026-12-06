@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +18,7 @@ from wcatbench.datasets.memory_r3.questions.data import (
     answer_text,
     group_of,
     visible_text,
+    when,
 )
 
 from .common import config, load, result, set_keys, write
@@ -39,6 +40,8 @@ FRAME = re.compile(
     re.M,
 )
 WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+AMBIGUOUS_TIME = ("half ", "quarter ")
+ORDINAL = re.compile(r"\b(?:the )?(\d{1,2})(?:st|nd|rd|th)\b")
 
 
 def body_of(record: dict[str, Any]) -> str:
@@ -51,27 +54,46 @@ def body_of(record: dict[str, Any]) -> str:
 
 
 def spoken_forms(kind: str, item: Any) -> list[str]:
-    """How people say a date or time beside the record's own date: "Sat 3rd", "half 1", "quarter to 1". Only for the
-    evidence direction: outside the evidence such a form names nothing."""
+    """A date as people say it beside the record's own date: "Sat 3rd". Only for the evidence direction: outside the
+    evidence a weekday and a day name nothing. Spoken times ("half 1") are value forms (text.time_forms)."""
+    if kind != "date":
+        return []
     try:
-        if kind == "date":
-            day = datetime.fromisoformat(str(item)[:10])
-            weekday = WEEKDAYS[day.weekday()]
-            suffix = "th" if 10 <= day.day <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(day.day % 10, "th")
-            ordinal = f"{day.day}{suffix}"
-            return [f"{weekday[:3]} {ordinal}", f"{weekday} {ordinal}", f"{weekday} the {ordinal}"]
-        if kind == "time":
-            hour, minute = (int(p) for p in str(item)[:5].split(":"))
+        day = datetime.fromisoformat(str(item)[:10])
     except (TypeError, ValueError):
         return []
-    if kind != "time":
-        return []
-    twelve, after = hour % 12 or 12, (hour + 1) % 12 or 12
-    return {
-        30: [f"half {twelve}", f"half past {twelve}"],
-        15: [f"quarter past {twelve}"],
-        45: [f"quarter to {after}"],
-    }.get(minute, [])
+    weekday = WEEKDAYS[day.weekday()]
+    suffix = "th" if 10 <= day.day <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(day.day % 10, "th")
+    ordinal = f"{day.day}{suffix}"
+    return [f"{weekday[:3]} {ordinal}", f"{weekday} {ordinal}", f"{weekday} the {ordinal}"]
+
+
+def superseded_since(data: Round, fact: dict[str, Any]) -> datetime | None:
+    """When a superseded value stopped being current: the first record of the fact that replaced it. Amendment
+    2026-12-04 (lead): an old status said before then is history, not a leak; after it, it is presented as current."""
+    successor = fact.get("superseded_by")
+    if fact.get("status") != "superseded" or not successor:
+        return None
+    times = [when(data.records[r]) for r in data.records_by_fact.get(str(successor), []) if r in data.records]
+    return min(times) if times else None
+
+
+def bare_ordinal_holds(data: Round, rids: list[str], item: Any) -> bool:
+    """Amendment 2026-12-04 (round 10): "the 12th" in an evidence record holds the key date when the next 12th after
+    the record's own date, within 31 days, is that date."""
+    try:
+        want = date.fromisoformat(str(item)[:10])
+    except (TypeError, ValueError):
+        return False
+    for rid in rids:
+        record = data.records[rid]
+        sent = when(record).date()
+        for match in ORDINAL.finditer(text.norm(answer_text(record))):
+            day = int(match.group(1))
+            ahead = next((sent + timedelta(days=n) for n in range(32) if (sent + timedelta(days=n)).day == day), None)
+            if ahead == want:
+                return True
+    return False
 
 
 MARKUP = re.compile(
@@ -129,6 +151,19 @@ class Index:
         title, body = self.own(rid)
         return any(text.has_form(title, n) or text.has_form(body, n) for n in self.data.subject_names(subject))
 
+    def sentence_only(self, rid: str, kind: Any, forms: list[str]) -> bool:
+        """The value names nothing on its own here, so it counts only beside its subject: a status word or a date
+        (lead ruling), a person by first name or nickname only ("Carter has just joked"), or a time said only as
+        "half 7", which may be morning or evening (amendments 2026-12-04)."""
+        if kind in SENTENCE_LEVEL:
+            return True
+        if kind == "person":
+            return not self.own_holds(rid, forms[:1])
+        if kind == "time":
+            precise = [f for f in forms if not text.weak(f) and not f.startswith(AMBIGUOUS_TIME)]
+            return not self.own_holds(rid, precise)
+        return False
+
     def same_sentence(self, rid: str, subject: str, forms: list[str]) -> bool:
         """The subject's name and the value in one sentence, or both in the record's title."""
         names = self.data.subject_names(subject)
@@ -177,8 +212,17 @@ def a1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
     index = Index(data)
     problems: list[str] = []
     weak_hits: Counter[str] = Counter()
+    stale_hits: Counter[str] = Counter()
     checked = 0
+    asked = keyed_evidence(data)
     for fact in data.key_facts():
+        # Lead ruling 2026-12-04 (G8): a closed-world fact (free/busy) is answered from the calendar as a whole and
+        # has no evidence record by design; "free" in a note or document is not its value.
+        if fact.get("closed_world"):
+            continue
+        # Coordinator ruling 2026-12-05: once questions exist, a fact no question asks about misleads no one.
+        if asked and fact["fact"] not in asked:
+            continue
         checked += 1
         own = data.value_records(fact["fact"])
         elements = data.value_forms(fact)
@@ -192,18 +236,32 @@ def a1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
             items = raw if isinstance(raw, list) else [raw]
             for i, forms in enumerate(elements):
                 spoken = spoken_forms(str(value.get("type")), items[i]) if i < len(items) else []
-                if not any(text.holds(text.norm(t), [*forms, *spoken]) for t in said):
-                    problems.append(f"{fact['fact']}: no evidence record holds {forms[0]!r}")
-        allowed = chain_records(data, fact)
+                if any(text.holds(text.norm(t), [*forms, *spoken]) for t in said):
+                    continue
+                if value.get("type") == "date" and i < len(items) and bare_ordinal_holds(data, own, items[i]):
+                    continue
+                problems.append(f"{fact['fact']}: no evidence record holds {forms[0]!r}")
+        allowed = chain_records(data, fact) | asked.get(fact["fact"], set())
         for fid in data.related_facts(fact):
             other = data.facts[fid]
+            if other.get("closed_world"):
+                continue
             subject = str(other.get("subject"))
-            loose = (other.get("value") or {}).get("type") in SENTENCE_LEVEL
-            for forms in data.value_forms(other):
+            kind = (other.get("value") or {}).get("type")
+            items = data.value_forms(other)
+            since = superseded_since(data, other)
+            for forms in items:
                 strong = [f for f in forms if not text.weak(f)]
                 for rid in index.mentioning(subject) - allowed:
                     if strong and index.own_holds(rid, strong):
+                        if since and when(data.records[rid]) < since:
+                            stale_hits[fact["fact"]] += 1
+                            continue
                         firm = index.named(rid, subject)
+                        # Amendment 2026-12-04: one item of a list ("waterproof jacket") is not the list; it counts
+                        # at record level only with a second item beside it.
+                        single = len(items) > 1 and sum(index.own_holds(rid, f) for f in items) < 2
+                        loose = index.sentence_only(rid, kind, forms) or single
                         if (loose or not firm) and not index.same_sentence(rid, subject, strong):
                             weak_hits[fact["fact"]] += 1
                             continue
@@ -212,8 +270,21 @@ def a1(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
                         )
                     elif not strong and index.holds(rid, forms):
                         weak_hits[fact["fact"]] += 1
-    value = {"facts_checked": checked, "weak_value_hits_outside_evidence (reported)": sum(weak_hits.values())}
+    value = {
+        "facts_checked": checked,
+        "weak_value_hits_outside_evidence (reported)": sum(weak_hits.values()),
+        "stale_values_from_before_their_successor (reported)": sum(stale_hits.values()),
+    }
     return write(data, result("A1", not problems, 0, value, checked, problems))
+
+
+def keyed_evidence(data: Round) -> dict[str, set[str]]:
+    """Fact -> every record a question key lists as its evidence, a key fix's added records included."""
+    out: dict[str, set[str]] = {}
+    for key in question_keys(data):
+        if key.get("fact"):
+            out.setdefault(str(key["fact"]), set()).update(key.get("evidence") or [])
+    return out
 
 
 def question_keys(data: Round) -> list[dict[str, Any]]:
@@ -227,8 +298,9 @@ def a2(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
         return write(data, result("A2", False, 0, None, 0, [], skipped="no ledger yet"))
     index = Index(data)
     problems = []
+    asked = keyed_evidence(data)
     for fact in data.key_facts():
-        if fact.get("shape") not in SHAPES_WITH_TRAP:
+        if fact.get("shape") not in SHAPES_WITH_TRAP or (asked and fact["fact"] not in asked):
             continue
         others = [f for f in chain_records(data, fact) if f not in data.value_records(fact["fact"])]
         if not others:
@@ -236,12 +308,17 @@ def a2(size_dir: Path, sealed_dir: Path) -> dict[str, Any]:
     keys = question_keys(data)
     for key in keys:
         if key.get("answerable", True):
-            if key.get("v3_type") in (
-                "latest value after a correction",
-                "cancelled or moved",
-                "contradiction",
-                "document version",
-            ) and not key.get("traps"):
+            if (
+                key.get("v3_type")
+                in (
+                    "latest value after a correction",
+                    "cancelled or moved",
+                    "contradiction",
+                    "document version",
+                )
+                and not key.get("traps")
+                and "drop_stale" not in (key.get("key_fixes") or [])
+            ):
                 problems.append(f"{key['id']}: no trap")
             continue
         if not key.get("traps"):

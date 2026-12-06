@@ -147,6 +147,13 @@ def time_forms(value: str) -> list[str]:
     forms += [f"{twelve}:{minute:02d}{half}", f"{twelve}:{minute:02d} {half}", f"{twelve}.{minute:02d}{half}"]
     if minute == 0:
         forms += [f"{twelve}{half}", f"{twelve} {half}", f"{twelve} o'clock"]
+    # The writer states key times the way people do from round 10: "half 7", "quarter to 8".
+    after = (hour + 1) % 12 or 12
+    forms += {
+        30: [f"half {twelve}", f"half past {twelve}"],
+        15: [f"quarter past {twelve}"],
+        45: [f"quarter to {after}"],
+    }.get(minute, [])
     return list(dict.fromkeys(forms))
 
 

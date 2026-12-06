@@ -16,12 +16,11 @@ from typing import Any
 from wcatbench.datasets.archive_round import llm
 from wcatbench.datasets.archive_round.world import parse
 from wcatbench.datasets.memory_r3.questions import keys as qkeys
-from wcatbench.datasets.memory_r3.questions.data import Round
+from wcatbench.datasets.memory_r3.questions.data import AS_OF_LINE, Round
 
 FAMILY = {"dev": {"write": "codex", "audit": "claude"}, "heldout": {"write": "claude", "audit": "codex"}}
 MODELS = {"codex": "gpt-5.6-terra", "claude": "opus"}
 CODEX_EFFORT = "medium"
-AS_OF_LINE = "Today is Monday 30 November 2026, 09:30 in London."
 FACT_FIELDS = ("subject", "attribute", "value", "valid_from", "valid_to", "status")
 OTHER_FACTS = 8
 
@@ -35,11 +34,14 @@ FORM_RULES = """Forms:
 - dictation: one long run-on sentence with no punctuation, as speech-to-text writes it
 - vague: a loose fragment or two, unsure, half a thought ("that thing with the boiler guy... when was it")
 - sentence: one or two ordinary sentences
+Every question asks one thing: no second question, no "and was that settled" or "and is it still on" tacked on.
 Flags:
 - no_source: do not name the app, chat, mailbox, file or the kind of record
-- relative_date: place the time relative to today ("last month", "a couple of weeks ago", "in the spring")
+- relative_date: place the time relative to today so it points to one period only ("last month", "a couple of
+  weeks ago", "back in September", "about a year ago"). No seasons and no "last year" or "this year": today is late
+  autumn, so "last autumn" could be either one. A month name alone only within the last 11 months; older, add the
+  year ("September 2025")
 - judgement: ask for a judgement on top of the fact ("am I free", "is it on track", "should I chase")
-- two_asks: two questions in one, both about this fact or its arc
 - two_meaning: use the given word in the sense of this arc ("launch", say), not its other sense
 - typo, misremembered: ignore here; a later pass adds them"""
 

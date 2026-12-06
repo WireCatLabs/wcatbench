@@ -21,6 +21,7 @@ from wcatbench.datasets.memory_r3.questions import text
 DATA = Path("/home/leemour/.cache/wcat-bench2/data/v3")
 LONDON = ZoneInfo("Europe/London")
 AS_OF = datetime(2026, 11, 30, 9, 30, tzinfo=LONDON)
+AS_OF_LINE = "Today is Monday 30 November 2026, 09:30 in London."
 SPAN_START = datetime(2024, 12, 1, tzinfo=LONDON)
 # Roles that carry the fact's value; `asks` is the question half of a Q&A and holds no value.
 VALUE_ROLES = frozenset({"states", "implies", "answers", "corrects", "confirms", "contradicts"})

@@ -1,6 +1,8 @@
 """The question pipeline, one step per command (DESIGN §6, §7.2, G9-G10):
 
     pick      seeded arc partition and plan of both sets (writes sealed/partition.json)
+    reprofile after a corpus rewrite, on a copied root: same picks by fact id, profiles and evidence from the new
+              records (then build the keys again before gate, check_all B1 or A1)
     write     question writer per set (dev: Codex, held-out: Claude)
     errors    the third call: typos, speech-to-text errors, misremembering
     leak      answer-leak gate (IDEA-21): drop a question that holds its answer or that the other family answers
@@ -8,7 +10,8 @@
     gate      BM25 gate at a size, ranks before and after the error pass, rewrites up to 20 %
     audit     key audit by the other family at a size
     replace   draw spare items for questions the audit rejected (then write, errors, gate, audit again)
-    finalize  questions.json, key.json, keys.json (and variants.json for dev) in the v2 shape
+    finalize  questions.json, key.json, keys.json (and variants.json for dev) in the v2 shape; key-fixes.json in a
+              set's folder (drop, add_evidence, drop_stale per question) is applied to every key build
     seal      each held-out set's files mode 600, their sha256 in questions/<set>-seal.json
 
 Sets and sizes come from the checks config `question_sets`: dev in questions/dev/, every held-out set (batch 1,
@@ -22,6 +25,7 @@ from __future__ import annotations
 import hashlib
 import json
 import random
+import re
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -34,10 +38,12 @@ from wcatbench.datasets.memory_r3.questions import keys as qkeys
 from wcatbench.datasets.memory_r3.questions import leak as answer_leak
 from wcatbench.datasets.memory_r3.questions import picker, writer
 from wcatbench.datasets.memory_r3.questions import sets as qsets
-from wcatbench.datasets.memory_r3.questions.data import Round, size_dir
+from wcatbench.datasets.memory_r3.questions.data import DATA, Round, size_dir
 
 BATCH = 20
-AUDIT_WORKERS = 5
+# Lead 2026-12-04: 12 per family keeps the full write under about 1.5 h. A 429 stops the run (llm.BlockedError);
+# every reply is cached under raw/, so a rerun resumes where it stopped.
+AUDIT_WORKERS = 12
 
 
 def set_dir(root: Path, part: str) -> Path:
@@ -93,6 +99,45 @@ def pick(root: Path, seed: int, sizes: dict[str, dict[str, int]] | None = None) 
     return report
 
 
+def reprofile(root: Path) -> dict[str, Any]:
+    """After a corpus rewrite: each plan item keeps its pick (the fact id) and gets its profile, evidence included,
+    from the new records. Counts only; held-out ids that lost all evidence go to sealed/reprofile-lost.json (600)."""
+    if root.resolve() == DATA.resolve():
+        raise SystemExit(f"reprofile rewrites plans in place: run it on a copied root, not {DATA}")
+    data = round_data(root)
+    report: dict[str, Any] = {}
+    sealed_lost: dict[str, list[str]] = {}
+    for part in qsets.names():
+        path = set_dir(root, part) / "plan.json"
+        if not path.exists():
+            continue
+        plan = json.loads(path.read_text())
+        changed, lost, lures_lost = 0, [], 0
+        for item in plan["items"]:
+            if item.get("fact") is None:
+                lures = (item.get("unanswerable") or {}).get("lure_facts") or []
+                lures_lost += bool(lures) and not any(data.value_records(f) for f in lures)
+                continue
+            fact = data.facts.get(item["fact"])
+            profile = qkeys.profile(data, fact) if fact else {"evidence": []}
+            if profile["evidence"] != (item.get("profile") or {}).get("evidence"):
+                changed += 1
+            if not profile["evidence"]:
+                lost.append(str(item["id"]))
+            item["profile"] = profile
+        save(path, plan, sealed=private(part))
+        report[part] = {"items": len(plan["items"]), "new evidence": changed, "lost all evidence": len(lost)}
+        report[part]["unanswerable with every lure fact gone"] = lures_lost
+        if private(part):
+            sealed_lost[part] = lost
+        elif lost:
+            report[part]["lost ids"] = lost
+    if any(sealed_lost.values()):
+        save(root / "sealed" / "reprofile-lost.json", sealed_lost, sealed=True)
+        report["held-out lost ids"] = str(root / "sealed" / "reprofile-lost.json")
+    return report
+
+
 def items_of(root: Path, part: str) -> list[dict[str, Any]]:
     return list(load_json(set_dir(root, part) / "plan.json", {"items": []})["items"])
 
@@ -144,9 +189,41 @@ def errors(root: Path, part: str, caller: writer.Caller = writer.call) -> dict[s
             folder / "raw" / f"errors-{batch[0]['id']}.txt",
             caller,
         )
-        final |= {i["id"]: got.get(i["id"], drafts[i["id"]]) for i in batch}
+        batch_drafts = {i["id"]: drafts[i["id"]] for i in batch}
+        final |= {i["id"]: _own_rewrite(i["id"], got.get(i["id"]), batch_drafts) for i in batch}
     save(folder / "errors.json", final, private(part))
-    return {"set": part, "with_errors": len(needs), "final": len(final)}
+    double = sorted(
+        i["id"] for i in items if i["id"] in final and i["v3_type"] not in COMPOSITE and TWO_ASKS.search(final[i["id"]])
+    )
+    save(folder / "two-asks.json", double, private(part))
+    return {"set": part, "with_errors": len(needs), "final": len(final), "two_asks_rejected": len(double)}
+
+
+# One ask per question (lead 2026-12-04). A composite type's one key covers its whole ask, so it may join parts.
+COMPOSITE = {"list or aggregation", "multi-hop across sources"}
+TWO_ASKS = re.compile(
+    r"\?.*\w.*\?|\band (?:had|has|have|did|does|do|was|were|is|are|can|could|should|will|would|"
+    r"who|when|where|what|which|how|why)\b",
+    re.I,
+)
+
+
+def _words(text: str) -> set[str]:
+    return set(re.findall(r"[a-z]{4,}", text.lower()))
+
+
+def _overlap(a: str, b: str) -> float:
+    wa, wb = _words(a), _words(b)
+    return len(wa & wb) / max(1, len(wa | wb))
+
+
+def _own_rewrite(qid: str, got: str | None, drafts: dict[str, str]) -> str:
+    # The error pass once returned another item's question under this id (q77f0ae98 got q7f60eee4's), which paired a
+    # key with the wrong question. A rewrite closer to a sibling's draft than to its own is refused.
+    if not got:
+        return drafts[qid]
+    own = _overlap(got, drafts[qid])
+    return drafts[qid] if any(_overlap(got, d) > own for k, d in drafts.items() if k != qid) else got
 
 
 def _has_errors(item: dict[str, Any]) -> bool:
@@ -159,6 +236,14 @@ def build_keys(data: Round, root: Path, part: str) -> list[dict[str, Any]]:
     drafts: dict[str, str] = load_json(folder / "draft.json", {})
     final: dict[str, str] = load_json(folder / "errors.json", {})
     rejected = set(load_json(folder / "rejected.json", []))
+    # A question the answer-leak gate dropped leaves the keys even before `replace` lists it in rejected.json (G9:
+    # two dropped questions stayed in the export).
+    leaked = {base_id(q) for q, r in load_json(folder / "leaked.json", {}).items() if r.get("dropped")}
+    rejected |= {i["id"] for i in items_of(root, part) if base_id(i["id"]) in leaked}
+    double = {base_id(q) for q in load_json(folder / "two-asks.json", [])}
+    rejected |= {q for q in final if base_id(q) in double}
+    fixes: dict[str, dict[str, Any]] = load_json(folder / "key-fixes.json", {})
+    rejected |= {i["id"] for i in items_of(root, part) if (fixes.get(base_id(i["id"])) or {}).get("drop")}
     out = []
     for item in items_of(root, part):
         if item["id"] not in final or item["id"] in rejected:
@@ -171,8 +256,29 @@ def build_keys(data: Round, root: Path, part: str) -> list[dict[str, Any]]:
             "flags": item.get("flags"),
             "variant_of": item.get("variant_of"),
         }
-        out.append(key)
+        out.append(apply_fix(key, fixes.get(base_id(item["id"]))))
     return out
+
+
+def apply_fix(key: dict[str, Any], fix: dict[str, Any] | None) -> dict[str, Any]:
+    """Coordinator ruling 2026-12-05: after a corpus rewrite the keys are fixed, never the question text. A fix adds
+    records that state the same value as evidence, removes the stale forms when no record holds the old value, or
+    sets the answer fields where the dev key audit found the ledger value wrong."""
+    if not fix:
+        return key
+    if fix.get("add_evidence"):
+        key["evidence"] = [*key["evidence"], *(r for r in fix["add_evidence"] if r not in key["evidence"])]
+    if fix.get("drop_stale"):
+        key["stale_forms"], key["stale_kinds"] = [], []
+    unknown = set(fix.get("set") or {}) - SETTABLE
+    if unknown:
+        raise SystemExit(f"key-fixes: cannot set {sorted(unknown)}")
+    key |= fix.get("set") or {}
+    key["key_fixes"] = sorted(k for k in fix if k in ("add_evidence", "drop_stale", "set"))
+    return key
+
+
+SETTABLE = {"answer", "value_forms", "required", "stale_forms", "stale_kinds", "judge_rules"}
 
 
 def keep_dropped(root: Path, part: str, keys: list[dict[str, Any]]) -> None:
@@ -343,8 +449,13 @@ def audit(root: Path, part: str, size: str, caller: writer.Caller = writer.call)
     return totals
 
 
+def base_id(qid: str) -> str:
+    return qid.split("-", 1)[0]
+
+
 def replace(root: Path, part: str, seed: int) -> dict[str, Any]:
-    """Questions whose 1x audit found a real second answer, or that the answer-leak gate dropped, are rejected; a spare
+    """Questions whose 1x audit found a real second answer, that the answer-leak gate dropped, that ask two things
+    (the error pass's two-asks.json) or that a check flagged (flagged.json) are rejected; a spare
     fact of the same type, from a spare arc, takes each one's place in the plan (a held-out arc never lends a fact to
     dev, and the reverse)."""
     data = round_data(root)
@@ -353,13 +464,15 @@ def replace(root: Path, part: str, seed: int) -> dict[str, Any]:
     rejected = set(load_json(folder / "rejected.json", []))
     items = items_of(root, part)
     by_id = {i["id"]: i for i in items}
-    bad = [
-        q
-        for q, r in verdicts.items()
-        if r.get("problem") and not r.get("alternative_is_wrong") and q not in rejected and q in by_id
-    ]
     leaked = load_json(folder / "leaked.json", {})
-    bad += [q for q, r in leaked.items() if r.get("dropped") and q not in rejected and q in by_id and q not in bad]
+    # A flagged variant (-kw, -sent, -dict) rejects its whole question, which is replaced once: the plan lists each
+    # variant as an item, and replacing variants one by one gave one bad question up to four replacements.
+    flagged = {base_id(q) for q, r in verdicts.items() if r.get("problem") and not r.get("alternative_is_wrong")}
+    flagged |= {base_id(q) for q, r in leaked.items() if r.get("dropped")}
+    flagged |= {base_id(q) for q in load_json(folder / "two-asks.json", [])}
+    # Ids a check rejected (S1: a dev key that states a held-out value), as {"id": reason}.
+    flagged |= {base_id(q) for q in load_json(folder / "flagged.json", {})}
+    bad = [q for q in by_id if q == base_id(q) and q in flagged and q not in rejected]
     parts = load_json(root / "sealed" / "partition.json", {})
     used = {i.get("fact") for i in items}
     pool = [c for c in picker.candidates(data) if parts.get(c["arc"]) == "spare" and c["fact"] not in used]
@@ -368,7 +481,7 @@ def replace(root: Path, part: str, seed: int) -> dict[str, Any]:
     for qid in bad:
         old = by_id[qid]
         match = [c for c in pool if old["v3_type"] in c["types"] and c["domain"] == old.get("domain")]
-        rejected.add(qid)
+        rejected |= {q for q in by_id if base_id(q) == qid}
         if not match or old["v3_type"] == "unanswerable":
             continue
         cand = match[0]

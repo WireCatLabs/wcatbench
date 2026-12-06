@@ -55,17 +55,24 @@ def verdict(rows: dict[str, dict[str, Any]], rules: dict[str, Any]) -> dict[str,
             "rare_overlap": share(stage, lambda r: bool(r["rare"])),
         }
     post, pre = out["post"], out["pre"]
-    problems = []
+    failed: list[tuple[str, str]] = []
     if post["rank1"] > rules["max_rank1"]:
-        problems.append(f"rank 1 for {post['rank1']:.0%} of questions, above {rules['max_rank1']:.0%}")
+        failed.append(("rank1", f"rank 1 for {post['rank1']:.0%} of questions, above {rules['max_rank1']:.0%}"))
     if post["top5"] > rules["max_top5"]:
-        problems.append(f"top 5 for {post['top5']:.0%}, above {rules['max_top5']:.0%}")
+        failed.append(("top5", f"top 5 for {post['top5']:.0%}, above {rules['max_top5']:.0%}"))
     if pre["top5"] > rules["max_top5"]:
-        problems.append(
-            f"before the error pass, top 5 for {pre['top5']:.0%}: the error pass alone cannot pass the gate"
+        failed.append(
+            (
+                "top5 before the error pass",
+                f"before the error pass, top 5 for {pre['top5']:.0%}: the error pass alone cannot pass the gate",
+            )
         )
     if post["rare_overlap"] > rules["max_rare_overlap"]:
-        problems.append(f"rare-stem overlap in {post['rare_overlap']:.0%}, above {rules['max_rare_overlap']:.0%}")
+        failed.append(
+            ("rare overlap", f"rare-stem overlap in {post['rare_overlap']:.0%}, above {rules['max_rare_overlap']:.0%}")
+        )
+    problems = [text for _rule, text in failed]
+    out["failed_rules"] = [rule for rule, _text in failed]
     out["problems"] = problems
     out["pass"] = not problems
     return out
