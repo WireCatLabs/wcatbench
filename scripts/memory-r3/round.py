@@ -443,7 +443,7 @@ def stage_preflight(round_: r3.R3Round, rows: list[str], questions: list[str], a
             versions[name] = local_tool_version(rival.venv / "bin" / rival.cli).splitlines()[0]
         elif kind in ("archive", "memory-bank-src"):
             # The file rows' tools: their versions belong in the record as much as a CLI's (pilot review C7).
-            tools = {"rg": Path("/usr/bin/rg"), "jq": Path("/usr/bin/jq"), "python": r3.PYX / "bin" / "python"}
+            tools = {**r3.FILE_TOOLS, "python": r3.PYX / "bin" / "python"}
             versions[name] = "; ".join(local_tool_version(path).splitlines()[0] for path in tools.values())
             if kind == "memory-bank-src":
                 guide = round_.bank_root() / "AGENTS.md"

@@ -81,6 +81,7 @@ SHIMS = Path(os.environ.get("WCATBENCH_R3_SHIMS", str(TOOLS / "r3" / "shim")))
 # to read .docx and .xlsx (DESIGN 3, REV-7), and every row gets the same python (parity).
 PYX = Path(os.environ.get("WCATBENCH_R3_PYX", str(TOOLS / "r3" / "pyx")))
 PYX_INSIDE = "/opt/pyx"
+FILE_TOOLS = {"rg": Path("/usr/bin/rg"), "jq": Path("/usr/bin/jq")}
 RAW_INSIDE = "/work/raw"
 
 PROMPT_VERSION = "r3-1"

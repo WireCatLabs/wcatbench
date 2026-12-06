@@ -256,6 +256,12 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
     (pyx / "bin" / "python").write_text("#!/bin/sh\necho 'Python 3.14.2'\n")
     (pyx / "bin" / "python").chmod(0o755)
     monkeypatch.setattr(r3, "PYX", pyx)
+    file_tools = {"rg": pyx / "bin" / "rg", "jq": pyx / "bin" / "jq"}
+    (file_tools["rg"]).write_text("#!/bin/sh\necho 'ripgrep 14.1.1'\n")
+    (file_tools["jq"]).write_text("#!/bin/sh\necho 'jq-1.7.1'\n")
+    for tool in file_tools.values():
+        tool.chmod(0o755)
+    monkeypatch.setattr(r3, "FILE_TOOLS", file_tools)
     monkeypatch.setattr(r3, "LAUNCHER", tmp_path / "tools" / "launcher")
     monkeypatch.setattr(r3, "WCAT_BIN", tmp_path / "tools" / "bin")
     monkeypatch.setattr(r3.R3Round, "SHIM_DIR", tmp_path / "tools" / "shim")
@@ -1693,10 +1699,6 @@ def describe_dry_stage():
         assert preflight["corpus_md5"] == hashlib.md5(world["corpus"].read_bytes(), usedforsecurity=False).hexdigest()
         assert set(preflight["prompt_sha256"]) == {"ceiling", "gate-key", "gate-none"}
 
-    @pytest.mark.skipif(
-        not (Path("/usr/bin/rg").exists() and Path("/usr/bin/jq").exists()),
-        reason="the ceiling's rg and jq not installed",
-    )
     def it_refuses_prompt_drift_and_records_local_tool_versions(
         world: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ):
