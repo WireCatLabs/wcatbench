@@ -824,8 +824,21 @@ def describe_pilot_counts():
     def it_gives_the_pilot_gate_v3_counts_with_the_stop_recomputed():
         round_py = round_script()
         result = {"calls": {"memory": 9, "orientation": 6, "over_stop": True}, "r3": {"memory": 3, "orientation": 6}}
-        assert round_py.v3_calls(result)["calls"] == {"memory": 3, "orientation": 6, "over_stop": False}
-        assert round_py.v3_calls({"calls": {"memory": 1}}) == {"calls": {"memory": 1}}
+        assert round_py.v3_calls(result, r3.GUARD)["calls"] == {"memory": 3, "orientation": 6, "over_stop": False}
+        assert round_py.v3_calls({"calls": {"memory": 1}}, r3.GUARD) == {"calls": {"memory": 1}}
+
+    def it_holds_the_pilot_to_the_stages_own_stop_not_round_2s():
+        round_py = round_script()
+
+        def over(memory: int, stop: int) -> bool:
+            result = {"calls": {"over_stop": True}, "r3": {"memory": memory, "orientation": 1}}
+            return bool(round_py.v3_calls(result, stop)["calls"]["over_stop"])
+
+        assert r3.GUARD == 30
+        assert not over(12, r3.GUARD)
+        assert not over(30, r3.GUARD)
+        assert over(31, r3.GUARD)
+        assert over(6, r3.QUICK_STOP)
 
     def it_carries_the_wcat_stores_per_kind_check_into_the_tables(tmp_path: Path):
         round_py = round_script()
@@ -1008,7 +1021,7 @@ def describe_counts():
         # CALLS-1: `python3 - <<PY` reading memory files is free to the shim but a counted call in the transcript.
         round_py = round_script()
         result = {"calls": {"memory": 4, "over_stop": False}, "r3": {"memory": 11, "orientation": 0}}
-        scored = round_py.v3_calls(result)
+        scored = round_py.v3_calls(result, r3.QUICK_STOP)
         assert scored["calls"]["memory"] == 11
         assert scored["calls"]["over_stop"] is True
 

@@ -213,14 +213,14 @@ def wcat_reachable(round_: Any, row: str = "wcat-b") -> dict[str, Any] | None:
     return {k: data[k] for k in ("kinds", "chunks", "reachable_by_meaning", "landed", "gaps", "store") if k in data}
 
 
-def v3_calls(result: dict[str, Any]) -> dict[str, Any]:
+def v3_calls(result: dict[str, Any], stop: int) -> dict[str, Any]:
     """The pilot gate reads `calls`: give it v3's counts (refusals cost 0, guide reads are orientation), not round
-    2's, with the stop recomputed from them."""
+    2's, with the stop recomputed from them against the stage's own stop (round 2's 10 is pinned for v2 only)."""
     counts = result.get("r3")
     if not counts:
         return result
     memory, orientation = int(counts["memory"]), int(counts["orientation"])
-    over = memory + max(0, orientation - r2_calls.FREE_ORIENTATION) > r2_calls.HARD_STOP
+    over = memory + max(0, orientation - r2_calls.FREE_ORIENTATION) > stop
     calls = dict(result.get("calls") or {}) | {"memory": memory, "orientation": orientation, "over_stop": over}
     return result | {"calls": calls}
 
@@ -554,7 +554,7 @@ def stage(args: argparse.Namespace, agent_: Any = None, judge: Any = None) -> in
         pilot = setup_.pilot_record(
             folder,
             str(round_.dataset),
-            [v3_calls(r) for r in results],
+            [v3_calls(r, round_.stop) for r in results],
             verdicts,
             replies,
             answerable,
