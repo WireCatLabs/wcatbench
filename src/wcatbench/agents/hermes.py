@@ -81,6 +81,11 @@ class Tools:
     overlays: tuple[tuple[Path, str], ...] = ()
     # None: the jail shares the host network. A set: no network but the model's hosts and these (core/egress.py).
     egress: frozenset[str] | None = None
+    # Host devices and the /sys paths their drivers read (core/jail.py `devices`, `device_info`).
+    devices: tuple[str, ...] = ()
+    device_info: tuple[str, ...] = ()
+    # core/jail.py `runtime_dir`: a private XDG_RUNTIME_DIR for the session, or none.
+    runtime_dir: str = ""
 
 
 def interpreter_root(python: Path) -> Path:
@@ -191,6 +196,9 @@ class HermesAgent:
                 "PYTHONDONTWRITEBYTECODE": "1",
                 **tools.env,
             },
+            devices=tools.devices,
+            device_info=tools.device_info,
+            runtime_dir=tools.runtime_dir,
         )
 
     def session(self, prompt: str, workspace: Path, trial: Path, tools: Tools | None = None) -> SessionResult:
@@ -238,6 +246,7 @@ class HermesAgent:
             outcome = Outcome.ERROR
         after = trial / "hermes-home-after"
         self.collect(after)
+        settle_state(after / "state.db")
         usage = Usage(
             input_tokens=int(usage_raw.get("input_tokens") or 0),
             output_tokens=int(usage_raw.get("output_tokens") or 0),
@@ -276,6 +285,23 @@ def move(source: Path, target: Path) -> None:
             source.rmdir()
         else:
             shutil.move(str(source), str(target))
+
+
+def settle_state(database: Path) -> None:
+    """Apply a rollback journal Hermes left beside its state.db (an FTS rebuild cut short when the session ended).
+    Every later reader opens the db read-only, and SQLite must roll a hot journal back before any read, which a
+    read-only open cannot do ("attempt to write a readonly database"; unans-1 and heldout-1, 2026-12-06). The db
+    alone may also hold half-written pages, so the packed transcript needs the rollback too. Runs on the trial's
+    copy of the home, never on the live one."""
+    import sqlite3
+
+    if not database.with_name(database.name + "-journal").exists():
+        return
+    db = sqlite3.connect(database)
+    try:
+        db.execute("SELECT count(*) FROM sqlite_master").fetchall()
+    finally:
+        db.close()
 
 
 def transcript_text(after: Path) -> str:

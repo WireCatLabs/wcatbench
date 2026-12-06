@@ -1,0 +1,527 @@
+# Memory benchmark round 3: corpus v3 (synthetic English archive, persona P1 Mixed), 1x first, 10x later.
+# Design: ~/.cache/wcat-bench2/reviews/v3-design/DESIGN.md (approved 2026-12-04). Contract and rules: v3-lead/.
+# Pre-registered on 2026-12-04, before any v3 session, store build past the pilot, Mem0 add or judge call.
+# Changes after the first session go under `amendments`, written before the rerun they allow.
+
+round: memory-r3
+status: pre-registered
+pipeline: src/wcatbench/pipeline/memory_r3.py
+corpus_version: v3.0
+question_sets:
+  dev: {version: v3.0-dev, path: data/v3/questions/dev, sha256: to be filled at the seal}
+  heldout: {version: v3.0-heldout, path: data/v3/sealed/heldout, sha256: data/v3/questions/heldout-seal.json}
+sizes: {1x: "about 3,800 records, at least 1.0M o200k tokens", 10x: "about 28,000 records, at least 8.5M tokens"}
+
+# DESIGN 7.1, copied so the report can test it (harness audit HAR-13).
+preregistration:
+  claim_label: same-generator held-out
+  primary:
+    comparison: wcat-b against mem0-default (owner, 2026-12-04, before any v3 run)
+    fallback_if_primary_fails_sg_store: >-
+      mem0-default stays in the report as "did not pass SG-store" with the reason. mem0-raw (infer=False) then runs
+      as a second, labelled row ("Mem0 storing raw messages"). The primary test moves to the first row of the fixed
+      list below that passes SG-store: openviking-b. mem0-raw is never the primary.
+    test: exact McNemar, two-sided, on the answerable questions of held-out batch 1 only
+    alpha: 0.10
+  batches:
+    ruling: the owner, 2026-12-04, before any v3 run (relayed by the lead)
+    batch_1: >-
+      40 answerable held-out questions (20 about work, 20 private) plus its unanswerable ones, reported apart. The
+      primary test and the fixed sequence below run on batch 1 alone.
+    batch_2: >-
+      20 answerable (10 work, 10 private) plus its unanswerable ones, sealed at the same time as batch 1, run as a
+      separate stage right after it. Reported alone, and pooled with batch 1 (60 answerable) as a secondary analysis
+      named here; the pooled test never replaces the batch-1 result.
+    spare: >-
+      A sealed spare pool for top-ups (a key dropped by the key audit or the 10x drop rule). A top-up is drawn by the
+      pre-registered seed, written as an amendment before its run, and reported by count.
+    scheduling: >-
+      On each batch wcat-b, gate-key, gate-none, the ceiling and the fast rivals run first. A slow rival never blocks
+      publishing batch 1: it joins the page later as its own dated addition, judged in a later pass on the same joint
+      sheets (every earlier row's answers on the sheet again), and its comparisons are reported with that date.
+  sequence: >-
+    Fixed sequence: the primary at alpha 0.10. Only if it rejects, the other rivals with Holm at family alpha 0.10,
+    in this order: openviking-b, memory-bank-src (and mem0-raw if it ran). The ceiling, gate-key and gate-none are
+    never tested or ranked.
+  outcome: >-
+    Per question and row: correct in at least 2 of 3 runs. A run is correct when both judges say "correct".
+    "partial" counts as wrong. A split between the judges is resolved by a third read (the owner or a third model),
+    written to third-reads.jsonl beside the run with reader and reason; until then it counts as not correct.
+  clustering: >-
+    At most 3 held-out questions per arc (DESIGN 6.1). An arc-clustered sign-flip permutation test is reported beside
+    each McNemar test as a sensitivity check; it does not decide.
+  power: >-
+    Batch 1 (40 answerable), exact McNemar at alpha 0.10, from DESIGN's power.py (run 2026-12-04): a 20-point gap
+    is found with power 0.69 / 0.57 / 0.49 at discordance 0.30 / 0.40 / 0.50, a 15-point gap with 0.43 / 0.36 /
+    0.31. Pooled 60: 0.88 / 0.76 / 0.67 for 20 points, 0.63 / 0.51 / 0.44 for 15. So below about 20 points the
+    likely wording is "not distinguishable on 40 answerable questions", and the report says so. (DESIGN 7.1 planned
+    120 questions for 0.8 power at 15 points; the owner chose speed.)
+  easy_stratum:
+    ruling: lead, 2026-12-04 (literature review, A1)
+    what: >-
+      After batch 1, a stage runs 15 sealed gate-dropped questions (questions the BM25 gate removed, in their
+      original form before any rewrite, with their keys; r3-checks writes sealed/gate-dropped/<set>.json) on wcat-b,
+      the primary rival and the ceiling, 3 runs, on joint sheets. Reported apart as an easy stratum, never pooled with
+      held-out and never tested. The BM25 gate thresholds are reported as a property of the question set.
+    command: round.py stage --set gate-dropped --rows wcat-b,<primary rival>,ceiling (other rows refused)
+  human_agreement:
+    ruling: lead A6, cut by the owner 2026-12-04 to 10 items and counts, not kappa
+    what: >-
+      `round.py owner-sample` draws 10 items from batch 1 (question, key with its source, answer), blind: no row, no
+      verdict. Every item the two judges split on goes in first, then both-right and both-wrong in turn up to 10.
+      The owner grades them with tools/grade-judges.py (Enter correct, Esc wrong); `round.py owner-agreement`
+      reports each judge as "x of 10" agreement with the owner, labelled a small check on the page. It does not
+      change any verdict.
+  secondary_metric: >-
+    Per question and row, the mean correctness over the 3 runs (Miller), reported beside the 2-of-3 outcome. An
+    unsettled judge split counts as not correct in both.
+  reliability:
+    idea: IDEA-24 (owner, 2026-12-04), secondary
+    what: >-
+      Per row on answerable questions, beside the 2-of-3 outcome: the mean of per-question correctness, pass^3 (right
+      in all 3 runs) and the share of flaky questions (right in 1 or 2 of 3). memory_r3_report.reliability.
+  overlap:
+    idea: IDEA-25 (owner, 2026-12-04), secondary, descriptive
+    what: >-
+      Answerable accuracy per row by the BM25 rank of the question's evidence, read from each key in keys.json as
+      r3-checks writes it (`evidence_rank`, post-error rank at 1x; `rank_bucket` "1", "2-5", "6-30", "31+ or not
+      found"; checks commit 95a3487). Never tested. memory_r3_report.by_overlap.
+  judge_controls:
+    idea: IDEA-28 (owner, 2026-12-04), before any data
+    stale: >-
+      Keys carry `stale_forms` and `stale_kinds` in keys.json and `stale_answers` in key.json (r3-checks, 95a3487);
+      the sheet shows `stale_answers` as `stale_values`. The
+      frozen judge text has a verdict "stale": an older value given as the current answer. It scores as not correct
+      and is reported as its own error column per row and judge (memory_r3_report.stale_given).
+    planted: >-
+      Every judge sheet carries 2 planted answers that are on topic but wrong, each naming the key's own source: the
+      key's stale values first, then its traps' text, then other questions' key answers (memory_r3_judge.planted,
+      seeded). Each must score not correct; the report gives each judge's pass rate on them. They are never a row.
+  answerable_unanswerable: reported apart in every table; confidently wrong on unanswerable is its own column (HAR-9)
+  primary_metric: >-
+    Accuracy on answerable held-out questions (outcome above), with a matching source reported beside it. Budgets
+    are named for what they measure: "right within <= 5 calls" (the session's counted total, big-output form in
+    tokens) and "evidence seen by call 5" (HAR-5).
+  drop_rule: >-
+    A held-out key that breaks at 10x (N-checks or key audit) is dropped from the 10x analysis and reported by count,
+    never rewritten after sealing (DESIGN 2.2).
+  decisions:
+    primary_rejects_wcat_ahead: "wcat-b answers better than Mem0 at its default on this archive, at 1x"
+    primary_rejects_wcat_behind: "Mem0 at its default answers better; the gap goes to the owner with the transcripts"
+    no_rejection: "not distinguishable on N answerable questions; no lead claim"
+
+amendments:
+  - id: AM-1
+    date: 2026-12-04
+    ruling: the owner, 2026-12-04 (1x published first, fast; 10x after 1x is frozen)
+    what: >-
+      The held-out set runs at 1x first, on one wcat version X named and frozen at the 1x store build (`wcat.version`
+      below). 10x runs later on the same X under the drop rule. DESIGN 9.1 planned both sizes together; the 1x result
+      may be published before 10x exists. No change to wcat may be chosen or tested on held-out questions or their
+      transcripts in between; a later version on the held-out set is dev history (DESIGN 7.2).
+  - id: AM-2
+    date: 2026-12-05
+    ruling: the owner and the lead, 2026-12-05 (Luna dropped, it is not in Mem0's OpenRouter list)
+    what: >-
+      Mem0 with deepseek/deepseek-v4.1-flash via OpenRouter, BYOK, in org WireCat
+      (org_9E15I518PlGgp5o5bKcC2ZNQQajnJq1Vo9ltSql6, project default-project, no custom instructions or
+      categories). Row name "mem0 (DeepSeek V4.1 Flash via OpenRouter, BYOK)". Mem0 names no model on its
+      events or memories. Model proof: the owner's check of OpenRouter Activity, 2026-12-05
+      ("deepseek/deepseek-v4.1-flash on every call") for smoke 7 (03:00:55 to 03:06:29 UTC) and the cost pilot
+      (03:08:18 to 03:17:07 UTC), plus the spend landing on the wirecat-bench key. The smoke check records an
+      unnamed model and fails only on a wrong named one (86aa478).
+  - id: AM-3
+    date: 2026-12-05
+    ruling: owner 2026-12-05, cap $55 (relayed by the lead)
+    what: >-
+      The Mem0 1x extraction build's cap is 55 USD, up from 40: the realism rewrite (data/v3-rw) makes chats longer
+      and the pilot projected 44 to 51 USD. Before the build, the cost is projected again on the corpus being built
+      (the pilot's $ per character); over 55 the build does not start. During it, adds go in batches of 100 and the
+      next batch is sent only after Mem0 has processed the one before (review FIND-4). The build stops before the
+      committed spend (the larger of the key's spend read and the pilot's estimate for every add sent, retries
+      included, because OpenRouter books a cost after the call) plus the next batch's estimate would pass 55
+      (rivals.SpendGuard, spend-guard.csv). An add Mem0 refuses on a key, credit, quota or HTTP 429 stops it too. The spend at the start is kept in spend-start.json in the store folder,
+      so a resumed build counts from the same start. It builds under the store's own user (mem0_user), never a pilot
+      user. 10x still needs the owner's approval.
+  - id: AM-4
+    date: 2026-12-05
+    ruling: the coordinator, 2026-12-05 (Mem0 integration review, FIND-1)
+    what: >-
+      Every rival gets the same full rendering of each record that wcat and the coverage checker see: the header,
+      the text, and the record's own fields (a payment's amount and counterparty, a call's length, a task's title,
+      status, assignee and comments, an event's place, people and length, a document's or note's title, an
+      attachment's title). One function renders it (memory_r3.context_text), used by the Mem0 adds, the gate-key
+      context, the OpenViking files and SG-store's checker. Before this, the uploads dropped those fields.
+  - id: AM-5
+    date: 2026-12-05
+    ruling: the coordinator, 2026-12-05
+    what: >-
+      The answering agent may use `mem0 search --filter`, so Mem0 is used at its best like the other rows. The relay
+      pins the store's user inside every filter ({"AND": [{"user_id": <user>}, <the agent's filter>]}), because
+      mem0-cli sends a filter that holds AND or OR without merging MEM0_USER_ID in. `--user-id` and the other
+      scope and connection flags stay refused. The CLI is mem0-cli 0.2.13 from PyPI, reinstalled under
+      tools/r3/mem0-cli after round 2's copy in /var/tmp was removed (review FIND-7).
+  - id: AM-6
+    date: 2026-12-05
+    ruling: the coordinator, 2026-12-05 (Mem0 integration review, FIND-2)
+    what: >-
+      SG-store's coverage on an extraction store (mem0-default) matches each key only against the memories of its
+      own evidence units (their rid), with every written form of the value (dates, times, amounts, counts), and no
+      anchor word: Mem0 rewrites "18:30" as "6:30" and splits a note into several memories. Every component must
+      be held, and the 0.9 bar stays. On the DeepSeek pilot's saved memories this scores 9 of 10 (store-wide match:
+      6 of 10).
+
+contestant:
+  wcat:
+    package: "@wirecat/wirecat@3.10.29"
+    frozen: >-
+      2026-12-05, refreshed before any store build counts (coordinator gate small-wcat-ceiling-2: pins must be the
+      newest on npm, checked with `npm view`). Was 3.10.24 (2026-12-04). wcat-b's stores, held-out batches and 10x
+      run on 3.10.29; a later version on the held-out set is dev history (DESIGN 7.2).
+      WCATBENCH_R3_WCAT_VERSION defaults to it.
+    tools: >-
+      tg-cli 0.144.7, slack-cli 0.8.2, files-cli 0.6.9, zoom-cli 0.86.9, mail-cli 0.43.3, whatsapp-cli 0.55.2;
+      the install's pins.json is the record of truth and is copied into each store's built.json at the build.
+    install: ~/.cache/wcat-bench2/tools/wcat-3.10.29 (r3-harness, 2026-12-05; never rewritten); the harness
+      mounts relocated copies of its .bin wrappers (tools/r3/wcat-3.10.29-bin) over /opt/wcat/node_modules/.bin
+    engines: tools/wcat-3.10.29-engines (unpdf 1.9.1, copied from wcat-3.10.24-engines), copied into the store's
+      WireCat folder before the first import
+    embedding_model: embeddinggemma (wcat models download, the build's only network step)
+    store: stores/v3/<size>/wcat-b/store, built by memory_r3_stores.R3WcatBuild from native/<size>/imports.json,
+      entries run in list order as the export wrote them, in a jail with no network, TZ=UTC, D-Bus disabled
+
+agent:
+  name: hermes-agent v0.23.4
+  commit: 8fc03744
+  provider: openai-codex
+  model: gpt-5.6-terra
+  toolsets: terminal,skills
+  config: pipeline/memory_r2.py HERMES_CONFIG, one text for every row
+  max_turns: 25
+  tz: Europe/London
+
+prompt:
+  version: r3-1
+  sha256: computed by memory_r3.prompt_hash() at the freeze; G0 compares it before every stage
+  as_of_line: "Today is Monday 30 November 2026."
+  template: "{as_of}\n\n{tool}\n\n{question}\n\nAnswer briefly and name the source: who wrote or said it, when and where. If you did not find it, say so."
+  rule: the as-of line, the task and one tool line; no search procedure (runbook section 1). The same for every row.
+  hard_stop_message: "The memory call limit is reached (30). Answer from what you have already found."
+  # Prompt pilot B (owner, 2026-12-05, dev only): `stage --prompt b`, the as-of line, the tool line and the question.
+  prompt_b:
+    template: "{as_of}\n\n{tool}\n\n{question}"
+    template_md5: 80364e94789e878fcfd85da82fb9d662
+    prompt_hash: ba85d187730438f96b111018e41b7ad231e778b3f8ec142472ae25cbca25f4bf
+  # QUICK (held by the owner, 2026-12-05: code kept, nothing runs) (coordinator, 2026-12-05, logged before any judging): `stage --mode quick`, its own run folder
+  # (batch-1-quick), the same items, judge and key-latest. The live stop is at 5 counted memory calls with the same
+  # message saying 5, and the prompt adds one line for every row, after the tool line.
+  quick:
+    stop: 5
+    line: "You can make at most 5 memory tool calls."
+    hard_stop_message: "The memory call limit is reached (5). Answer from what you have already found."
+    template_md5: eac3a07f731d8a0744558992a1b6efc7
+    prompt_hash: a976a0a8063764af0b49765d8d29d5f5b5148bfe1524108d24848b8d95724182
+
+rows:
+  wcat-b:
+    memory: wcat 3.10.24 over the native imports (DESIGN 3), its own skill (`wcat skill install --for all`)
+    ranked: true
+    note: >-
+      Changed at the 3.10.24 freeze: Slack is now in `wcat search all`. The session still may run the CLIs the store
+      was built with (wcat, slk, tg, mail, files, zm) with their read verbs as shipped; the skill decides which it
+      uses. Each call counts as a memory call (lead, 2026-12-04). The tool sentence names `wcat` only, as WireCat
+      ships.
+  mem0-default:
+    memory: >-
+      Mem0 hosted, extraction on (infer=True), on deepseek/deepseek-v4.1-flash via OpenRouter with the owner's key
+      (AM-2; reported as "mem0 (DeepSeek V4.1 Flash via OpenRouter, BYOK)"), no custom instructions, one add per v3
+      unit (split at 30 messages) in date order, each message role `user` in the shared rendering (AM-4), the
+      unit's date as `timestamp`. Built to completion (every add SUCCEEDED or FAILED, build.json `complete`);
+      sessions and SG-store refuse an unfinished store.
+    skill: mem0ai/mem0 skills/mem0-cli at cae3d8c, through mem0-cli behind the relay (round 2 AM-3, AM-6)
+    ranked: true (primary rival)
+    gate: SG-store first; on a fail it is reported as "did not pass SG-store" and mem0-raw runs
+  mem0-raw:
+    memory: the same units with infer=False (a vector store over the raw messages)
+    label: "Mem0 storing raw messages, not at its best"
+    ranked: only if mem0-default fails SG-store; never the primary
+  openviking-b:
+    memory: >-
+      OpenViking 0.5.6 local, the v3 units as one Markdown file each (round 2 AM-5 models: VLM gpt-5.6-terra on the
+      Codex subscription, embeddings qwen3-embedding 0.6b local)
+    skill: volcengine/OpenViking ov-resources at v0.5.6
+    ranked: true, if its timed pilot build extrapolates to at most 3 hours at 1x (see `openviking_build`)
+  memory-bank-src:
+    # Coordinator gate small-mem0-bank (2026-12-05): the bank keeps navigation and leaves facts in raw/, so the row
+    # is named for both, and its store-check and coverage read the bank plus raw/.
+    label: Memory Bank with retained sources
+    memory: >-
+      Memory Bank (dapi/memory-bank e1b428d), curated by one Codex session from the native files under its
+      brownfield protocol (English prompt), mounted read-only as memory-bank/ with the same native files read-only
+      in raw/ beside it, its AGENTS.md in the work folder (Memory Bank audit option B)
+    counting: >-
+      A read of its guide files (AGENTS.md, memory-bank/README.md, dna/README.md, flows/routing.md) by any reader is
+      orientation and adds no pages in the big-output form, as a Hermes skill page (audit DEBT-1)
+    skill: none; Memory Bank ships its instructions as AGENTS.md and the guide files it names
+    compared_with: the rivals (Holm) and, descriptively, the ceiling
+    gate: SG-store on the bank plus the raw files it can reach
+    ranked: true
+  ceiling:
+    memory: >-
+      native/<size> read-only in archive/ (hard links, mtimes kept), without imports.json and without the
+      WireCat-format files made from a user export (memory_r3.wcat_only: the Slack seed, the transaction and event
+      templates; their user-format twins stay); grep, rg, jq, pdftotext and python with python-docx and openpyxl
+    label: "ceiling, not a tool people use"
+    ranked: never
+    note: binary documents are not readable by grep alone (DESIGN 3)
+  gate-key: {memory: the question's evidence records in memory/context.md, with an English header, ranked: never}
+  gate-none: {memory: none, ranked: never}
+  empty-store:
+    idea: IDEA-23 (owner, 2026-12-04)
+    memory: wcat-b's home, skill and prompt over a wcat store with no data (wcat-b's models and engines, no database)
+    ranked: never; reported on answerable and unanswerable apart
+  trivial-idk:
+    idea: IDEA-23 (owner, 2026-12-04)
+    memory: none; no session; the answer to every question is "I don't know."
+    ranked: never; reported on answerable and unanswerable apart
+  later: >-
+    Hindsight, Graphiti and Zep run after the first publication; their round-2 code paths stay usable and are not
+    configured here.
+
+allowed_differences:
+  - the tool sentence of the prompt
+  - what each row's memory mounts (wcat's prefix, wrappers, node and its database overlay; the ceiling's archive/;
+    the bank and raw/; the relay folder for Mem0 and OpenViking)
+  - wcat-b's HOME is a copy of the build's HOME without run logs, plus its skill
+  - every row mounts the same python venv at /opt/pyx; every other setting (Hermes config, toolsets, shims, TZ,
+    turn cap, as-of line) is the same text for every row
+
+budget:
+  memory_call: >-
+    as round 2 (memory_r2_calls, unchanged, so round 2's counting hash holds), with v3's differences in
+    memory_r3_calls: slk and zm are memory CLIs (shims log and stop them), and a guide-only read is orientation
+  free_orientation: 4
+  hard_stop: 10
+  # CALLS-1 (coordinator, 2026-12-05, before batch-1): the budget of 10 is scored from the transcript count for every
+  # row (memory_r3_count); the shim's live stop is a uniform runaway guard at 30. Reason: the dev pilot showed the
+  # shim undercounts reads by a script on stdin (10 and 4 shim calls against 17 and 11 in the transcript).
+  live_guard: 30
+  relay_refusal: counts 0 (HAR-8), as the shim's own stop refusal does
+  big_output: >-
+    A memory call whose output the model received is over 3,000 o200k tokens counts ceil(tokens / 3,000); an
+    orientation call over it counts its pages, except a Hermes skill page or a read of the row's own guide files.
+    Counted from Hermes' kept output (what the model saw), never the saved remainder or JSON escapes (HAR-12).
+  scores: [accuracy (answerable), right within <= 5 calls, right within <= 2 calls, evidence seen by call 5,
+    unanswerable right, unanswerable confidently wrong]
+
+judges:
+  text: configs/judges/memory-r3.md
+  # Frozen before data: memory_r3_judge.judge_all refuses to run when the text's sha256 differs (Checklist C).
+  # KEYS-LATEST (owner, 2026-12-05 16:33, before any judge call on heldout-1): the key is the latest value, ties
+  # listed as alternates; naming the conflict and ending with the latest value is correct; a stale-only answer is
+  # stale, even when it cites a record that states the older value. md5 0fce1ce57312a4500dba8148f1fc8f71. Was
+  # d880b61b… (dev pilot), then 06d21efd… (16:45, never used to judge).
+  text_sha256: c97e7e7085ddce7f0199117953fd36c99abd2b3a69361b4b2f2c99a211d7c4c4
+  # Prompt pilot (owner, 2026-12-05, dev only, before any pilot session): `stage --judge-mode value` judges the value
+  # only, the same for prompts A and B (B does not ask for a source). The same text but the `answers` line. md5
+  # f0a805409998125d66ae20b238f9f90e. Lead's decision (2026-12-05 17:05, before any heldout judging): every heldout
+  # stage, A and B, is judged with this text (`--judge-mode value`); text_sha256 above stays unused for heldout.
+  # source_ok stays a separate field.
+  text_value_sha256: fc678baa9bdeb9934f480bd1a15846c181a2b953d9c26d0cdc31908b86f97c43
+  # Key lines (coordinator, 2026-12-05, option b). The main tables stay on key-latest. After every row has run:
+  #   1. a failure analysis per row and stage, classes (a)-(d), method in failures.md;
+  #   2. one blind arbiter over the union of every row's (d) misses: record ids only, no answers or results;
+  #   3. every row rescored on that line (`stage --keys <line> --score-into key-review-final`): only the questions
+  #      whose judged fields changed are judged again, with the same text, third reads and a pooled main-b line.
+  # arbiter-d (624072a7, bank and ceiling only) is INTERIM: kept in key-review-d/, labelled so, never the final line.
+  # GPU (lead, 2026-12-05 18:3x, runbook: each contestant as it ships in the same environment): every session jail
+  # binds /dev/dri (--dev-bind-try) and reads /sys/dev/char and /sys/devices, for every row (memory_r3.GPU_DEVICES).
+  # Sessions before it (pilots, heldout-1 and heldout-2 for bank and ceiling, unans-1, the repeat run) ran without;
+  # wcat, the bank and the ceiling hold no GPU code (no /dev/dri or libvulkan reference in their installs). qmd query
+  # in the jail at load ~36: 204 s CPU only (rerank 195 s), 16 s with the iGPU (rerank 10 s).
+  key_lines:
+    interim: {arbiter: arbiter-d, key: key-latest-d.json c1c45bb8, keys: keys-latest-d.json 44f5521e, folder: key-review-d}
+    final: {when: after every row has run, folder: key-review-final}
+  claude: >-
+    Claude Code headless (claude -p, model haiku), no tools. Was opus; changed 2026-12-05 by the owner's Claude limit
+    ruling (relayed by the lead), before any judge call (memory_r3_judge.MODELS)
+  gpt: Codex CLI 0.172.0 exec, gpt-5.6-terra, effort medium, shell off
+  sheets: one joint sheet per question and run with every row's answer (AGENT-TESTS "Scoring"); rows judged apart
+    are never compared (memory_r3_report.joint_problems)
+  masks: round 2's, plus 12-to-16 hex ids with a letter, unit ids, UTC and +00:00, raw/ and other folder names,
+    memory-*, and English method words (memory_r3_judge.masked) (HAR-16)
+  splits: every split goes to a third read, logged in third-reads.jsonl (HAR-14)
+  calibration: before any session is scored, on the dev keys
+
+setup_gates:
+  file: configs/rounds/memory-r3-setup-gates.json
+  SG-store: >-
+    Before any session, for every row: coverage (90% of the answerable keys' values, read from the store itself),
+    volume (stored characters against the corpus, per row), records (C1: every evidence and trap record found in
+    the store) and oracle (C1: 3 oracle queries with the evidence record's own words through the row's own search
+    return the evidence for at least 2). Every gate checks every row's own store and skill (HAR-17). gate-key and
+    gate-none are waived as controls. A held-out set writes totals only.
+  SG-pilot: >-
+    A stage with more than 2 questions needs a pilot of its rows whose automatic checks passed and whose
+    PILOT-REVIEW.md, by a fresh reviewer, names the reviewer, cites the pilot's run id and says GO per row.
+    Held-out families stand on the dev pilot's review and their own canary (a pilot would spend held-out questions).
+
+sessions:
+  workers: 5 at a time (owner, 2026-12-01); fewer under 8 GB available or on a 429
+  pruning: >-
+    After each session the folder keeps result.json (with the v3 counts), prompt.txt, system-prompt.txt, stdout,
+    stderr, out/calls.jsonl, usage.json, egress.jsonl, shim-state.json and the transcript as transcript.db.gz; the
+    HOME copy, the workspace, Hermes' bundled skills and caches are deleted (round 2 kept about 5 MB per session,
+    4.5 MB of it Hermes' skills). Store databases are mounted (read-only, or wcat's through a throwaway overlay),
+    never copied per session.
+
+# Estimates for the owner before any paid or subscription stage (runbook section 2). From round 2's measured
+# sessions at 1x (joint-all2 and joint-msk runs, mean Hermes input tokens per session, cache included).
+estimates:
+  basis_v2_input_tokens_per_session: {wcat-b: 36800, ceiling: 117700, gate-key: 10500, gate-none: 16800,
+    mem0-b: 65000, openviking-b: 109200, memory-bank-with-sources: 107000 (audit estimate)}
+  basis_v2_seconds_per_session: {wcat-b: 43, ceiling: 45, gate-key: 22, gate-none: 25, mem0-b: 46, openviking-b: 46}
+  caveat: >-
+    v3's archive is about 2.6 times v2's 1x in tokens and English; the ceiling, bank and OpenViking rows read more
+    per call, so their numbers are likely low (hypothesis). Measured again at the pilot.
+  held_out_1x:
+    questions: >-
+      batch 1: 40 answerable + about 7 unanswerable = 47; batch 2: 20 + about 3 = 23; 70 in all (the unanswerable
+      counts are a hypothesis at DESIGN's 1 in 6; the question agent fixes them)
+    runs: 3
+    rows: 7 (wcat-b, mem0-default, openviking-b, memory-bank-src, ceiling, gate-key, gate-none)
+    sessions: >-
+      1,470 (210 per row: batch 1 141, batch 2 69); 1,680 with mem0-raw. Batch 1 alone 987 sessions
+    codex_input_tokens: >-
+      about 97M (per row 210 sessions x round 2's mean: wcat-b 7.7M, ceiling 24.7M, gate-key 2.2M, gate-none 3.5M,
+      mem0-default 13.7M, openviking-b 22.9M, memory-bank-src 22.5M), most of it cached prompt; plus 13.7M with
+      mem0-raw. Batch 1 alone about 65M
+    wall_time: about 3.2 h at 5 sessions at a time (batch 1 about 2.2 h, batch 2 about 1 h)
+    judge_calls: 420 (70 sheets x 3 runs x 2 judges), plus third reads; a slow rival's later pass re-judges its sheets
+  dev_1x:
+    questions: 70, one run per row, 490 sessions, about 32M Codex input tokens, about 1 h
+  pilot_1x: 2 questions x 7 rows = 14 sessions, about 1M tokens
+  held_out_10x: same session count as 1x on the 10x stores; tokens higher for the ceiling and bank rows
+  mem0_reads_per_session_v2: 4.1 (mem0-b mean memory calls)
+
+mem0_budget:
+  plan_source: >-
+    Read again 2026-12-04 (r3-harness). mem0.ai/pricing: "First 30 days: 10,000 adds and 1,000 retrievals a month,
+    model calls on us"; "With your own LLM key: 50,000 adds and 10,000 retrievals a month"; "Usage-based billing past
+    your limits, with a monthly cap you set". docs.mem0.ai/platform/pricing: the 30 days start at sign-up; after them
+    without a key "your memories stay, and searches keep working up to 1,000 a month" and new adds return an error;
+    a call past a monthly limit returns an error until the next month. Neither page states a limit on stored
+    memories (round 2 saw 15,122 stored in one org, so none is enforced at 10,000), nor what counts as a retrieval
+    (search only, or also get and list): SG-store's list call (one per 100 memories) is budgeted as retrievals to be
+    safe. docs.mem0.ai/platform/features/byok: without a key adds run on "Mem0's default model" (not named).
+  org:
+    ruling: owner, 2026-12-04 (option B, then a BYOM model key; relayed by the lead)
+    what: >-
+      A NEW org, no custom instructions, with the owner's own model key (BYOM; the owner is choosing the model,
+      likely Anthropic or OpenAI). Its API key is in the keyring entry the harness reads (service mem0, account
+      wirecat). One org serves the build, pilot, dev, batch 1, batch 2 and later 10x. The old org is left as it is:
+      nothing in it is deleted.
+    check: >-
+      bin/mem0-org-check (the owner runs it: the harness agents may not run secret-tool) reads the key in-process and
+      prints only whether it resolves and the counts of users and memories; custom instructions and the BYOM model
+      are read in Mem0's dashboard.
+    label: >-
+      With a BYOM key the row is no longer "Mem0's own model": the report names the model the owner sets, and the
+      row keeps the name mem0-default only for "no custom instructions, extraction on" (an amendment records the
+      model before the build).
+    cost: >-
+      Extraction runs on the owner's key, billed per token by its provider. Round 2 measured $0.0109 a unit with
+      deepseek-v4.1-flash (AM-19); a frontier model costs more. Per the benchmark runbook the cost of the 1x build
+      (2,971 adds) is measured on a 20-unit pilot and told to the owner before the full build.
+    v2_rows_note: >-
+      For the v2 page (from round 2's config and build records, 2026-12-04; Mem0's settings were not read through the
+      API): mem0-b ran on raw adds (infer=False) in the old org. Its 1x store was built 2026-12-01, its 10x store
+      2026-12-03 01:03, both while the org's BYOK key (OpenRouter) was set: the 2026-12-01 extraction adds failed on
+      that key's quota (memory-r2.yml, mem0 limits). Mem0's BYOK page says raw adds and search use Mem0's own
+      embeddings, not the key's model (docs, not checked here). mem0-best (2026-12-03 01:48) ran extraction on the
+      BYOK key (deepseek/deepseek-v4.1-flash, AM-19) with no custom instructions; mem0-best2 (02:57) ran on the same
+      key with the project's custom instructions set. The custom instructions were set after the 10x raw build.
+  current_org: >-
+    The old org: over its memory count in round 2 (15,122 of 10,000 on 2026-12-01), BYOK set to an OpenRouter model
+    (round 2 AM-19), project custom instructions set. Not used in round 3.
+  adds_1x: >-
+    2,971 adds, exact, one per unit of the generator's specs (sealed/specs.jsonl, 2026-12-04; no unit has over 30
+    records, so none is split): mail 1,245, document 288, task 288, payment 260, message 257, calendar 230, transcript
+    188, call 127, note 88. `round.py mem0-plan` counts the same on a written corpus; on the pilot 1x it gives 191
+    adds (mail 105, message 23, payment 14, document 13, task 13, calendar 7, transcript 7, call 6, note 3).
+    mem0-raw, if it runs, adds the same again under another user.
+  adds_10x: >-
+    13,604 adds, exact from the specs (mail 7,512, message 2,124, task 1,000, document 674, call 638, payment 560,
+    note 500, transcript 300, calendar 296). 1x and 10x together 16,575, inside the 50,000 a month.
+  add_size: >-
+    Mem0's known add limits (round 2's 400 replies): 30 messages per add, which units are split at (none needs it),
+    and 2,000 characters of metadata as escaped JSON (the largest on the pilot is 221). Mem0's docs state no limit on
+    a message's length. On the pilot the largest message is 18,088 characters and the largest add 42,965; 5 messages
+    are over 10,000 (documents and transcripts). No chunking is planned; if an add is refused for size, the build
+    log shows it and the unit is split by record (an amendment).
+  reads_1x: >-
+    Re-planned 2026-12-05 (Mem0 integration review, FIND-8): the DeepSeek pilot made 5 memories per add, so a 1x
+    store holds about 17,000 memories, not 2,400. One windowed export is then about 350 list calls. The store does
+    not change after the build, so it is exported once into export.jsonl in the store folder and every SG-store
+    stage reads that file (memory_r3_stores.mem0_export). Sessions: pilot about 10, dev about 290 (70 x 4.1),
+    held-out about 860 (210 x 4.1); worst case 2,800 if every session hits the 10-call limit. About 1,500 reads in
+    all, about 3,200 at worst. The account had used 3,523 of its 10,000 this month (reset 2027-01-02). The build
+    reads each batch's events back only to its send time, because whether event-feed reads count as retrievals is
+    not known; the owner reads the dashboard's retrieval count once before the build.
+  reads_10x: >-
+    10x does not fit this month on top of 1x (review FIND-8): about 68,000 memories, so about 1,400 list calls per
+    export plus its sessions. It waits for the reset on 2027-01-02 and for the owner's approval.
+  verdict: >-
+    With a BYOM key the plan gives 50,000 adds and 10,000 reads a month (mem0.ai/pricing, read 2026-12-04). One org
+    holds everything: 1x and 10x adds (16,575) and about 1,450 reads at 1x, about 2,900 with 10x's stages. No read
+    reset and no second org are needed, unless bin/mem0-org-check shows the org is not new and empty.
+
+openviking_build:
+  timed_pilot: round.py openviking-pilot builds the first 40 units into stores/v3-pilot, times it and extrapolates
+    seconds per unit times the 1x unit count
+  v2_measured: 773 units in 5,149 s (6.7 s per unit) on 2026-12-01
+  rule: run the row if the 1x extrapolation is at most 3 hours; else the row waits and the report says why
+  estimate_1x: about 2,400 units x 6.7 s = about 4.5 h (hypothesis, from v2's rate); likely over the rule unless the
+    pilot is faster, so the pilot decides
+
+memory_bank_build:
+  agent: one Codex CLI 0.172.0 session, gpt-5.6-terra, Codex subscription, no network
+  v2_measured: 609 s, 1.99M input tokens (1.89M cached), 23.7K output
+  prompt: memory_r3_rivals.BANK_PROMPT (English; the sources stay beside the bank in raw/)
+
+deviations:
+  - id: DEV-S
+    what: Slack reaches wcat as WireCat seed JSON (no native Slack import); the ceiling gets a Slack export zip
+  - id: DEV-W
+    what: WhatsApp lands in wcat records, not wa's messenger store (DESIGN 3)
+  - id: DEV-Z
+    what: Zoom transcripts are VTT in zoom-searcher's naming (DESIGN 3)
+  - id: DEV-T
+    what: tasks are one Markdown file each; WireCat has no task record type
+  - id: DEV-C
+    what: the call log goes in through `wcat records import` as events
+  - id: DEV-B
+    what: bank and card rows land as transaction proposals (pilot PL-6 checks search sees them)
+  - id: DEV-H1
+    what: >-
+      Harness: every row's python is a venv with python-docx and openpyxl (the ceiling needs them); Hermes' own
+      system prompt still holds its retry and batching text (HAR-6), the same for every row, named here
+  - id: DEV-OV
+    what: >-
+      OpenViking 3 h pilot gate waived for an overnight build (coordinator + owner, 2026-12-05); reported as is,
+      with build time. The small load measured 11.6 s per unit at width 5 (about 11 h for 3,429 units); the build
+      runs at nice 19, width 5.
+
+known_risks:
+  - id: RISK-r3-1
+    what: >-
+      Tool replies are matched to tool calls by order in Hermes' state.db; parallel calls may answer out of order,
+      which can move a token count or evidence-seen index by one call (memory_r3_count).
+  - id: RISK-r3-2
+    what: >-
+      C1 by text uses three six-word runs of a record; a format that reorders words (a spreadsheet's cells) can miss a
+      record that is there. A miss is read before it blocks a row.
+  - id: RISK-r3-3
+    what: >-
+      mem0-default's C1 is per unit (an add that kept a memory), not per record; Mem0's extraction may keep a memory
+      from a unit without the evidence's fact. The oracle and coverage gates check the content.

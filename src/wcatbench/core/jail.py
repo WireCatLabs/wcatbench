@@ -8,11 +8,28 @@ folder, no answer key, no other session's files.
 
 from __future__ import annotations
 
+import json
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from wcatbench.core.errors import PermanentError
+
+
+def last_json(stdout: str) -> dict[str, Any]:
+    """A CLI run in a jail prints progress lines before its reply: the reply is the last JSON object."""
+    for line in reversed(stdout.strip().splitlines()):
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                value = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(value, dict):
+                return value
+    return {}
+
 
 SYSTEM_READ_ONLY = (
     "/usr",
@@ -45,6 +62,13 @@ class Jail:
     # A key or token: never on bwrap's command line, which every local user can read in /proc/<pid>/cmdline. It goes
     # in the environment of the bwrap process (`environ`), readable by its owner only, and bwrap passes it on.
     secret_env: dict[str, str] = field(default_factory=dict)
+    # Host devices passed through (--dev-bind-try), and read-only /sys paths a GPU driver reads to find them. Empty by
+    # default: round 2 and every session before memory-r3's GPU ruling ran without them.
+    devices: tuple[str, ...] = ()
+    device_info: tuple[str, ...] = ()
+    # XDG_RUNTIME_DIR as a desktop session has it: a private tmpfs (mode 700) that vanishes with the session. Empty by
+    # default: only the rows a ruling names get one (wcat's warm embedding worker starts only when it is set).
+    runtime_dir: str = ""
 
     def environ(self) -> dict[str, str]:
         """The environment to start bwrap with: only the secrets. Without them --clearenv empties it anyway."""
@@ -64,6 +88,12 @@ class Jail:
             args += ["--symlink", target, link]
         args += ["--symlink", "/run/systemd/resolve/stub-resolv.conf", "/etc/resolv.conf"]
         args += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--dir", INSIDE_HOME]  # nosec B108
+        if self.runtime_dir:
+            args += ["--perms", "0700", "--tmpfs", self.runtime_dir]
+        for device in self.devices:
+            args += ["--dev-bind-try", device, device]
+        for path in self.device_info:
+            args += ["--ro-bind-try", path, path]
         for folder in self.read_only:
             args += ["--ro-bind", str(folder), str(folder)]
         for outside, inside in self.writable:
@@ -82,6 +112,7 @@ class Jail:
             "TMPDIR": "/tmp",  # nosec B108
             "TZ": "UTC",
             "DBUS_SESSION_BUS_ADDRESS": "disabled:",
+            **({"XDG_RUNTIME_DIR": self.runtime_dir} if self.runtime_dir else {}),
             **self.env,
         }
         for name, value in env.items():

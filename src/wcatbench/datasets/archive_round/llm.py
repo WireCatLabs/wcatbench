@@ -11,6 +11,7 @@ from __future__ import annotations
 import csv
 import json
 import re
+import shutil
 import subprocess  # nosec B404  # fixed argv, no shell
 import tempfile
 import threading
@@ -231,8 +232,10 @@ def codex(
     unit: str,
     schema: dict[str, Any] | None = None,
     timeout: int = 900,
+    private: bool = False,
 ) -> str:
-    """One isolated `codex exec` call. Returns the last agent message."""
+    """One isolated `codex exec` call. Returns the last agent message. `private` removes the reply and schema files
+    after reading, so a sealed (held-out) reply never stays readable under /var/tmp."""
     cwd = empty_dir("codex")
     out = cwd.parent / f"{cwd.name}.last.txt"
     argv = [*CODEX_CMD, *CODEX_FLAGS, "-C", str(cwd), "-m", model, "-c", f'model_reasoning_effort="{effort}"']
@@ -255,6 +258,10 @@ def codex(
     usage = codex_usage(events)
     errors = [str(e.get("message") or e.get("error")) for e in events if e.get("type") in ("error", "turn.failed")]
     text = out.read_text() if out.exists() else ""
+    if private:
+        for leftover in (out, cwd.parent / f"{cwd.name}.schema.json"):
+            leftover.unlink(missing_ok=True)
+        shutil.rmtree(cwd, ignore_errors=True)
     status = "ok" if done.returncode == 0 and not errors and text else "error"
     detail = "; ".join(errors) or ("" if status == "ok" else done.stderr[-500:])
     if status == "ok" and not usage.raw:

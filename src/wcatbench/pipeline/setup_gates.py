@@ -477,7 +477,12 @@ def pilot_record(
         texts = {r["question"]: replies.get((row, r["question"]), "") for r in mine}
         checks = pilot_checks(mine, texts, right, answerable, bounds)
         reason = (waived or {}).get(row, "")
-        rows[row] = {"checks": checks, "passed": bool(reason) or all(c["ok"] for c in checks)}
+        # An invalid session (a leak, a created file, no completed reply) says nothing about the row: no waiver and no
+        # review exception passes it; the pilot runs again (rivals pilot, 2026-12-05: a leak still read passed).
+        invalid = sorted(r["question"] for r in mine if r.get("valid") is False)
+        checks.append({"name": "every session valid", "ok": not invalid, "detail": f"invalid: {invalid or 'none'}"})
+        passed = not invalid and (bool(reason) or all(c["ok"] for c in checks))
+        rows[row] = {"checks": checks, "passed": passed, "invalid": invalid}
         if reason:
             rows[row]["waived"] = reason
     return {"run": run_id(folder), "dataset": dataset, "rows": rows}
@@ -511,7 +516,10 @@ def review_problems(review: Path, pilot: dict[str, Any], rows: list[str]) -> lis
     for row in rows:
         verdict, rest = verdicts.get(row, ("", ""))
         passed = (pilot["rows"].get(row) or {}).get("passed")
-        if verdict != "GO":
+        invalid = (pilot["rows"].get(row) or {}).get("invalid")
+        if invalid:
+            problems.append(f"{row}: invalid pilot sessions {', '.join(invalid)}: run the pilot again")
+        elif verdict != "GO":
             problems.append(f"{row}: the pilot review says {verdict or 'nothing'}, not GO")
         elif not passed and not re.match(r"(?i)exception\s*:\s*\S", rest):
             problems.append(f"{row}: automatic pilot checks failed and the review gives no `GO exception: <reason>`")

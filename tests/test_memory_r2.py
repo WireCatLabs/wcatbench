@@ -414,6 +414,30 @@ def describe_judge_bank():
         assert seen == ["q1"]
         assert out["claude"][0]["verdict"] == "correct"
 
+    def it_judges_a_sheet_again_when_its_answer_changed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        seen: list[str] = []
+
+        def fake(given: dict[str, object]) -> dict[str, object]:
+            answer = given["answers"][0]["text"]  # type: ignore[index]
+            seen.append(answer)
+            return {"verdicts": [{"letter": "A001", "verdict": "correct" if answer else "wrong"}]}
+
+        monkeypatch.setitem(memory_r2_judge.JUDGES, "claude", fake)
+        empty = {"question": "q1", "answers": [{"letter": "A001", "text": ""}]}
+        rerun = {"question": "q1", "answers": [{"letter": "A001", "text": "51 hours"}]}
+        memory_r2_judge.judge_all([empty], tmp_path, judges=("claude",))
+        out = memory_r2_judge.judge_all([rerun], tmp_path, judges=("claude",))
+        memory_r2_judge.judge_all([rerun], tmp_path, judges=("claude",))
+        assert seen == ["", "51 hours"]
+        assert out["claude"][0]["verdict"] == "correct"
+
+    def it_keeps_a_verdict_from_before_the_sheet_hash(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        (tmp_path / "claude").mkdir()
+        (tmp_path / "claude" / "q1.json").write_text(json.dumps({"verdicts": [{"letter": "A001", "verdict": "wrong"}]}))
+        monkeypatch.setitem(memory_r2_judge.JUDGES, "claude", lambda _s: pytest.fail("judged again"))
+        sheet = {"question": "q1", "answers": [{"letter": "A001", "text": "x"}]}
+        assert memory_r2_judge.judge_all([sheet], tmp_path, judges=("claude",))["claude"][0]["verdict"] == "wrong"
+
 
 def describe_wcat_records():
     def it_maps_each_kind_to_a_record():
@@ -436,6 +460,54 @@ def describe_session_helpers():
         (tmp_path / "result.json").write_text(json.dumps({"outcome": "error"}))
         (tmp_path / "stderr.txt").write_text("HTTP 429 Too Many Requests")
         assert memory_r2.quota_refused(tmp_path)
+
+    def it_settles_a_transcript_left_with_a_hot_rollback_journal(tmp_path: Path):
+        import gzip
+        import shutil
+        from contextlib import closing
+
+        from wcatbench.agents.hermes import settle_state, transcript_text
+        from wcatbench.pipeline import memory_r3
+
+        live, trial = tmp_path / "live", tmp_path / "trial"
+        after = trial / "hermes-home-after"
+        live.mkdir()
+        after.mkdir(parents=True)
+        db = sqlite3.connect(live / "state.db")
+        db.execute(
+            "CREATE TABLE messages (id INTEGER PRIMARY KEY, role TEXT, content TEXT, tool_calls TEXT, "
+            "tool_call_id TEXT, timestamp REAL)"
+        )
+        db.executemany("INSERT INTO messages (role, content) VALUES ('tool', ?)", [("x" * 500,)] * 200)
+        db.commit()
+        # A small cache makes the update spill into the db file, so the copy needs the journal rolled back.
+        db.execute("PRAGMA cache_size=1")
+        db.execute("BEGIN")
+        db.execute("UPDATE messages SET content = 'y'")
+        for name in ("state.db", "state.db-journal"):
+            shutil.copyfile(live / name, after / name)
+        db.rollback()
+        db.close()
+        with (
+            closing(sqlite3.connect(f"file:{after / 'state.db'}?mode=ro", uri=True)) as before,
+            pytest.raises(sqlite3.OperationalError, match="readonly"),
+        ):
+            before.execute("SELECT 1 FROM messages").fetchall()
+
+        settle_state(after / "state.db")
+        text = transcript_text(after)
+
+        assert text.count("x" * 500) == 200
+        assert "y" not in text
+        assert memory_r3.tool_outputs(after / "state.db") == ["x" * 500] * 200
+        assert count_session(after / "state.db", tmp_path / "none.jsonl", WCAT).tool_calls == 0
+
+        memory_r3.prune(trial)
+
+        packed = tmp_path / "packed.db"
+        packed.write_bytes(gzip.decompress((trial / "transcript.db.gz").read_bytes()))
+        with closing(sqlite3.connect(f"file:{packed}?mode=ro", uri=True)) as unpacked:
+            assert unpacked.execute("SELECT content FROM messages").fetchall() == [("x" * 500,)] * 200
 
     def it_digests_a_folder(tmp_path: Path):
         (tmp_path / "a").write_text("1")

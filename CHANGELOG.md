@@ -4,6 +4,12 @@
 
 ### Added
 
+- **`reload_source.py` reloads one source in a copy of a wcat store in about 5 minutes instead of a 50-minute
+  rebuild.** It copies the store, runs `account remove --delete-data` and the import again for each account of the
+  kind, embeds until no message is left, and writes `steps.csv` and `reload.json` with timings and per-kind counts
+  before and after, inside and outside the source. With `--corpus` and `--wrong` it also checks Slack senders. On
+  the r3 store with cli-core 3.15.3 the Slack reload took 310 s, and 2917 of 2917 senders were right after it.
+
 - **A final held-out check of wcat against Mem0, with its test fixed in advance.** A third held-out set at 10x (13
   questions) is drawn past every earlier set, and a question whose answer record is the top keyword hit for its own
   words is dropped. `final_v2.py` judges both rows on one sheet per question and applies the exact McNemar test that

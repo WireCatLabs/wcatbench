@@ -26,9 +26,9 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 from wcatbench.core.errors import PermanentError
-from wcatbench.core.jail import INSIDE_HOME, Jail
+from wcatbench.core.jail import INSIDE_HOME, Jail, last_json
 from wcatbench.core.types import BatchReceipt, Record
-from wcatbench.stores.wcat import MESSAGE_KINDS, NOTE_FOLDERS, PROFILE, WcatStore, last_json
+from wcatbench.stores.wcat import MESSAGE_KINDS, NOTE_FOLDERS, PROFILE, WcatStore
 
 APPS = {"Telegram": "telegram", "WhatsApp": "whatsapp", "MAX": "max"}
 MESSAGE = re.compile(r"^(?P<day>\S+) · (?P<app>[^,]+), чат «(?P<chat>.*)»\n(?P<name>.+?) \((?P<at>\d\d:\d\d)\): ", re.S)

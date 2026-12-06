@@ -270,3 +270,22 @@ def describe_pilot_review():
             folder, "/data/1x", results, verdicts, {}, {"k01"}, gates.PilotBounds(), {"rival": "control: no memory"}
         )
         assert waived["rows"]["rival"] == {**waived["rows"]["rival"], "passed": True, "waived": "control: no memory"}
+
+    def it_never_passes_a_row_with_an_invalid_session_not_even_by_waiver_or_exception(tmp_path):
+        folder = tmp_path / "rivals-pilot"
+        folder.mkdir()
+        (folder / "results.jsonl").write_text("{}\n")
+        results = [
+            {"row": "rival", **session("k01", "15 March"), "valid": True},
+            {"row": "rival", **session("k02", "15 March"), "valid": False},
+        ]
+        verdicts = {"claude": {("rival", "k01"): {"verdict": "correct"}, ("rival", "k02"): {"verdict": "correct"}}}
+        pilot = gates.pilot_record(
+            folder, "/data/1x", results, verdicts, {}, {"k01", "k02"}, gates.PilotBounds(), {"rival": "control"}
+        )
+        assert pilot["rows"]["rival"]["passed"] is False
+        assert pilot["rows"]["rival"]["invalid"] == ["k02"]
+        (folder / "pilot.json").write_text(json.dumps(pilot))
+        (folder / "PILOT-REVIEW.md").write_text(f"reviewer: x\nrun: {pilot['run']}\n- rival: GO exception: fine\n")
+        problems, _ = gates.pilot_problems(folder / "pilot.json", ["rival"], "/data/1x")
+        assert any("invalid pilot sessions k02" in p for p in problems)

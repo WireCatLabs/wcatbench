@@ -8,6 +8,7 @@ settings, instructions, skills and MCP servers switched off by flag, and read th
 
 from __future__ import annotations
 
+import hashlib
 import json
 import random
 import re
@@ -18,8 +19,9 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from zoneinfo import ZoneInfo
 
 from wcatbench.pipeline import memory_r2_archive as archive
@@ -499,9 +501,11 @@ def parse_reply(text: str) -> dict[str, Any]:
     return dict(json.loads(text[start : end + 1]))
 
 
-def claude_judge(sheet: dict[str, Any], model: str = CLAUDE_MODEL, timeout: int = 900) -> dict[str, Any]:
+def claude_judge(
+    sheet: dict[str, Any], model: str = CLAUDE_MODEL, timeout: int = 900, judge_text: Path = JUDGE_TEXT
+) -> dict[str, Any]:
     cwd = empty_dir("claude")
-    argv = ["claude", *CLAUDE_FLAGS, "--model", model, "--system-prompt", JUDGE_TEXT.read_text()]
+    argv = ["claude", *CLAUDE_FLAGS, "--model", model, "--system-prompt", judge_text.read_text()]
     started = time.monotonic()
     done = subprocess.run(  # noqa: S603  # nosec B603
         argv,
@@ -537,13 +541,17 @@ def claude_judge(sheet: dict[str, Any], model: str = CLAUDE_MODEL, timeout: int 
 
 
 def gpt_judge(
-    sheet: dict[str, Any], model: str = GPT_MODEL, effort: str = "medium", timeout: int = 900
+    sheet: dict[str, Any],
+    model: str = GPT_MODEL,
+    effort: str = "medium",
+    timeout: int = 900,
+    judge_text: Path = JUDGE_TEXT,
 ) -> dict[str, Any]:
     cwd = empty_dir("codex")
     out = cwd.parent / f"{cwd.name}.last.txt"
     argv = [*CODEX_CMD, *CODEX_FLAGS, "-C", str(cwd), "-m", model, "-c", f'model_reasoning_effort="{effort}"']
     argv += ["-o", str(out), "-"]
-    prompt = JUDGE_TEXT.read_text() + "\n\n## Sheet\n\n" + json.dumps(sheet, ensure_ascii=False, indent=1)
+    prompt = judge_text.read_text() + "\n\n## Sheet\n\n" + json.dumps(sheet, ensure_ascii=False, indent=1)
     started = time.monotonic()
     done = subprocess.run(  # noqa: S603  # nosec B603
         argv, input=prompt, capture_output=True, text=True, cwd=cwd, timeout=timeout, check=False
@@ -582,16 +590,23 @@ def judge_all(
     into: Path,
     judges: tuple[str, ...] = ("claude", "gpt"),
     workers: int = JUDGE_WORKERS,
+    judge_text: Path = JUDGE_TEXT,
+    models: dict[str, str] | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     """Each judge over every sheet, `workers` calls at a time per judge; a verdict file per judge and sheet, so a
-    restart skips what is done."""
+    restart skips what is done. `judge_text` is the round's frozen judge text; `models` overrides a judge's model
+    (memory-r3 runs Claude as haiku). A verdict is kept only for the sheet it judged: a session run again writes a new
+    answer, and its sheet is judged again."""
     todo = []
     for name in judges:
         (into / name).mkdir(parents=True, exist_ok=True)
-        todo += [(name, sheet) for sheet in sheets if not (into / name / f"{sheet['question']}.json").exists()]
+        todo += [(name, sheet) for sheet in sheets if not judged(into / name / f"{sheet['question']}.json", sheet)]
     pools = {name: ThreadPoolExecutor(max_workers=workers) for name in judges}
     try:
-        futures = [pools[name].submit(judge_one, name, sheet, into / name) for name, sheet in todo]
+        futures = [
+            pools[name].submit(judge_one, name, sheet, into / name, BACKOFF, judge_text, (models or {}).get(name))
+            for name, sheet in todo
+        ]
         for future in as_completed(futures):
             future.result()
     finally:
@@ -607,14 +622,38 @@ def judge_all(
     return out
 
 
-def judge_one(name: str, sheet: dict[str, Any], folder: Path, waits: tuple[int, ...] = BACKOFF) -> None:
+def sheet_sha256(sheet: dict[str, Any]) -> str:
+    return hashlib.sha256(json.dumps(sheet, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+def judged(path: Path, sheet: dict[str, Any]) -> bool:
+    """A verdict file judged this sheet. Files from before the sheet hash was stored (2026-12-06) count as judged:
+    their stages are audited apart (gateway reruns judged on an empty answer)."""
+    if not path.exists():
+        return False
+    stored = json.loads(path.read_text()).get("sheet_sha256")
+    return stored is None or stored == sheet_sha256(sheet)
+
+
+def judge_one(
+    name: str,
+    sheet: dict[str, Any],
+    folder: Path,
+    waits: tuple[int, ...] = BACKOFF,
+    judge_text: Path = JUDGE_TEXT,
+    model: str | None = None,
+) -> None:
     """One judge call; a refusal for a limit waits and retries, then stops the stage."""
+    call = JUDGES[name] if judge_text == JUDGE_TEXT else partial(cast(Any, JUDGES[name]), judge_text=judge_text)
+    if model is not None:
+        call = partial(cast(Any, call), model=model)
     for wait in (*waits, None):
         try:
-            reply = JUDGES[name](sheet)
+            reply = call(sheet)
             break
         except Blocked:
             if wait is None:
                 raise
             time.sleep(wait)
+    reply = {**reply, "sheet_sha256": sheet_sha256(sheet)}
     (folder / f"{sheet['question']}.json").write_text(json.dumps(reply, ensure_ascii=False, indent=1))

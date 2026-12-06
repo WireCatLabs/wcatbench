@@ -20,6 +20,7 @@ import os
 import signal
 import subprocess  # nosec B404
 import time
+from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
@@ -32,15 +33,17 @@ from wcatbench.core.relay import Tool
 from wcatbench.pipeline import memory_r2_archive as archive
 from wcatbench.pipeline.memory_r2_mem0 import units
 
-VENV = Path("/var/tmp/wcat-r2-rivals/openviking-0.5.6")  # nosec B108
+# Round 3 reinstalled these under ~/.cache after /var/tmp/wcat-r2-rivals was removed; the defaults are round 2's.
+VENV = Path(os.environ.get("WCATBENCH_OPENVIKING_HOME", "/var/tmp/wcat-r2-rivals/openviking-0.5.6"))  # nosec B108
 OV = VENV / "bin" / "ov"
 PORT = 19433
 OLLAMA = "http://127.0.0.1:11535"
-OLLAMA_MODELS = Path("/var/tmp/wcat-r2-rivals/ollama-models")  # nosec B108
-OLLAMA_PID = Path("/var/tmp/wcat-r2-rivals/ollama.pid")  # nosec B108
+OLLAMA_MODELS = Path(os.environ.get("WCATBENCH_OLLAMA_MODELS", "/var/tmp/wcat-r2-rivals/ollama-models"))  # nosec B108
+OLLAMA_PID = Path(os.environ.get("WCATBENCH_OLLAMA_PID", "/var/tmp/wcat-r2-rivals/ollama.pid"))  # nosec B108
 EMBEDDING = {"model": "qwen3-embedding:0.6b", "dimension": 1024}
 VLM = {"provider": "openai-codex", "model": "gpt-5.6-terra", "api_base": "https://chatgpt.com/backend-api/codex"}
 TARGET = "viking://resources/archive"
+WIDTH = int(os.environ.get("WCATBENCH_OPENVIKING_WIDTH", "5"))
 # /home is nearly full on this machine (under 4 GB free at times on 2026-12-01); the store lives on /var/tmp.
 STORE_ROOT = Path(os.environ.get("WCATBENCH_OPENVIKING_STORES", "/var/tmp/wcat-r2-rivals/stores"))  # nosec B108
 
@@ -71,6 +74,27 @@ def paths(root: Path) -> dict[str, Path]:
     }
 
 
+def check_auth_copies(root: Path) -> None:
+    """The owner allows one copy of the Codex sign-in, conf/codex_auth.json at mode 600, for OpenViking only
+    (2026-12-05). Any other *auth*.json under the store, or that one readable by others, stops the build. Checked by
+    name and mode; the file is never read."""
+    allowed = paths(root)["auth"]
+    others = sorted(str(p) for p in root.rglob("*auth*.json") if p != allowed) if root.exists() else []
+    if others:
+        raise PermanentError(f"sign-in copies outside {allowed}: {', '.join(others)}")
+    if allowed.exists() and allowed.stat().st_mode & 0o077:
+        raise PermanentError(f"{allowed} is readable by others (mode {oct(allowed.stat().st_mode & 0o777)})")
+
+
+def remove_auth_copy(root: Path) -> Path | None:
+    """The named cleanup step: run when the round's OpenViking test sessions end. Returns the path it removed."""
+    allowed = paths(root)["auth"]
+    if not allowed.exists():
+        return None
+    allowed.unlink()
+    return allowed
+
+
 def config(root: Path) -> dict[str, Any]:
     return {
         "server": {"host": "127.0.0.1", "port": PORT},
@@ -80,7 +104,8 @@ def config(root: Path) -> dict[str, Any]:
         },
         # Its default of 32 VLM calls at once made Codex refuse hundreds of summaries (ModelError after 3 tries);
         # 5 is the round's own width on the subscription (owner, 2026-12-01).
-        "vlm": VLM | {"max_concurrent": 5},
+        # Round 3 may widen it (WCATBENCH_OPENVIKING_WIDTH, coordinator 2026-12-05): concurrency only, same model.
+        "vlm": VLM | {"max_concurrent": WIDTH},
     }
 
 
@@ -94,7 +119,10 @@ def env(root: Path) -> dict[str, str]:
         "OPENVIKING_CONFIG_FILE": str(p["conf"]),
         "OPENVIKING_CLI_CONFIG_FILE": str(p["cli"]),
         "OPENVIKING_CODEX_AUTH_PATH": str(p["auth"]),
-        "OPENVIKING_CODEX_BOOTSTRAP_PATH": str(Path.home() / ".codex" / "auth.json"),
+        # Round 3 has the owner place the copy himself (openviking-signin); then the server must not import again.
+        **(
+            {} if p["auth"].exists() else {"OPENVIKING_CODEX_BOOTSTRAP_PATH": str(Path.home() / ".codex" / "auth.json")}
+        ),
     }
 
 
@@ -181,9 +209,12 @@ def stop(root: Path) -> None:
         pid_file.unlink()
 
 
-def write_files(dataset: Path, folder: Path) -> int:
+Units = Callable[[list[dict[str, Any]]], list[dict[str, Any]]]
+
+
+def write_files(dataset: Path, folder: Path, units_of: Units = units) -> int:
     taken: set[str] = set()
-    for unit in units(archive.load(dataset)):
+    for unit in units_of(archive.load(dataset)):
         first_line = unit["messages"][0]["content"].split("\n", 1)[0]
         name = archive.safe_name(first_line, taken, ".md")
         (folder / name).write_text("\n\n".join(m["content"] for m in unit["messages"]) + "\n")
@@ -194,11 +225,11 @@ def disk(path: Path) -> int:
     return sum(f.stat().st_size for f in path.rglob("*") if f.is_file())
 
 
-def build(dataset: Path, root: Path, limit: int = 0) -> dict[str, Any]:
+def build(dataset: Path, root: Path, limit: int = 0, units_of: Units = units) -> dict[str, Any]:
     """Write the unit files, start the server and add the folder; `limit` adds only the first files (a pilot)."""
     prepare(root)
     p = paths(root)
-    files = write_files(dataset, p["files"])
+    files = write_files(dataset, p["files"], units_of)
     source = p["files"]
     if limit:
         source = root / "pilot-files"
@@ -225,7 +256,7 @@ def build(dataset: Path, root: Path, limit: int = 0) -> dict[str, Any]:
         "seconds": seconds,
         "data_bytes": disk(p["data"]),
         "embedding": EMBEDDING,
-        "vlm": {k: v for k, v in VLM.items() if k != "api_base"},
+        "vlm": {k: v for k, v in VLM.items() if k != "api_base"} | {"max_concurrent": WIDTH},
     }
     (root / ("build-pilot.json" if limit else "build.json")).write_text(json.dumps(result, indent=1))
     logger.info("OpenViking add: {}", result)
@@ -237,7 +268,7 @@ def relay_tool(root: Path) -> Tool:
     start(root)
     environment = env(root)
     for name in ("OPENVIKING_CODEX_AUTH_PATH", "OPENVIKING_CODEX_BOOTSTRAP_PATH", "OPENVIKING_CONFIG_FILE"):
-        environment.pop(name)
+        environment.pop(name, None)
     environment["COLUMNS"] = "160"
     environment["NO_COLOR"] = "1"
     return Tool(

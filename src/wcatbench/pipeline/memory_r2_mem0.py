@@ -20,6 +20,7 @@ import os
 import re
 import tempfile
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -92,9 +93,12 @@ class Mem0Build:
     folder: Path
     user: str
     infer: bool = False
+    # memory-r3 groups by its own unit field and writes an English header (memory_r3_units).
+    units_of: Callable[[list[dict[str, Any]]], list[dict[str, Any]]] = units
+    account: str = KEYRING_ACCOUNT
 
     def store(self) -> Mem0Store:
-        store = Mem0Store(api_key=service_key("mem0", KEYRING_ACCOUNT), infer=self.infer)
+        store = Mem0Store(api_key=service_key("mem0", self.account), infer=self.infer)
         store.open(self.user, self.folder, datetime(2026, 12, 1, tzinfo=UTC))
         return store
 
@@ -172,7 +176,7 @@ class Mem0Build:
 
     def build(self, pilot_only: bool = False, limit: int = 0) -> dict[str, Any]:
         self.folder.mkdir(parents=True, exist_ok=True)
-        all_units = units(archive.load(self.dataset))[: limit or None]
+        all_units = self.units_of(archive.load(self.dataset))[: limit or None]
         (self.folder / "units.json").write_text(json.dumps([{k: u[k] for k in ("id", "records")} for u in all_units]))
         store = self.store()
         sent = {i for i, s in self.status().items() if s == "sent"}
@@ -207,11 +211,12 @@ FORBIDDEN = frozenset(
 )
 
 
-def relay_tool(user: str) -> Tool:
+def relay_tool(user: str, account: str = KEYRING_ACCOUNT) -> Tool:
     """mem0-cli 0.2.13 as the agent would run it, with the key and the build's user set as its own environment
     variables (MEM0_API_KEY, MEM0_USER_ID); its telemetry is off. mem0-cli saves the key into ~/.mem0/config.json,
-    so its HOME is a temporary folder the relay removes when it stops (review SEC-2)."""
-    key = service_key("mem0", KEYRING_ACCOUNT)
+    so its HOME is a temporary folder the relay removes when it stops (review SEC-2). `account` names the keyring
+    entry of the organisation that holds the user (memory-r3 runs Mem0's default model in a new organisation)."""
+    key = service_key("mem0", account)
     home = Path(tempfile.mkdtemp(prefix="wcat-relay-home-", dir="/var/tmp"))  # nosec B108
     env = {
         "HOME": str(home),
