@@ -298,6 +298,9 @@ ROWS = {
     "wcat-b-3779": Row("wcat-b-3779", "wcat", skill=True),
     # The same with the #3794 slim+1 core (27842de6d): a live check on the questions 3779 flipped, not a row.
     "wcat-b-3794slim": Row("wcat-b-3794slim", "wcat", skill=True),
+    # fix3 (lead, 2026-12-06): a whole build (wirecat, cli-core and its own skill) with general behaviour fixes from
+    # the failure analysis of all sets, on the code-only store.
+    "wcat-b-fix3": Row("wcat-b-fix3", "wcat", skill=True),
 }
 # Release day pins the version here (or in the variable) and syncs wcat-b-new's store; "" refuses the rows that use it.
 WCAT_NEW_VERSION = os.environ.get("WCATBENCH_R3_WCAT_NEW_VERSION", "")
@@ -313,6 +316,7 @@ RUNTIME_DIR_ROWS = {
     "wcat-b-fixed-skill441plus": "/run/user/1000",
     "wcat-b-3779": "/run/user/1000",
     "wcat-b-3794slim": "/run/user/1000",
+    "wcat-b-fix3": "/run/user/1000",
 }
 # The skill arms' builds: copies of the fixed build with only wcat skill files replaced (each pins.json `skill_arm`
 # block names the replaced files' sha256 prefixes; the stage preflight checks them). Row: (build, label note).
@@ -320,12 +324,17 @@ WCAT_SKILLD12_VERSION = os.environ.get(
     "WCATBENCH_R3_WCAT_SKILLD12_VERSION", "fixed-ff90f81765-coredefbe76953-skilld12cc4a6"
 )
 WCAT_SKILL441PLUS_VERSION = os.environ.get("WCATBENCH_R3_WCAT_SKILL441PLUS_VERSION", "")
+WCAT_FIX3_VERSION = os.environ.get("WCATBENCH_R3_WCAT_FIX3_VERSION", "")
 SKILL_ARMS = {
     "wcat-b-fixed-skilld12": (WCAT_SKILLD12_VERSION, "fixed build + skill d12cc4a6 (near-record wording), dev check"),
     "wcat-b-fixed-skill441plus": (
         WCAT_SKILL441PLUS_VERSION,
         "fixed build + skill 441e251+, skill revised after the h3 failure analysis (general rules, no question-"
         "specific tuning); whole set rerun",
+    ),
+    "wcat-b-fix3": (
+        WCAT_FIX3_VERSION,
+        "general behaviour fixes from the failure analysis of all sets, no question tuning; whole sets rerun",
     ),
 }
 # Core arms: the code-only arm (its skill, its store) on a build where only cli-core differs; the build's pins.json
@@ -1440,7 +1449,7 @@ class R3Round(R2Round):
             store = Path(WCAT_FIXED_STORE) if WCAT_FIXED_STORE else self.stores / "wcat-b-fixed" / "store"
             arm_version, arm_note = (SKILL_ARMS | CORE_ARMS).get(name, (WCAT_FIXED_VERSION, ""))
             if name in SKILL_ARMS and not arm_version:
-                raise PermanentError(f"{name}: no build pinned (WCATBENCH_R3_WCAT_SKILL441PLUS_VERSION is empty)")
+                raise PermanentError(f"{name}: no build pinned (its WCATBENCH_R3_WCAT_*_VERSION is empty)")
             prefix, wrappers = wcat_tools(arm_version)
             fixed = WcatSetup(
                 installed_version(prefix) or WCAT_FIXED_VERSION, prefix, wrappers, store, store.parent / "homes" / name

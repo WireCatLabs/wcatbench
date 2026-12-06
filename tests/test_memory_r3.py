@@ -763,6 +763,50 @@ def describe_secondary_tables():
         assert note.endswith("whole set rerun")
         assert r3.SKILL_ARMS["wcat-b-fixed-skilld12"][0] == r3.WCAT_SKILLD12_VERSION
 
+    def it_runs_fix3_on_its_own_build_and_skill_over_the_code_only_store(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setattr(r3, "TOOLS", tmp_path / "tools")
+        monkeypatch.setitem(r3.SKILL_ARMS, "wcat-b-fix3", ("fixed-fix3", r3.SKILL_ARMS["wcat-b-fix3"][1]))
+        round_ = r3.R3Round.__new__(r3.R3Round)
+        round_.stores = tmp_path / "stores"
+        prefix = r3.wcat_tools("fixed-fix3")[0]
+        prefix.mkdir(parents=True)
+        (prefix / "pins.json").write_text(json.dumps({"label": "wcat code-only + fix3 (local build, not on npm)"}))
+        setup, codeonly = round_.wcat_setup(r3.ROWS["wcat-b-fix3"]), round_.wcat_setup(r3.ROWS["wcat-b-fixed-codeonly"])
+        assert setup.store == codeonly.store
+        assert setup.prefix == prefix != codeonly.prefix
+        assert (setup.skill_from, setup.skill_verbatim) == ("", False)
+        assert setup.label == (
+            "wcat code-only + fix3 (local build, not on npm), general behaviour fixes from the failure analysis of all "
+            "sets, no question tuning; whole sets rerun"
+        )
+        assert r3.RUNTIME_DIR_ROWS["wcat-b-fix3"] == "/run/user/1000"
+
+    def it_checks_a_whole_build_arms_wirecat_pack_like_its_core_pack(tmp_path: Path):
+        pack = tmp_path / "packs-wirecatabc123" / "wirecat-wirecat-3.10.40.tgz"
+        pack.parent.mkdir()
+        pack.write_bytes(b"wirecat")
+        prefix = tmp_path / "build"
+        pnpm = prefix / "node_modules" / ".pnpm"
+        (pnpm / "@wirecat+wirecat@file+..+packs-wirecatabc123+wirecat-wirecat-3.10.40.tgz_a1").mkdir(parents=True)
+        (pnpm / "@wirecat+wirecat-other@3.0.0").mkdir()
+        block = {"sha": "abc123", "package_version": "3.10.40", "pack": str(pack)}
+        (prefix / "pins.json").write_text(json.dumps({"wirecat": block | {"pack_sha256": "0" * 64}}))
+        check = round_script().pack_check
+        with pytest.raises(PermanentError, match=r"wirecat pack .* not the pinned sha256"):
+            check(prefix, "wcat-b-fix3", "wirecat", "wirecat")
+        good = block | {"pack_sha256": hashlib.sha256(b"wirecat").hexdigest()}
+        (prefix / "pins.json").write_text(json.dumps({"wirecat": good}))
+        assert check(prefix, "wcat-b-fix3", "wirecat", "wirecat") == {
+            "sha": "abc123",
+            "package_version": "3.10.40",
+            "pack": pack.name,
+        }
+        (pnpm / "@wirecat+wirecat@3.10.33").mkdir()
+        with pytest.raises(PermanentError, match="wirecat resolves to"):
+            check(prefix, "wcat-b-fix3", "wirecat", "wirecat")
+
 
 def describe_human_agreement():
     def it_draws_a_blind_stratified_sample_and_scores_each_judge(tmp_path: Path):

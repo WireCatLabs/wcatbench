@@ -346,6 +346,12 @@ def wcat_preflight(round_: r3.R3Round, rows: list[str]) -> dict[str, dict[str, A
     for name in r3.SKILL_ARMS:
         if name in out:
             skill_arm_check(round_, name, out[name])
+            # A whole-build arm (fix3) also pins its own packs; the older skill arms pin none.
+            prefix = round_.wcat_setup(r3.ROWS[name]).prefix
+            pins = json.loads((prefix / "pins.json").read_text())
+            for key, package in (("cli_core", "cli-core"), ("wirecat", "wirecat")):
+                if key in pins:
+                    out[name][key] = pack_check(prefix, name, key, package)
     for name in r3.CORE_ARMS:
         if name in out:
             out[name]["cli_core"] = core_arm_check(round_.wcat_setup(r3.ROWS[name]).prefix, name)
@@ -355,16 +361,22 @@ def wcat_preflight(round_: r3.R3Round, rows: list[str]) -> dict[str, dict[str, A
 def core_arm_check(prefix: Path, name: str) -> dict[str, str]:
     """A core arm differs from code-only in cli-core alone: the pack its pins.json names must be the one on disk, and
     every cli-core the install resolves must come from that pack, or the arm would run (or replay) the old core."""
-    core = json.loads((prefix / "pins.json").read_text()).get("cli_core") or {}
-    pack = Path(core.get("pack") or "")
-    if not pack.is_file() or hashlib.sha256(pack.read_bytes()).hexdigest() != core.get("pack_sha256"):
-        raise PermanentError(f"{name}: the cli-core pack {pack} is missing or not the pinned sha256")
-    installed = [p.name for p in (prefix / "node_modules" / ".pnpm").glob("@wirecat+cli-core@*")]
+    return pack_check(prefix, name, "cli_core", "cli-core")
+
+
+def pack_check(prefix: Path, name: str, key: str, package: str) -> dict[str, str]:
+    """The pack pins.json names under `key` must be on disk at its sha256, and every @wirecat/<package> the install
+    resolves must come from it."""
+    pinned = json.loads((prefix / "pins.json").read_text()).get(key) or {}
+    pack = Path(pinned.get("pack") or "")
+    if not pack.is_file() or hashlib.sha256(pack.read_bytes()).hexdigest() != pinned.get("pack_sha256"):
+        raise PermanentError(f"{name}: the {package} pack {pack} is missing or not the pinned sha256")
+    installed = [p.name for p in (prefix / "node_modules" / ".pnpm").glob(f"@wirecat+{package}@*")]
     # pnpm cuts long folder names, but the pack's own folder (packs-core<sha>) stays whole in them.
     stem = f"+{pack.parent.name}+"
     if not installed or any(stem not in p for p in installed):
-        raise PermanentError(f"{name}: cli-core resolves to {installed}, not only the pinned pack {pack.name}")
-    return {"sha": str(core.get("sha")), "package_version": str(core.get("package_version")), "pack": pack.name}
+        raise PermanentError(f"{name}: {package} resolves to {installed}, not only the pinned pack {pack.name}")
+    return {"sha": str(pinned.get("sha")), "package_version": str(pinned.get("package_version")), "pack": pack.name}
 
 
 def skill_arm_check(round_: r3.R3Round, name: str, row: dict[str, Any]) -> None:
