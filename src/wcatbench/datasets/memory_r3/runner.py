@@ -17,8 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from wcatbench.core.jail import Jail
-from wcatbench.stores.wcat import last_json
+from wcatbench.core.jail import Jail, last_json
 
 # The wcat-b freeze pin. Earlier pins (wcat-3.10.21, wcat-3.10.23) stay installed for history: set the variable.
 TOOLS = Path(os.environ.get("WCATBENCH_R3_TOOLS", "/home/leemour/.cache/wcat-bench2/tools/wcat-3.10.24"))

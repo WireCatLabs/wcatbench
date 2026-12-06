@@ -14,7 +14,8 @@
     "gate-key": {"all": "control row: its memory is the question's own evidence in memory/context.md, written per question, not a store"},
     "gate-none": {"all": "control row: no memory by design"},
     "empty-store": {"all": "trivial row (IDEA-23): wcat-b's agent and skill over a wcat store with no data, by design"},
-    "trivial-idk": {"all": "trivial row (IDEA-23): no session, answers \"I don't know\" to every question"}
+    "trivial-idk": {"all": "trivial row (IDEA-23): no session, answers \"I don't know\" to every question"},
+    "mem0-default": {"records": "lead ruling A, 2026-12-06: Mem0's shipped extraction stored 0 memories from unit 6f818e5dbd7a, which holds the heldout-3 lure 2f73cacb76 of q7bdbcd95; the export lost nothing (Mem0's own count for the unit is 0). Footnote: lure absent from Mem0's store, may make the question easier"}
   },
   "pilot": {
     "max_questions": 2,

@@ -8,11 +8,28 @@ folder, no answer key, no other session's files.
 
 from __future__ import annotations
 
+import json
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from wcatbench.core.errors import PermanentError
+
+
+def last_json(stdout: str) -> dict[str, Any]:
+    """A CLI run in a jail prints progress lines before its reply: the reply is the last JSON object."""
+    for line in reversed(stdout.strip().splitlines()):
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                value = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(value, dict):
+                return value
+    return {}
+
 
 SYSTEM_READ_ONLY = (
     "/usr",

@@ -119,6 +119,8 @@ TOOL_SENTENCE = {
 # prompt_hash, which hashes TOOL_SENTENCE, stays as recorded; each new line is recorded with its own hash.
 MORE_TOOL_SENTENCE = {
     "qmd": f"My {KINDS_LIST} are in QMD (command `qmd`).",
+    "bm-md": f"My {KINDS_LIST} are in Basic Memory (command `bm`).",
+    "mp-md": f"My {KINDS_LIST} are in MemPalace (command `mempalace`).",
 }
 
 # qmd 2.9.0 as shipped (feat/r3-more-rivals 6ae4db3 built the store): its CLI and its own skill, the index and the
@@ -132,6 +134,109 @@ STRICT_RULE = 2
 GPU_DEVICES = ("/dev/dri",)
 GPU_INFO = ("/sys/dev/char", "/sys/devices")
 QMD_INSIDE = "/opt/qmd"
+
+
+@dataclass(frozen=True)
+class LocalRival:
+    """Basic Memory 1.0.0 or MemPalace 3.12.0 as the extra-rivals agent built it (memory_r3_local), run by its CLI
+    (lead ruling A, 2026-12-05). Its venv scripts name the venv and uv's Python by absolute path, so both mount at
+    their own paths; the store mounts there too, as an overlay, and the launcher points HOME at the store's home
+    for the CLI alone (the agent's HOME keeps its skills)."""
+
+    kind: str
+    store: str
+    venv: Path
+    cli: str
+    caches: tuple[Path, ...]
+    env: tuple[tuple[str, str], ...]
+    skills: tuple[Path, ...]
+    label: str
+
+    @property
+    def python(self) -> Path:
+        """uv's Python install the venv links to (bin/python -> <install>/bin/python3.12)."""
+        return Path(os.path.realpath(self.venv / "bin" / "python")).parent.parent
+
+    @property
+    def inside(self) -> str:
+        return f"{RIVAL_STORE_INSIDE}/{self.store}"
+
+    def launcher(self) -> str:
+        exports = " ".join(f"{k}={v}" for k, v in (("HOME", f"{self.inside}/home"), *self.env))
+        return f'#!/bin/sh\nexport {exports}\nexec {self.venv}/bin/{self.cli} "$@"\n'
+
+
+RIVAL_BIN = TOOLS / "r3" / "rival-bin"
+RIVAL_BIN_INSIDE = "/opt/rival-bin"
+# A rival's store mounts at /data/<store>, as a user who installed it there: at its host path `bm project list`
+# printed /home/leemour/.cache/wcat-bench2/..., which the leak gate rejects (rivals pilot, 2026-12-05).
+RIVAL_STORE_INSIDE = "/data"
+RIVAL_STORE_PARTS = ("home", "raw")
+LOCAL_TOOLS = TOOLS / "r3-more"
+TELEMETRY_OFF = (("ORT_DISABLE_TELEMETRY", "1"), ("HF_HUB_DISABLE_TELEMETRY", "1"), ("DO_NOT_TRACK", "1"))
+BM_VENV = LOCAL_TOOLS / "bm-1.0.0" / "venv"
+BM_SKILLS = BM_VENV / "lib" / "python3.12" / "site-packages" / "basic_memory" / "data" / "skills"
+MP_VENV = LOCAL_TOOLS / "mempalace-3.12.0" / "venv"
+MP_INSTRUCTIONS = MP_VENV / "lib" / "python3.12" / "site-packages" / "mempalace" / "instructions"
+# MemPalace ships its search instructions as text (`mempalace instructions search` prints them, "Output skill
+# instructions"), not as a SKILL.md: Hermes indexes a skill by its front matter, so the body is the vendor's file byte
+# for byte under a front matter of ours.
+MP_SKILL_FRONT = (
+    "---\nname: mempalace\ndescription: Search the owner's MemPalace memories (MemPalace's own search instructions, "
+    "as `mempalace instructions search` prints them).\n---\n\n"
+)
+LOCAL_RIVALS = {
+    "bm": LocalRival(
+        kind="bm-md",
+        store="basic-memory-md",
+        venv=BM_VENV,
+        cli="bm",
+        caches=(LOCAL_TOOLS / "bm-fastembed",),
+        env=(
+            ("FASTEMBED_CACHE_PATH", str(LOCAL_TOOLS / "bm-fastembed")),
+            ("BASIC_MEMORY_NO_PROMOS", "1"),
+            ("COLUMNS", "200"),
+            *TELEMETRY_OFF,
+        ),
+        # Its packaged skills that read: the rest write, curate or research the web.
+        skills=(BM_SKILLS / "memory-continue", BM_SKILLS / "memory-metadata-search"),
+        label="CLI with its packaged read skills; the vendor's own integration is MCP-native, not run",
+    ),
+    "mempalace": LocalRival(
+        kind="mp-md",
+        store="mempalace-md",
+        venv=MP_VENV,
+        cli="mempalace",
+        caches=(LOCAL_TOOLS / "mp-chroma",),
+        env=(("MEMPALACE_EMBEDDING_DEVICE", "cpu"), ("ANONYMIZED_TELEMETRY", "False"), *TELEMETRY_OFF),
+        skills=(MP_INSTRUCTIONS / "search.md",),
+        label="CLI, the documented fallback; MCP preferred by the vendor, not run",
+    ),
+}
+RIVAL_OF_KIND = {rival.kind: rival for rival in LOCAL_RIVALS.values()}
+
+
+def rival_skill_names(rival: LocalRival) -> list[str]:
+    """The skill folders a rival's session gets, as Hermes lists them."""
+    return [s.name if s.is_dir() else rival.cli for s in rival.skills]
+
+
+def install_rival_skills(rival: LocalRival, into: Path) -> dict[str, str]:
+    """The rival's skills into a HOME's skill folder: a packaged skill folder byte for byte; MemPalace's instruction
+    file under MP_SKILL_FRONT. Returns each written file's sha256 by its path under `into`."""
+    for source, name in zip(rival.skills, rival_skill_names(rival), strict=True):
+        if source.is_dir():
+            shutil.copytree(source, into / name)
+        else:
+            (into / name).mkdir(parents=True)
+            (into / name / "SKILL.md").write_text(MP_SKILL_FRONT + source.read_text())
+    return {
+        str(p.relative_to(into)): hashlib.sha256(p.read_bytes()).hexdigest()
+        for p in sorted(into.rglob("*"))
+        if p.is_file()
+    }
+
+
 QMD_STORE_INSIDE = "/opt/qmd-store"
 QMD_CACHE_INSIDE = "/opt/qmd-cache"
 
@@ -153,6 +258,9 @@ ROWS = {
     "empty-store": Row("empty-store", "wcat", skill=True, ranked=False),
     "trivial-idk": Row("trivial-idk", "idk", ranked=False),
     "qmd-md": Row("qmd-md", "qmd", skill=True),
+    # The extra rivals' Markdown rows by their CLI (lead ruling A, 2026-12-05; labels in LOCAL_RIVALS).
+    "basic-memory-md": Row("basic-memory-md", "bm-md", skill=True),
+    "mempalace-md": Row("mempalace-md", "mp-md", skill=True),
     # The next wcat release in three arms (lead, 2026-12-05): newskill minus wcat-b is the skill with the new store's
     # vectors; new minus newskill is the release and its sync. Each has its own binary, store and home (WcatSetup).
     "wcat-b-newskill": Row("wcat-b-newskill", "wcat", skill=True),
@@ -171,6 +279,11 @@ PLACEHOLDER_SKILL = "---\nname: wcat\ndescription: placeholder until the next wc
 WCAT_SKILL_FOLDERS = (".agents/skills/wcat", ".claude/skills/wcat")
 # Re-entrant: newskill's home is made from wcat-b-new's, made first under the same lock.
 WCAT_HOME_LOCK = threading.RLock()
+
+
+def installed_version(prefix: Path) -> str:
+    package = prefix / "node_modules" / "@wirecat" / "wirecat" / "package.json"
+    return str(json.loads(package.read_text())["version"]) if package.exists() else ""
 
 
 def wcat_tools(version: str) -> tuple[Path, Path]:
@@ -210,6 +323,14 @@ class WcatSetup:
     def pinned(self) -> bool:
         return bool(self.version) and (self.prefix / "node_modules/@wirecat/wirecat/package.json").exists()
 
+    @property
+    def label(self) -> str:
+        """What the row is called in every table: a build from main names its commits (its pins.json), since its
+        package version is the last release's (coordinator, 2026-12-05)."""
+        pins = self.prefix / "pins.json"
+        found = json.loads(pins.read_text()).get("label") if pins.exists() else None
+        return str(found) if found else f"wcat {self.version}"
+
 
 IDK_ANSWER = "I don't know."
 MEM0_USER_SUFFIX = {"mem0-default": "-default", "mem0-raw": "-raw"}
@@ -224,6 +345,7 @@ VIEWS = {
     "mem0": MemoryView(roots=(RELAY_INSIDE, *SPILL, *SCRATCH)),
     "openviking": MemoryView(roots=(RELAY_INSIDE, *SPILL, *SCRATCH)),
     "qmd": MemoryView(roots=(QMD_STORE_INSIDE, *SPILL, *SCRATCH)),
+    **{rival.kind: MemoryView(roots=(rival.inside, *SPILL, *SCRATCH)) for rival in LOCAL_RIVALS.values()},
     "memory-bank-src": MemoryView(
         roots=(BANK_INSIDE, RAW_INSIDE, "/work/AGENTS.md", *SPILL, *SCRATCH),
         relative=("memory-bank", "raw", "AGENTS.md"),
@@ -1179,6 +1301,13 @@ class R3Round(R2Round):
         super().__post_init__()
         self.stores = STORES / self.size
         self.native = self.native or native_root(self.size)
+        self.rival_bin().mkdir(parents=True, exist_ok=True)
+        for name, rival in LOCAL_RIVALS.items():
+            write_executable(self.rival_bin() / name, rival.launcher())
+
+    def rival_bin(self) -> Path:
+        """The Basic Memory and MemPalace launchers for this size's stores, mounted at RIVAL_BIN_INSIDE."""
+        return RIVAL_BIN / self.size
 
     def install(self) -> None:
         LAUNCHER.mkdir(parents=True, exist_ok=True)
@@ -1192,6 +1321,7 @@ class R3Round(R2Round):
             "mem0": f"{RELAY_INSIDE}/mem0",
             "ov": f"{RELAY_INSIDE}/ov",
             "qmd": f"{QMD_INSIDE}/node_modules/.bin/qmd",
+            **{name: f"{RIVAL_BIN_INSIDE}/{name}" for name in LOCAL_RIVALS},
         }
         if not (PYX / "bin" / "python3").exists():
             raise PermanentError(f"no python venv at {PYX}: run `round.py tools` first (the ceiling needs it)")
@@ -1232,7 +1362,10 @@ class R3Round(R2Round):
             new = self.wcat_setup(self.ROW_SET["wcat-b-new"])
             skill_from = (WCAT_NEWSKILL_SOURCE or "wcat-b-new") if new.pinned else "placeholder"
             return dataclasses.replace(old, store=store, home=homes / name, skill_from=skill_from)
-        return WcatSetup(WCAT_NEW_VERSION, *wcat_tools(WCAT_NEW_VERSION), store, homes / name)
+        prefix, wrappers = wcat_tools(WCAT_NEW_VERSION)
+        # A build from main is pinned under its commit (wcat-main-<sha>, owner rule 2026-12-05) and prints its
+        # package version: the row's version is what the install says it is.
+        return WcatSetup(installed_version(prefix) or WCAT_NEW_VERSION, prefix, wrappers, store, homes / name)
 
     def wcat_database(self, row: Row | None = None) -> Path:
         return self.wcat_setup(row).database
@@ -1252,9 +1385,11 @@ class R3Round(R2Round):
             stamp = setup.home.with_name(f"{setup.home.name}.made.json")
             source = self.wcat_setup(self.ROW_SET[setup.skill_from]) if setup.skill_from in self.ROW_SET else None
             folder_source = setup.skill_from not in ("", "placeholder") and source is None
-            stamped = WCAT_NEW_VERSION if folder_source else source.version if source else ""
+            new = self.wcat_setup(self.ROW_SET["wcat-b-new"])
+            stamped = new.version if folder_source else source.version if source else ""
             want = {
                 "version": setup.version,
+                "prefix": str(setup.prefix),
                 "store": str(setup.store),
                 "skill_from": setup.skill_from,
                 "skill_from_version": stamped,
@@ -1356,6 +1491,26 @@ class R3Round(R2Round):
                     "NO_COLOR": "1",
                 },
             )
+        if row.kind in RIVAL_OF_KIND:
+            rival = RIVAL_OF_KIND[row.kind]
+            store = self.stores / rival.store
+            tools = dataclasses.replace(
+                tools,
+                read_only_at=(
+                    *tools.read_only_at,
+                    (rival.venv, str(rival.venv)),
+                    (rival.python, str(rival.python)),
+                    (self.rival_bin(), RIVAL_BIN_INSIDE),
+                ),
+                # Overlays: the CLI's reads write its logs, WAL and locks; they vanish with the session. Only the
+                # store's home and raw files: beside them lie the build's records, and coverage.json holds key values.
+                overlays=(
+                    *tools.overlays,
+                    *((store / part, f"{rival.inside}/{part}") for part in RIVAL_STORE_PARTS),
+                    *((c, str(c)) for c in rival.caches),
+                ),
+                env=tools.env | dict(TELEMETRY_OFF),
+            )
         return tools
 
     def home(self, row: Row, trial: Path) -> Path:
@@ -1372,6 +1527,8 @@ class R3Round(R2Round):
         if row.skill and row.kind == "qmd":
             # qmd's own skill, as its package ships it (its metadata says 2.3.0 inside the 2.9.0 package).
             shutil.copytree(QMD_SKILL, home / ".agents" / "skills" / "qmd")
+        if row.skill and row.kind in RIVAL_OF_KIND:
+            install_rival_skills(RIVAL_OF_KIND[row.kind], home / ".agents" / "skills")
         return home
 
     def build(self) -> dict[str, Any]:
@@ -1454,8 +1611,9 @@ class R3Round(R2Round):
         """Round 2's recount reads hermes-home-after/, which pruning removed: count from the kept transcript."""
         if not (trial / "transcript.db.gz").exists():
             return super().recount(result, row, trial)
-        with transcript(trial) as home, tempfile.TemporaryDirectory(prefix="wcat-r3-recount-", dir="/var/tmp") as tmp:
-            staged = Path(tmp)  # nosec B108
+        recount_dir = tempfile.TemporaryDirectory(prefix="wcat-r3-recount-", dir="/var/tmp")  # nosec B108
+        with transcript(trial) as home, recount_dir as tmp:
+            staged = Path(tmp)
             (staged / "hermes-home-after").symlink_to(home)
             (staged / "out").symlink_to(trial / "out")
             return super().recount(result, row, staged)
@@ -1521,6 +1679,8 @@ def own_skill(row: Row) -> str:
         return ""
     if row.kind == "qmd":
         return QMD_SKILL.name
+    if row.kind in RIVAL_OF_KIND:
+        return rival_skill_names(RIVAL_OF_KIND[row.kind])[0]
     return "wcat" if row.kind == "wcat" else r2.RIVAL_SKILLS[row.kind].name
 
 
@@ -1554,7 +1714,7 @@ def build_pyx(into: Path = PYX, python: str = "/usr/bin/python3") -> dict[str, A
     """A venv on the system python (the jail mounts /usr) with pinned packages; the one step with network."""
     if not (into / "bin" / "python3").exists():
         subprocess.run(["uv", "venv", "--python", python, str(into)], check=True, capture_output=True)  # noqa: S603, S607  # nosec
-    subprocess.run(  # noqa: S603  # nosec B603
+    subprocess.run(  # noqa: S603  # nosec B603 B607
         ["uv", "pip", "install", "--python", str(into / "bin" / "python3"), *PYX_PACKAGES],  # noqa: S607
         check=True,
         capture_output=True,

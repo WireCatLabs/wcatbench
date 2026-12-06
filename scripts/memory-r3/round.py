@@ -312,7 +312,10 @@ def wcat_preflight(round_: r3.R3Round, rows: list[str]) -> dict[str, dict[str, A
         if skill == r3.placeholder_skill_sha256():
             raise PermanentError(f"{name}: its skill is the placeholder (sha256 {skill}): pin the release first")
         out[name] = {
-            "version": setup.version,
+            "version": setup.version if setup.label == f"wcat {setup.version}" else setup.label,
+            "label": setup.label,
+            "package_version": setup.version,
+            "prefix": str(setup.prefix),
             "store": str(setup.store),
             "home": str(home),
             "skill_from": setup.skill_from or name,
@@ -326,6 +329,26 @@ def wcat_preflight(round_: r3.R3Round, rows: list[str]) -> dict[str, dict[str, A
     pair = [out[n]["skill_sha256"] for n in ("wcat-b-newskill", "wcat-b-new") if n in out]
     if len(pair) == 2 and pair[0] != pair[1]:
         raise PermanentError(f"wcat-b-newskill's skill {pair[0]} is not wcat-b-new's {pair[1]}")
+    return out
+
+
+def rival_preflight(rows: list[str]) -> dict[str, dict[str, Any]]:
+    """Basic Memory's and MemPalace's label, the skill files their sessions get (each file's sha256) and one sha256
+    over the skill text (lead, 2026-12-05)."""
+    out: dict[str, dict[str, Any]] = {}
+    for name in rows:
+        rival = r3.RIVAL_OF_KIND.get(r3.ROWS[name].kind)
+        if rival is None:
+            continue
+        with tempfile.TemporaryDirectory(prefix="wcat-r3-skills-") as tmp:
+            files = r3.install_rival_skills(rival, Path(tmp))
+            text = r2.folder_digest(Path(tmp))
+        out[name] = {
+            "label": rival.label,
+            "sources": [str(s) for s in rival.skills],
+            "skill_files": files,
+            "skill_text_sha256": text,
+        }
     return out
 
 
@@ -349,6 +372,9 @@ def stage_preflight(round_: r3.R3Round, rows: list[str], questions: list[str], a
             versions[name] = local_tool_version(viking.OV)
         elif kind == "wcat":
             versions[name] = session_wcat_version(round_, name)
+        elif kind in r3.RIVAL_OF_KIND:
+            rival = r3.RIVAL_OF_KIND[kind]
+            versions[name] = local_tool_version(rival.venv / "bin" / rival.cli).splitlines()[0]
         elif kind in ("archive", "memory-bank-src"):
             # The file rows' tools: their versions belong in the record as much as a CLI's (pilot review C7).
             tools = {"rg": Path("/usr/bin/rg"), "jq": Path("/usr/bin/jq"), "python": r3.PYX / "bin" / "python"}
@@ -361,6 +387,7 @@ def stage_preflight(round_: r3.R3Round, rows: list[str], questions: list[str], a
         "prompt_sha256": hashes,
         "tool_versions": versions,
         "wcat_rows": wcat_preflight(round_, rows),
+        "local_rivals": rival_preflight(rows),
         "agent": {"provider": getattr(agent_, "provider", "unknown"), "model": getattr(agent_, "model", "unknown")},
         "judge_text_sha256": judge3.frozen_text(),
         "corpus_md5": hashlib.md5(corpus, usedforsecurity=False).hexdigest(),

@@ -4,6 +4,7 @@ stage with a mocked agent and judge. No CLI, network or model runs here."""
 from __future__ import annotations
 
 import csv
+import dataclasses
 import email.message
 import gzip
 import hashlib
@@ -408,6 +409,44 @@ def describe_secondary_tables():
             assert isinstance(r3.own_skill(each), str)
             assert bool(r3.own_skill(each)) == each.skill
         assert r3.prompt_hash(variant="b") == "ba85d187730438f96b111018e41b7ad231e778b3f8ec142472ae25cbca25f4bf"
+
+    def it_runs_basic_memory_and_mempalace_by_their_cli_over_an_overlay_of_their_store(
+        world: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        skills = tmp_path / "skills"
+        (skills / "memory-continue").mkdir(parents=True)
+        (skills / "memory-continue" / "SKILL.md").write_text("---\nname: memory-continue\n---\nbody")
+        (tmp_path / "search.md").write_text("# MemPalace Search\n")
+        bm = dataclasses.replace(r3.LOCAL_RIVALS["bm"], skills=(skills / "memory-continue",))
+        mp = dataclasses.replace(r3.LOCAL_RIVALS["mempalace"], skills=(tmp_path / "search.md",))
+        monkeypatch.setattr(r3, "RIVAL_OF_KIND", {bm.kind: bm, mp.kind: mp})
+        monkeypatch.setattr(r3, "RIVAL_BIN", tmp_path / "rival-bin")
+        view = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
+        round_ = r3.R3Round(dataset=view, size="1x", agent=None)
+        launcher = (r3.RIVAL_BIN / "1x" / "bm").read_text()
+        assert "HOME=/data/basic-memory-md/home " in launcher
+        assert str(r3.STORES) not in launcher
+        assert "ORT_DISABLE_TELEMETRY=1" in launcher
+        assert launcher.endswith(f'exec {bm.venv}/bin/bm "$@"\n')
+        row = r3.ROWS["mempalace-md"]
+        tools = round_.tools(row, tmp_path / "run" / "trials" / "mempalace-md" / "q1")
+        store = r3.STORES / "1x" / "mempalace-md"
+        assert (store / "home", "/data/mempalace-md/home") in tools.overlays
+        assert (store / "raw", "/data/mempalace-md/raw") in tools.overlays
+        assert not [inside for _, inside in tools.overlays if inside == "/data/mempalace-md"]
+        assert r3.VIEWS["mp-md"].roots[0] == "/data/mempalace-md"
+        assert (mp.venv, str(mp.venv)) in tools.read_only_at
+        assert (round_.rival_bin(), r3.RIVAL_BIN_INSIDE) in tools.read_only_at
+        assert tools.env["ORT_DISABLE_TELEMETRY"] == "1"
+        written = tmp_path / "run" / "trials" / "mempalace-md" / "q1" / "home" / ".agents" / "skills" / "mempalace"
+        assert (written / "SKILL.md").read_text() == r3.MP_SKILL_FRONT + "# MemPalace Search\n"
+        assert r3.own_skill(row) == "mempalace"
+        assert r3.own_skill(r3.ROWS["basic-memory-md"]) == "memory-continue"
+        assert round_.tool_sentence(r3.ROWS["basic-memory-md"]).endswith("are in Basic Memory (command `bm`).")
+        found = round_script().rival_preflight(["basic-memory-md", "ceiling"])
+        assert list(found) == ["basic-memory-md"]
+        assert list(found["basic-memory-md"]["skill_files"]) == ["memory-continue/SKILL.md"]
+        assert "MCP-native" in found["basic-memory-md"]["label"]
 
     def it_gives_the_empty_store_row_wcat_bs_home_over_a_store_with_no_database(world: dict[str, Path], tmp_path: Path):
         view = r3.dataset_view(world["corpus"], world["dev"], tmp_path / "view")
@@ -1042,7 +1081,7 @@ def describe_sg_store():
             {"memory": r3.context_text(r), "metadata": {"rid": stores_.unit_ids(records)[str(r["id"])]}}
             for r in records
         ]
-        monkeypatch.setattr(stores_, "mem0_memories", lambda user, account: memories)
+        monkeypatch.setattr(stores_, "mem0_memories", lambda user, account, *_: memories)
         round_ = SimpleNamespace(dataset=dataset, size="1x", stores=tmp_path / "stores")
         (tmp_path / "stores" / "mem0-default").mkdir(parents=True)
         (tmp_path / "stores" / "mem0-default" / "build.json").write_text(json.dumps({"user": "u", "complete": True}))
@@ -1323,6 +1362,12 @@ def describe_dry_stage():
         reply["out"] = "wcat 3.2.8 (@wirecat/cli-base, run by wcat-wirecat 3.10.24)"
         with pytest.raises(PermanentError, match="session jail"):
             round_py.session_wcat_version(round_)
+
+    def it_labels_a_main_build_by_its_pinned_commits(tmp_path: Path):
+        setup = r3.WcatSetup("3.10.32", tmp_path, tmp_path / "bin", tmp_path / "store", tmp_path / "home")
+        assert setup.label == "wcat 3.10.32"
+        (tmp_path / "pins.json").write_text(json.dumps({"label": "wcat main 269beff4eb + cli-core 325c136f97"}))
+        assert setup.label == "wcat main 269beff4eb + cli-core 325c136f97"
 
     def it_blocks_a_stage_over_the_pilot_size_without_a_reviewed_pilot(world: dict[str, Path]):
         round_py = round_script()
@@ -1709,6 +1754,11 @@ def describe_store_reading():
 
         with pytest.raises(stores_.PermanentError, match="2400 distinct memories, Mem0 counts 2401"):
             stores_.windowed(short, "u")
+        stats: dict[str, Any] = {}
+        assert len(stores_.windowed(short, "u", accept_missing=1, stats=stats)) == 2400
+        assert stats["mem0_count"] == 2401
+        assert stats["distinct"] == 2400
+        assert 0 < stats["retrievals"] <= 121
 
 
 def describe_rivals():
@@ -2219,7 +2269,7 @@ def describe_mem0_cost_pilot():
         monkeypatch.setattr(
             stores_,
             "mem0_memories",
-            lambda user, account: fake.request("POST", "/v3/memories/", {"filters": {"user_id": user}})["results"],
+            lambda user, account, *_: fake.request("POST", "/v3/memories/", {"filters": {"user_id": user}})["results"],
         )
         bundle = json.loads(rivals.small_inspection(build).read_text())
         assert bundle["build"]["complete"]
@@ -2351,14 +2401,31 @@ def describe_mem0_cost_pilot():
     def it_exports_a_finished_store_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         listed = {"calls": 0}
 
-        def memories(user: str, account: str) -> list[dict[str, Any]]:
+        def memories(
+            user: str, account: str, accept_missing: int = 0, stats: dict[str, Any] | None = None
+        ) -> list[dict[str, Any]]:
             listed["calls"] += 1
+            listed["accept"] = accept_missing
+            if stats is not None:
+                stats |= {"mem0_count": 2, "distinct": 1, "retrievals": 3}
             return [{"memory": "Fact", "metadata": {"rid": "u1"}}]
 
         monkeypatch.setattr(stores_, "mem0_memories", memories)
         (tmp_path / "build.json").write_text(json.dumps({"user": "r3-u", "complete": True}))
         assert stores_.mem0_export(tmp_path, "r3-u", "acct") == stores_.mem0_export(tmp_path, "r3-u", "acct")
         assert listed["calls"] == 1
+        assert listed["accept"] == 0
+
+        (tmp_path / stores_.MEM0_EXPORT).unlink()
+        accepted = {"missing": 1, "count": 2, "caveat": "1 of 2 memories not exportable"}
+        (tmp_path / "build.json").write_text(
+            json.dumps({"user": "r3-u", "complete": True, "export_shortfall_accepted": accepted})
+        )
+        stores_.mem0_export(tmp_path, "r3-u", "acct")
+        head = json.loads((tmp_path / stores_.MEM0_EXPORT).read_text().splitlines()[0])
+        assert listed["accept"] == 1
+        assert head["caveat"] == "1 of 2 memories not exportable"
+        assert head["retrievals"] == 3
 
 
 def describe_one_rendering():

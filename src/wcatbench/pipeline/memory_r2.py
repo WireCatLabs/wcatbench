@@ -34,7 +34,7 @@ from loguru import logger
 
 from wcatbench.agents.hermes import HERMES_HOME, HERMES_ROOT, Tools
 from wcatbench.core.errors import PermanentError
-from wcatbench.core.jail import INSIDE_HOME, Jail
+from wcatbench.core.jail import INSIDE_HOME, Jail, last_json
 from wcatbench.core.relay import Relay
 from wcatbench.core.secrets import redact_tree
 from wcatbench.core.types import Outcome
@@ -43,7 +43,6 @@ from wcatbench.pipeline import memory_r2_basic_memory as bm_
 from wcatbench.pipeline import memory_r2_zep as zep_
 from wcatbench.pipeline.full_use import CLAUDE_LIMIT, QUOTA, auth_failed, guard_disk, guard_spend, system_prompts
 from wcatbench.pipeline.memory_r2_calls import MemoryView, count_session, install_shims, write_executable
-from wcatbench.stores.wcat import last_json
 
 ROOT = Path(os.environ.get("WCATBENCH_R2_ROOT", "/home/leemour/.cache/wcat-bench2"))
 TOOLS = ROOT / "tools"

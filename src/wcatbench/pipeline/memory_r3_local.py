@@ -308,6 +308,8 @@ MEMPALACE = MP_HOME / "venv" / "bin" / "mempalace"
 # Chroma keeps its ONNX MiniLM under ~/.cache/chroma, so each store's HOME downloaded it again (79 MB, 95% of the small
 # store's size; review r3-more-small-md FIND-1). One shared copy, linked into every store's HOME.
 MP_CHROMA = TOOLS / "mp-chroma"
+# memory_r3.RIVAL_STORE_INSIDE: the session jail mounts a rival's store parts at /data/<store>/<part>.
+MP_INSIDE_ROOT = "/data"
 
 
 def mp_env(root: Path) -> dict[str, str]:
@@ -339,6 +341,9 @@ def mp_export(root: Path, view: Path) -> dict[str, str]:
     if not palaces:
         raise FileNotFoundError(f"no chroma.sqlite3 under {root / 'home'}")
     out: dict[str, list[str]] = {}
+    # The store's paths were rewritten to where the session jail mounts it (lead ruling A, 2026-12-05): an exported
+    # drawer printed the build's host path.
+    inside = Path(MP_INSIDE_ROOT) / root.name / view.name
     # Drawers hold the text; closets are index lines pointing at drawers (review r3-more-small-md FIND-7).
     drawers_only = (
         "SELECT m.id, m.key, m.string_value FROM embedding_metadata m JOIN embeddings e ON e.id = m.id "
@@ -354,7 +359,8 @@ def mp_export(root: Path, view: Path) -> dict[str, str]:
             text = meta.get("chroma:document") or ""
             if source and text:
                 path = Path(source)
-                name = str(path.relative_to(view)) if path.is_absolute() and path.is_relative_to(view) else source
+                base = next((b for b in (view, inside) if path.is_absolute() and path.is_relative_to(b)), None)
+                name = str(path.relative_to(base)) if base else source
                 out.setdefault(name, []).append(text)
     return {name: "\n".join(texts) for name, texts in out.items()}
 
