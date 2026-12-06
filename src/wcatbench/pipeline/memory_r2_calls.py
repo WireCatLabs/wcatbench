@@ -15,7 +15,6 @@ import os
 import posixpath
 import re
 import shlex
-import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -521,14 +520,13 @@ def transcript_calls(state_db: Path) -> list[Call]:
     """Every tool call of the session from Hermes' state.db, with its time window and output size."""
     if not state_db.exists():
         return []
-    db = sqlite3.connect(f"file:{state_db}?mode=ro", uri=True)
-    try:
-        rows = db.execute(
-            "SELECT role, coalesce(content, ''), coalesce(tool_calls, ''), coalesce(tool_call_id, ''), timestamp "
-            "FROM messages ORDER BY id"
-        ).fetchall()
-    finally:
-        db.close()
+    from wcatbench.agents.hermes import state_rows
+
+    (rows,) = state_rows(
+        state_db,
+        "SELECT role, coalesce(content, ''), coalesce(tool_calls, ''), coalesce(tool_call_id, ''), timestamp "
+        "FROM messages ORDER BY id",
+    )
     pending: dict[str, Call] = {}
     calls: list[Call] = []
     for role, content, tool_calls, call_id, stamp in rows:

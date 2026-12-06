@@ -286,18 +286,33 @@ def move(source: Path, target: Path) -> None:
             shutil.move(str(source), str(target))
 
 
+def state_rows(database: Path, *queries: str) -> list[list[tuple]]:
+    """Rows of Hermes' state.db, read from a copy. A session can end with a hot rollback journal beside the db (an
+    FTS rebuild cut short); SQLite must roll it back before any read, which a read-only open cannot do ("attempt to
+    write a readonly database", unans-1, 2026-12-06). The copy takes the journal along and leaves the trial as it
+    was."""
+    import sqlite3
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as folder:
+        copy_ = Path(folder) / database.name
+        for suffix in ("", "-journal", "-wal"):
+            source = database.with_name(database.name + suffix)
+            if source.exists():
+                shutil.copyfile(source, copy_.with_name(copy_.name + suffix))
+        db = sqlite3.connect(copy_)
+        try:
+            return [db.execute(query).fetchall() for query in queries]
+        finally:
+            db.close()
+
+
 def transcript_text(after: Path) -> str:
     """Every message and tool call of the session, as one text, for the scan."""
-    import sqlite3
-
     parts: list[str] = []
     database = after / "state.db"
     if database.exists():
-        db = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
-        try:
-            rows = db.execute("SELECT coalesce(content, ''), coalesce(tool_calls, '') FROM messages").fetchall()
-        finally:
-            db.close()
+        (rows,) = state_rows(database, "SELECT coalesce(content, ''), coalesce(tool_calls, '') FROM messages")
         parts += [f"{content}\n{calls}" for content, calls in rows]
     for dump in sorted((after / "sessions").glob("*.json")) if (after / "sessions").exists() else []:
         parts.append(dump.read_text(errors="replace"))
@@ -306,17 +321,14 @@ def transcript_text(after: Path) -> str:
 
 def tool_activity(after: Path) -> dict[str, object]:
     """How many tool calls the session made, by tool, and the text the tools returned (the retrieved stage)."""
-    import sqlite3
-
     database = after / "state.db"
     if not database.exists():
         return {"tool_calls": 0, "by_tool": {}, "outputs": ""}
-    db = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
-    try:
-        calls = db.execute("SELECT coalesce(tool_calls, '') FROM messages WHERE role = 'assistant'").fetchall()
-        outputs = db.execute("SELECT coalesce(content, '') FROM messages WHERE role = 'tool'").fetchall()
-    finally:
-        db.close()
+    calls, outputs = state_rows(
+        database,
+        "SELECT coalesce(tool_calls, '') FROM messages WHERE role = 'assistant'",
+        "SELECT coalesce(content, '') FROM messages WHERE role = 'tool'",
+    )
     by_tool: dict[str, int] = {}
     for (raw,) in calls:
         try:

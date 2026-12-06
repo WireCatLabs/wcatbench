@@ -437,6 +437,35 @@ def describe_session_helpers():
         (tmp_path / "stderr.txt").write_text("HTTP 429 Too Many Requests")
         assert memory_r2.quota_refused(tmp_path)
 
+    def it_reads_a_transcript_left_with_a_hot_rollback_journal(tmp_path: Path):
+        import shutil
+
+        from wcatbench.agents.hermes import transcript_text
+
+        live, after = tmp_path / "live", tmp_path / "after"
+        live.mkdir()
+        after.mkdir()
+        db = sqlite3.connect(live / "state.db")
+        db.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY, role TEXT, content TEXT, tool_calls TEXT)")
+        db.executemany("INSERT INTO messages (role, content) VALUES ('user', ?)", [("x" * 500,)] * 200)
+        db.commit()
+        # A small cache makes the update spill into the db file, so the copy needs the journal rolled back.
+        db.execute("PRAGMA cache_size=1")
+        db.execute("BEGIN")
+        db.execute("UPDATE messages SET content = 'y'")
+        for name in ("state.db", "state.db-journal"):
+            shutil.copyfile(live / name, after / name)
+        db.rollback()
+        db.close()
+        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+            sqlite3.connect(f"file:{after / 'state.db'}?mode=ro", uri=True).execute("SELECT 1 FROM messages").fetchall()
+
+        text = transcript_text(after)
+
+        assert text.count("x" * 500) == 200
+        assert "y" not in text
+        assert (after / "state.db-journal").exists()
+
     def it_digests_a_folder(tmp_path: Path):
         (tmp_path / "a").write_text("1")
         before = memory_r2.folder_digest(tmp_path)
