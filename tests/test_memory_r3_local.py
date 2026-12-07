@@ -185,6 +185,8 @@ def test_move_paths_points_configs_and_databases_at_the_jail_mount_and_back(tmp_
     db = sqlite3.connect(root / "home" / ".basic-memory" / "memory.db")
     db.execute("CREATE TABLE project (name TEXT, path TEXT, n INTEGER)")
     db.execute("INSERT INTO project VALUES ('archive', ?, 1)", (f"{root}/raw",))
+    db.execute("CREATE VIRTUAL TABLE search USING fts5(body)")
+    db.execute("INSERT INTO search VALUES ('notes')")
     db.commit()
     db.close()
     assert local_.move_paths(root, str(root), "/data/basic-memory-md") == 2

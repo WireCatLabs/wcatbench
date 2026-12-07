@@ -77,7 +77,11 @@ def move_paths(root: Path, old: str, new: str) -> int:
     for path in (p for p in home.rglob("*") if p.is_file() and p.suffix in (".db", ".sqlite3")):
         db = sqlite3.connect(path)
         try:
-            tables = [t for (t,) in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
+            listed = db.execute("SELECT name, coalesce(sql, '') FROM sqlite_master WHERE type = 'table'").fetchall()
+            # A virtual table (Basic Memory's vec0, a full-text index) needs its module and owns its shadow tables:
+            # writing those directly would break the index, and they hold no paths
+            virtual = [name for name, sql in listed if sql.upper().startswith("CREATE VIRTUAL")]
+            tables = [name for name, _ in listed if not any(name == v or name.startswith(f"{v}_") for v in virtual)]
             for table in tables:
                 for column in [c[1] for c in db.execute(f'PRAGMA table_info("{table}")')]:
                     try:
