@@ -1311,7 +1311,16 @@ def memories_by_record(units_: list[dict[str, Any]], memories: list[dict[str, An
 
 # Session folders.
 
-KEEP = ("result.json", "prompt.txt", "system-prompt.txt", "stdout.txt", "stderr.txt", "transcript.db.gz")
+# events.jsonl: a Claude Code session's own stream, with each request's token usage, which its state.db does not hold.
+KEEP = (
+    "result.json",
+    "prompt.txt",
+    "system-prompt.txt",
+    "stdout.txt",
+    "stderr.txt",
+    "events.jsonl",
+    "transcript.db.gz",
+)
 KEEP_OUT = ("calls.jsonl", "usage.json", "egress.jsonl", "shim-state.json")
 
 

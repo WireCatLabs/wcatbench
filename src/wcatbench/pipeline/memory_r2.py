@@ -15,6 +15,7 @@ Layout:
 from __future__ import annotations
 
 import csv
+import dataclasses
 import hashlib
 import json
 import os
@@ -502,9 +503,15 @@ class R2Round:
             shutil.copytree(source, home / ".agents" / "skills" / source.name)
         return home
 
+    def view(self, row: Row) -> MemoryView:
+        """The row's memory, plus where this agent saves a long output it then tells the model to read."""
+        view = self.VIEW_SET[row.kind]
+        extra = tuple(getattr(getattr(self, "agent", None), "spill_roots", ()))
+        return dataclasses.replace(view, roots=(*view.roots, *extra)) if view.roots and extra else view
+
     def tools(self, row: Row, trial: Path) -> Tools:
         home = self.home(row, trial)
-        view = self.VIEW_SET[row.kind]
+        view = self.view(row)
         env = {
             "PATH": session_path(row),
             "HOME": INSIDE_HOME,
@@ -570,7 +577,7 @@ class R2Round:
         (trial / "stdout.txt").write_text(reply.stdout)
         (trial / "stderr.txt").write_text(reply.stderr)
         after = trial / "hermes-home-after"
-        count = count_session(after / "state.db", trial / "out" / "calls.jsonl", self.VIEW_SET[row.kind])
+        count = count_session(after / "state.db", trial / "out" / "calls.jsonl", self.view(row))
         prompts = system_prompts(after)
         if prompts:
             (trial / "system-prompt.txt").write_text("\n\n=====\n\n".join(prompts))
@@ -648,7 +655,7 @@ class R2Round:
         after = trial / "hermes-home-after" / "state.db"
         if not after.exists():
             return result
-        count = count_session(after, trial / "out" / "calls.jsonl", self.VIEW_SET[row.kind])
+        count = count_session(after, trial / "out" / "calls.jsonl", self.view(row))
         result["calls"] |= {
             "memory": count.memory,
             "orientation": count.orientation,
@@ -780,7 +787,12 @@ def quota_refused(trial: Path) -> bool:
     if not result.exists() or json.loads(result.read_text())["outcome"] != "error":
         return False
     text = "".join((trial / n).read_text() for n in ("stdout.txt", "stderr.txt") if (trial / n).exists())
-    return bool(QUOTA.search(text)) or "HTTP 429" in text or CLAUDE_LIMIT in text
+    return bool(QUOTA.search(text) or CLAUDE_LIMITS.search(text)) or "HTTP 429" in text or CLAUDE_LIMIT in text
+
+
+# Claude Code 2.1.337 names the limit it hit ("You've hit your weekly limit", "... your limit · resets 3pm"); the
+# 5-hour wording in CLAUDE_LIMIT is one of them.
+CLAUDE_LIMITS = re.compile(r"hit your [^\n]{0,40}limit|usage limit reached", re.IGNORECASE)
 
 
 def prompts_digest(prompts: list[str]) -> str:

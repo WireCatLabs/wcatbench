@@ -147,13 +147,18 @@ class Egress:
 
 @contextmanager
 def closed_network(
-    jail: Jail, argv: list[str], python: Path, hosts: frozenset[str] | None, log: Path | None = None
+    jail: Jail,
+    argv: list[str],
+    python: Path,
+    hosts: frozenset[str] | None,
+    log: Path | None = None,
+    model_hosts: frozenset[str] = MODEL_HOSTS,
 ) -> Iterator[tuple[Jail, list[str]]]:
     """The jail without network and the argv behind the forwarder, while the proxy runs; `hosts` None leaves both."""
     if hosts is None:
         yield jail, argv
         return
-    egress = Egress(MODEL_HOSTS | hosts)
+    egress = Egress(model_hosts | hosts)
     egress.start()
     try:
         closed = replace(jail, network=False, read_only_at=(*jail.read_only_at, (egress.folder, INSIDE)))

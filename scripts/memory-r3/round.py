@@ -37,6 +37,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from wcatbench.agents.claude import ClaudeAgent
 from wcatbench.agents.hermes import HermesAgent
 from wcatbench.core.errors import PermanentError
 from wcatbench.core.relay import Relay
@@ -57,6 +58,8 @@ from wcatbench.pipeline import setup_gates as setup_
 from wcatbench.pipeline.memory_r2 import HERMES_CONFIG
 
 MODEL = "gpt-5.6-terra"
+# The fallback if the Codex subscription runs out: pinned by id, so a moved alias cannot change the row's model.
+CLAUDE_MODEL = "claude-opus-5-5"
 CONFIGS = Path(__file__).resolve().parents[2] / "configs" / "rounds"
 GATES = CONFIGS / "memory-r3-setup-gates.json"
 DEFAULT_ROWS = ["wcat-b", "ceiling", "gate-key", "gate-none"]
@@ -101,8 +104,28 @@ def heldout(args: argparse.Namespace) -> bool:
     return sealed(args.set)
 
 
-def agent() -> HermesAgent:
+def agent(name: str = "hermes") -> Any:
+    if name == "claude":
+        # Bash and Skill are Hermes' `terminal,skills`; the config folder is the session HOME's .claude, where the
+        # row's skill is installed and the only place Claude Code reads user skills from.
+        return ClaudeAgent(
+            model=CLAUDE_MODEL,
+            timeout=1200,
+            config_dir=f"{r2.INSIDE_HOME}/.claude",
+            setting_sources="user",
+            tools="Bash,Skill",
+        )
     return HermesAgent(model=MODEL, toolsets="terminal,skills", config=HERMES_CONFIG, timeout=1200)
+
+
+def agent_record(agent_: Any) -> dict[str, Any]:
+    """Which agent ran the stage's sessions: every row's numbers belong to this agent and model."""
+    return {
+        "name": getattr(agent_, "name", "unknown"),
+        "provider": getattr(agent_, "provider", "unknown"),
+        "model": getattr(agent_, "model", "unknown"),
+        "version": agent_.version() if callable(getattr(agent_, "version", None)) else "",
+    }
 
 
 def round_of(args: argparse.Namespace, agent_: Any = None, run: Path | None = None) -> r3.R3Round:
@@ -112,7 +135,7 @@ def round_of(args: argparse.Namespace, agent_: Any = None, run: Path | None = No
     return r3.R3Round(
         dataset=dataset,
         size=args.size,
-        agent=agent_ or agent(),
+        agent=agent_ or agent(getattr(args, "agent", "hermes") or "hermes"),
         run=run,
         native=r3.native_root(args.size, args.pilot),
         counter=count_.counter(judge3.R3Bank(dataset)),
@@ -463,7 +486,7 @@ def stage_preflight(round_: r3.R3Round, rows: list[str], questions: list[str], a
         "tool_versions": versions,
         "wcat_rows": wcat_preflight(round_, rows),
         "local_rivals": rival_preflight(rows),
-        "agent": {"provider": getattr(agent_, "provider", "unknown"), "model": getattr(agent_, "model", "unknown")},
+        "agent": agent_record(agent_),
         "judge_text_sha256": judge3.frozen_text(),
         "corpus_md5": hashlib.md5(corpus, usedforsecurity=False).hexdigest(),
     }
@@ -492,6 +515,12 @@ def stage(args: argparse.Namespace, agent_: Any = None, judge: Any = None) -> in
             questions = [q for q in questions if q in keyed]
     try:
         preflight = stage_preflight(round_, rows, questions, round_.agent)
+        earlier = folder / "stage-preflight.json"
+        ran = json.loads(earlier.read_text()).get("agent", {}) if earlier.exists() else {}
+        # A stage reuses its finished sessions: another agent's would mix two agents in one row.
+        now = preflight["agent"]
+        if ran and (ran.get("provider"), ran.get("model")) != (now["provider"], now["model"]):
+            raise PermanentError(f"{folder.name} ran with {ran.get('provider')} {ran.get('model')}: use another --name")
     except PermanentError as error:
         (folder / "BLOCKED.md").write_text(f"# Stage blocked before any session\n\n- preflight: {error}\n")
         print(error)
@@ -594,6 +623,7 @@ def stage(args: argparse.Namespace, agent_: Any = None, judge: Any = None) -> in
             },
         },
         "label": getattr(args, "label", "") or "",
+        "agent": preflight["agent"],
         "keys": {
             "version": getattr(args, "keys", "") or "pre-registered",
             **{n: hashlib.md5((round_.dataset / n).read_bytes()).hexdigest() for n in ("key.json", "keys.json")},  # noqa: S324  # nosec B324
@@ -731,6 +761,12 @@ def main(argv: list[str] | None = None) -> int:
         help="stage: b = no answer-form line (pilot); dig = B plus the search-thoroughly line (NEED-3057 side test)",
     )
     parser.add_argument("--label", default="", help="stage: the test's label for tables.json and the page")
+    parser.add_argument(
+        "--agent",
+        choices=("hermes", "claude"),
+        default="hermes",
+        help="stage: hermes = Hermes on Codex; claude = Claude Code on the subscription (the Codex-quota fallback)",
+    )
     parser.add_argument(
         "--score-into", default="", help="stage: judge and score into this subfolder (a later key line), sessions kept"
     )
