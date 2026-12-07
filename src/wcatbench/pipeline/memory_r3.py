@@ -1490,7 +1490,9 @@ class R3Round(R2Round):
         """A row's own binary, store and home. wcat-b (and empty-store, which borrows its models) keep the
         per-process settings every earlier stage ran with (WCATBENCH_R3_WCAT_VERSION, WCATBENCH_R3_WCAT_STORE)."""
         home = self.stores / "wcat-b" / "homes" / "wcat-b"
-        old = WcatSetup(WCAT_VERSION, self.PREFIX, WCAT_BIN, self.wcat_root, home)
+        # A local build is pinned under its folder name (wcat-s3pilot-<sha>...) and prints its package version, as
+        # the other local rows do; a release's folder name is its version, so nothing changes for one.
+        old = WcatSetup(installed_version(self.PREFIX) or WCAT_VERSION, self.PREFIX, WCAT_BIN, self.wcat_root, home)
         name = row.name if row else "wcat-b"
         if name in ("wcat-b-fixed", *CODEONLY_ROWS, *SKILL_ARMS, *CORE_ARMS):
             store = Path(WCAT_FIXED_STORE) if WCAT_FIXED_STORE else self.stores / "wcat-b-fixed" / "store"
