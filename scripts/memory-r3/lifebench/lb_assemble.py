@@ -369,6 +369,9 @@ def record(ver, persona, source, index, raw, stamp, scrub, names, chats) -> dict
     elif source == "push":
         app = scrub.app(t(raw.get("source") or "System"))
         meta |= {"app": app, "status": raw.get("push_status")}
+        title = t(raw.get("title"))
+        # Most LifeBench titles already open with the app's name ("Evernote: training log reminder").
+        head = title if title.lower().startswith(app.lower()) else f"{app}: {title}"
         body = {
             "kind": "notification",
             "sub": "push",
@@ -376,7 +379,7 @@ def record(ver, persona, source, index, raw, stamp, scrub, names, chats) -> dict
             "source": f"Notifications ({person})",
             "thread": None,
             "author": app,
-            "text": f"{app}: {t(raw.get('title'))}\n{t(raw.get('content'))}".strip(),
+            "text": f"{head}\n{t(raw.get('content'))}".strip(),
         }
     else:
         text, title = photo_text(raw)
