@@ -336,6 +336,12 @@ class Scrub:
         self.counts: collections.Counter[str] = collections.Counter()
 
     def _compile(self) -> None:
+        lists = json.loads(LISTS.read_text())
+        exempt = {w.lower() for w in lists["ci_exempt"]}
+        self.brands_ci = {
+            k.lower(): v for k, v in sorted(lists["brands"].items()) if len(k) >= 5 and k.lower() not in exempt
+        }
+        self.brand_ci_re = re.compile(r"(?<![\w])(" + trie(self.brands_ci) + r")(?![\w])", re.I)
         self.brand_re = re.compile(r"(?<![\w])(" + trie(self.brands) + r")(?![\w])")
         alt = trie(self.source_only)
         self.source_only_re = re.compile(rf"(?<=[\[【])({alt})(?=[\]】])|\b({alt})(?= app\b)|^({alt})(?=: )", re.M)
@@ -350,7 +356,7 @@ class Scrub:
             if renamed != app:
                 self.app_listed[app] = renamed
                 continue
-            if app in used or not app.strip():
+            if app in used or not app.strip() or len(app.split()) > MAX_APP_WORDS:
                 continue
             words = re.findall(r"[\w'.+-]+", app)
             if all(w.lower() in keep for w in words):
@@ -376,7 +382,14 @@ class Scrub:
             self.counts["brand_source_only"] += 1
             return self.source_only[m.group(1) or m.group(2) or m.group(3)]
 
-        return self.source_only_re.sub(word, self.brand_re.sub(one, text))
+        def other_case(m: re.Match[str]) -> str:
+            self.counts["brand_other_case"] += 1
+            return self.brands_ci[m.group(1).lower()]
+
+        text = self.brand_re.sub(one, text)
+        # "XPENG", "hellobike", "github.com": the list holds one spelling; words such as "excel" stay (ci_exempt).
+        text = self.brand_ci_re.sub(other_case, text)
+        return self.source_only_re.sub(word, text)
 
     def app(self, name: str) -> str:
         name = self.brand(name)
@@ -477,6 +490,7 @@ class Scrub:
         return self.shift(text) if v2 else text
 
 
+MAX_APP_WORDS = 6
 HEADS = ["Bram", "Cor", "Dal", "Fen", "Gil", "Hav", "Jor", "Kel", "Lom", "Mar", "Nev", "Orl"]
 HEADS += ["Pell", "Quen", "Ros", "Sel", "Tam", "Ulv", "Ven", "Wyn", "Yar", "Zel", "Brin", "Cald"]
 TAILS = ["ora", "ix", "ly", "ent", "io", "ara", "eo", "um", "ex", "ine", "ova", "ast", "ock", "ery", "ane", "ith"]
@@ -505,7 +519,7 @@ PROMPT_HEAD = re.compile(
     r"\s*Please translate the following Chinese text into English, strictly adhering to the (?:following )?"
     r"requirements(?: below)?:\s*"
 )
-PROMPT_TAIL = re.compile(r"\s*Translation requirements:.*?(?:formatting marks\.?|$)", re.S)
+PROMPT_TAIL = re.compile(r"\s*Translation requirements:.*?(?:\n\s*4\.[^\n]*|$)", re.S | re.I)
 
 
 def unwrap(value):
@@ -513,7 +527,9 @@ def unwrap(value):
         return {k: unwrap(v) for k, v in value.items()}
     if isinstance(value, list):
         return [unwrap(v) for v in value]
-    if isinstance(value, str) and ("Please translate the following" in value or "Translation requirements:" in value):
+    if isinstance(value, str) and (
+        "please translate the following" in value.lower() or "translation requirements:" in value.lower()
+    ):
         inner = PROMPT_TAIL.sub("", PROMPT_HEAD.sub("", value)).strip()
         return "" if inner == "None" else inner
     return value
@@ -650,7 +666,9 @@ def record(ver, persona, source, index, raw, stamp, scrub, names, chats) -> dict
             "text": text,
         }
     elif source == "push":
-        app = scrub.app(t(raw.get("source") or "System"))
+        source_app = str(raw.get("source") or "System")
+        # A few 1.0 push records hold a whole sentence where the app goes; no app is named that way.
+        app = "System" if len(source_app.split()) > MAX_APP_WORDS else scrub.app(t(source_app))
         meta |= {"app": app, "status": raw.get("push_status")}
         title = t(raw.get("title"))
         # Most LifeBench titles already open with the app's name ("Evernote: training log reminder").
@@ -692,7 +710,11 @@ def main() -> int:
         for w in re.findall(r"[A-Z][\w'-]+", str(raw["location"].get(k) or ""))
     }
     lower_words = {w for *_, raw in rows for w in re.findall(PROSE_WORD, json.dumps(raw, ensure_ascii=False))}
-    apps = [str(raw.get("source")) for _, _, source, _, raw in rows if source == "push" and raw.get("source")]
+    apps = [
+        str(raw.get("source"))
+        for _, _, source, _, raw in rows
+        if source == "push" and raw.get("source") and len(str(raw["source"]).split()) <= MAX_APP_WORDS
+    ]
     scrub.learn_apps(apps, places, lower_words, set(names.values()))
     chats = chat_names(rows, scrub, names)
     dropped = collections.Counter()

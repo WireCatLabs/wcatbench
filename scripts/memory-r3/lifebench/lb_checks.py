@@ -71,6 +71,7 @@ def main() -> int:
         "\n".join([r["text"], r["author"] or "", r["source"] or "", json.dumps(r["metadata"], ensure_ascii=False)])
         for r in lb
     ]
+    lower_all = [t.lower() for t in texts]
     pii = collections.Counter()
     for t in texts:
         pii["real-domain e-mail"] += sum(1 for m in EMAIL.finditer(t) if not m.group(1).lower().endswith(RESERVED))
@@ -87,10 +88,12 @@ def main() -> int:
     out["report_only_numbered_things"] = sum(len(NUMBERED.findall(t)) for t in texts)
     brand_re = word_re(list(LISTS["brands"]))
     brands = collections.Counter(m.group(1) for t in texts for m in brand_re.finditer(t))
+    exempt = {w.lower() for w in LISTS["ci_exempt"]}
     any_case = word_re([k for k in LISTS["brands"] if len(k) >= 5], re.IGNORECASE)
-    out["report_only_brand_keys_other_case"] = dict(
-        collections.Counter(m.group(1) for t in texts for m in any_case.finditer(t)).most_common(15)
-    )
+    other = collections.Counter(m.group(1) for t in texts for m in any_case.finditer(t))
+    out["report_only_brand_keys_other_case_exempt"] = {k: v for k, v in other.items() if k.lower() in exempt}
+    out["brand_keys_other_case"] = {k: v for k, v in other.most_common() if k.lower() not in exempt}
+    fail += ["brand keys left in another case"] if out["brand_keys_other_case"] else []
     # A replacement can contain an original key ("Huanyu" is not a key; "Weilo Pay" is not either); keys that are
     # substrings of replacements would show here as false hits.
     out["brands_left"] = dict(brands.most_common(30))
@@ -137,7 +140,7 @@ def main() -> int:
     renamed = assembled["apps_renamed"]
     ours = list(LISTS["brands"].values()) + list(LISTS["source_only"].values()) + list(LISTS["single"])
     ours += list(renamed.values())
-    leak = sum(1 for t in texts if "Translation requirements:" in t or "Please translate the following" in t)
+    leak = sum(1 for t in lower_all if "translation requirements" in t or "please translate the following" in t)
     out["generator_prompt_left"] = leak
     fail += ["LifeBench translation prompt left in text"] if leak else []
     raw_apps, kept_apps = set(assembled["apps_raw"]), set(assembled["apps_kept"])
