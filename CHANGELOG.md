@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Fixed
+
+- **A round-3 session with no valid answer no longer counts as wrong.** A gateway that never started, an empty reply,
+  a leak or a created file makes the session invalid. `round.py stage` now lists it under `invalid` in
+  `tables.json`, does not judge it, and leaves it out of `scored`, the splits, the stage table and every denominator;
+  the interval of a row counts only the questions it has a score for, and a pair only the questions both have. The
+  stage prints the list so the sessions can be rerun. Before, `scored` was built without checking `valid`, so the
+  grep reference's 3 gateway failures in round 3 read as 3 wrong answers.
+
 ### Added
 
 - **`reload_source.py` reloads one source in a copy of a wcat store in about 5 minutes instead of a 50-minute

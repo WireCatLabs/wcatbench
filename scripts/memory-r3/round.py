@@ -225,6 +225,10 @@ def v3_calls(result: dict[str, Any], stop: int) -> dict[str, Any]:
     return result | {"calls": calls}
 
 
+def valid_session(result: dict[str, Any]) -> bool:
+    return result.get("valid") is not False and bool(str(result.get("answer") or "").strip())
+
+
 def joint_sheets(
     bank: judge3.R3Bank, results: list[dict[str, Any]], questions: list[str], seed: str
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, str]]]:
@@ -516,7 +520,13 @@ def stage(args: argparse.Namespace, agent_: Any = None, judge: Any = None) -> in
         # Sessions now, judging later on keys that are not final yet (KEYS-LATEST, 2026-12-05).
         print(f"{len(results)} sessions in {folder / 'results.jsonl'}; not judged (--no-judge)")
         return 0
-    sheets, mapping = joint_sheets(bank, results, questions, f"{args.set}-{args.name}")
+    # A session with no valid answer (a gateway that never started, an empty reply, a leak) says nothing about its row:
+    # it is listed apart, never judged, and left out of every score and denominator instead of counting as wrong.
+    invalid = sorted(f"{r['row']}|{r['question']}" for r in results if not valid_session(r))
+    judged = [r for r in results if valid_session(r)]
+    if invalid:
+        print(f"{len(invalid)} invalid sessions left out of every score, rerun them: {', '.join(invalid)}")
+    sheets, mapping = joint_sheets(bank, judged, questions, f"{args.set}-{args.name}")
     (out / "sheets.json").write_text(json.dumps(sheets, ensure_ascii=False, indent=1))
     (out / "blind-map.json").write_text(json.dumps(mapping, ensure_ascii=False, indent=1))
     value_only = getattr(args, "judge_mode", "full") == "value"
@@ -534,9 +544,10 @@ def stage(args: argparse.Namespace, agent_: Any = None, judge: Any = None) -> in
     scored = report3.outcomes([verdicts], [thirds])
     tables: dict[str, Any] = {
         "scored": {f"{r}|{q}": v for (r, q), v in sorted(scored.items()) if r in rows},
+        "invalid": invalid,
         "answerable": sorted(answerable),
         "questions": sorted(questions),
-        "splits": report3.split_scores(results, scored, answerable, rows, wrong=report3.confidently_wrong([verdicts])),
+        "splits": report3.split_scores(judged, scored, answerable, rows, wrong=report3.confidently_wrong([verdicts])),
         "judge_splits": len(report3.splits(verdicts)),
         "intervals": {
             "answerable": report3.intervals(scored, answerable, [r for r in rows if r3.ROWS[r].kind != "idk"]),
@@ -557,9 +568,9 @@ def stage(args: argparse.Namespace, agent_: Any = None, judge: Any = None) -> in
         },
         # "loose": seen = any value form in an output; "strict": the record named, 6 words of it, or a 4+ character
         # value form standing alone (lead, 2026-12-05: short forms matched unrelated text).
-        "stage_table": report3.stage_table(results, scored, answerable, rows, stored),
+        "stage_table": report3.stage_table(judged, scored, answerable, rows, stored),
         "stage_table_strict": report3.stage_table(
-            results, scored, answerable, rows, stored, seen_field="evidence_seen_strict_at"
+            judged, scored, answerable, rows, stored, seen_field="evidence_seen_strict_at"
         ),
         "stage_table_lines": {"stage_table": "loose", "stage_table_strict": f"strict (rule {r3.STRICT_RULE})"},
         "skills": r3.skill_problems(results),

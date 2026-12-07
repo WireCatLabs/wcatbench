@@ -1602,7 +1602,35 @@ def describe_oracle_names():
         assert stores_.record_names({"id": "abc", "kind": "note", "metadata": {"title": "Easter"}}) == []
 
 
+class GatewayDownAgent(FakeAgent):
+    """The gateway never starts for any question but the boiler one: no reply, outcome error."""
+
+    def session(self, prompt: str, workspace: Path, trial: Path, tools: Any) -> Any:
+        reply = super().session(prompt, workspace, trial, tools)
+        if "boiler engineer" in prompt:
+            return reply
+        return SimpleNamespace(**{**vars(reply), "stdout": "", "outcome": Outcome.ERROR, "details": {"exit": 1}})
+
+
 def describe_dry_stage():
+    def it_lists_an_invalid_session_apart_and_leaves_it_out_of_every_score(world: dict[str, Path]):
+        round_py = round_script()
+        r3.link_view(world["native"], r3.STORES / "1x" / "ceiling" / "archive")
+        args = round_py.argparse.Namespace(
+            size="1x", set="dev", pilot=False, rows="ceiling", questions="k1,k4", name="gateway"
+        )
+        assert round_py.stage(args, GatewayDownAgent(), fake_judge) == 0
+        folder = r3.RUNS / "1x" / "dev" / "gateway"
+        tables = json.loads((folder / "tables.json").read_text())
+        assert tables["invalid"] == ["ceiling|k4"]
+        assert tables["scored"] == {"ceiling|k1": True}
+        assert "ceiling" not in json.loads((folder / "blind-map.json").read_text())["k4"].values()
+        assert tables["splits"]["ceiling"]["answerable"] == {"n": 1, "right": 1}
+        assert tables["splits"]["ceiling"]["unanswerable"]["n"] == 0
+        assert tables["intervals"]["all"]["rows"]["ceiling"]["n"] == 1
+        assert tables["intervals"]["all"]["rows"]["ceiling"]["right"] == 1
+        assert tables["stage_table"]["ceiling"]["answerable"] == 1
+
     def it_does_not_ask_a_question_the_key_line_dropped(world: dict[str, Path]):
         round_py = round_script()
         r3.link_view(world["native"], r3.STORES / "1x" / "ceiling" / "archive")
