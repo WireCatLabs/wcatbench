@@ -1,6 +1,14 @@
 {
  "about": "Fixed lists of lb_assemble.py (stage 3, 2026-12-07). brands: real companies, apps, banks, chains and the personas' employers, renamed by owner ruling 2026-12-07 (v3 rule: no real brands); longest key first, whole words, case-insensitive. source_only: brand names that are also common English words, renamed only in a notification's app name and in bracket or 'X app' forms. names: v3 person name parts used as names in LifeBench (scan.py output, 2026-12-07); words such as West, Price, Long, Rice stay. Public places (mountains, parks, streets, districts, hospitals and universities that employ no persona) are kept.",
  "brands": {
+  "iCloud": "Skyvault",
+  "Dell": "Dalbrook",
+  "Caixin": "Ledgerline",
+  "Meinian Onehealth": "Wellspan Checkup",
+  "Shell House Hunting": "Burrowly Homes",
+  "ClassPass": "Classhop",
+  "Bank of Xiamen": "Egret Isle Bank",
+  "Apple store": "Orchard store",
   "WeChat Pay": "Weilo Pay",
   "WeChat Work": "Weilo Work",
   "WeChat Reading": "Weilo Reader",

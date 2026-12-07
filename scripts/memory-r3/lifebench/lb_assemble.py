@@ -85,6 +85,201 @@ IDN = re.compile(r"(?<!\d)\d{17}[\dXx](?!\d)")
 STREET_NO = re.compile(
     r"\b(?:No\. ?)?\d+(?:-\d+)?,? (?=(?:[A-Z][\w'-]* ){1,4}(?:Road|Street|Avenue|Lane|Highway|Boulevard)\b)"
 )
+# The +364-day move keeps weekdays but puts a holiday one day early: a 2.0 record written on the holiday that names it
+# would say "New Year's Day" on 31 December (data review 2026-12-07). Lunar holidays fall on other days in 2026.
+FIXED_HOLIDAYS = {
+    "New Year's Day": (1, 1),
+    "New Year": (1, 1),
+    "Valentine's Day": (2, 14),
+    "Women's Day": (3, 8),
+    "Labour Day": (5, 1),
+    "Labor Day": (5, 1),
+    "Children's Day": (6, 1),
+    "Teachers' Day": (9, 10),
+    "Teacher's Day": (9, 10),
+    "National Day": (10, 1),
+    "Halloween": (10, 31),
+    "Christmas Eve": (12, 24),
+    "Christmas": (12, 25),
+    "New Year's Eve": (12, 31),
+}
+LUNAR_TODAY = re.compile(
+    r"(?=.*\b(?:today|tonight|this morning|this evening)\b)(?=.*\b(?:Spring Festival|Chinese New Year|Lunar New Year|"
+    r"Lantern Festival|Dragon Boat Festival|Mid-Autumn Festival|Qingming|Tomb-Sweeping|Double Ninth|Qixi|Laba)\b)",
+    re.I | re.S,
+)
+# Words an app's name may hold and still be no brand ("System Battery Management", "Health app", "Tianjin Metro").
+# A lower-case word in prose, not part of a domain or address ("cnki.net" must not make CNKI a plain word).
+PROSE_WORD = re.compile(r"(?<![\w./@-])[a-z][a-z'-]+(?![\w@]|\.[a-z])")
+GENERIC_APP_WORDS = {
+    # MTR runs Hong Kong's metro: kept like a place, as are the city metros below (owner ruling on brands, 2026-12-07).
+    "mtr",
+    "system",
+    "app",
+    "apps",
+    "application",
+    "applications",
+    "health",
+    "healthy",
+    "fitness",
+    "sports",
+    "sport",
+    "exercise",
+    "and",
+    "of",
+    "the",
+    "my",
+    "phone",
+    "calendar",
+    "clock",
+    "alarm",
+    "weather",
+    "notes",
+    "note",
+    "memo",
+    "memorandum",
+    "reminder",
+    "reminders",
+    "settings",
+    "setting",
+    "display",
+    "music",
+    "browser",
+    "email",
+    "mail",
+    "podcast",
+    "bank",
+    "banking",
+    "store",
+    "storage",
+    "battery",
+    "management",
+    "manager",
+    "assistant",
+    "monitoring",
+    "tracker",
+    "smart",
+    "home",
+    "scale",
+    "body",
+    "fat",
+    "running",
+    "run",
+    "yoga",
+    "meditation",
+    "sleep",
+    "shopping",
+    "news",
+    "reading",
+    "reader",
+    "camera",
+    "photos",
+    "photo",
+    "gallery",
+    "video",
+    "maps",
+    "map",
+    "messages",
+    "message",
+    "text",
+    "sms",
+    "call",
+    "calls",
+    "contacts",
+    "files",
+    "file",
+    "security",
+    "service",
+    "services",
+    "center",
+    "centre",
+    "wallet",
+    "pay",
+    "payment",
+    "payments",
+    "ledger",
+    "bookkeeping",
+    "accounting",
+    "finance",
+    "tax",
+    "income",
+    "individual",
+    "medical",
+    "insurance",
+    "hospital",
+    "clinic",
+    "doctor",
+    "school",
+    "class",
+    "classroom",
+    "study",
+    "learning",
+    "family",
+    "kids",
+    "baby",
+    "parenting",
+    "pregnancy",
+    "food",
+    "delivery",
+    "takeout",
+    "grocery",
+    "taxi",
+    "metro",
+    "bus",
+    "ferry",
+    "railway",
+    "train",
+    "flight",
+    "travel",
+    "hotel",
+    "cloud",
+    "drive",
+    "disk",
+    "mobile",
+    "network",
+    "data",
+    "step",
+    "steps",
+    "steps.",
+    "diet",
+    "nutrition",
+    "water",
+    "recipe",
+    "recipes",
+    "kitchen",
+    "alarm.",
+    "reminder.",
+    "health.",
+    "app.",
+    "official",
+    "public",
+    "government",
+    "city",
+    "mail.",
+    "assistant.",
+    "management.",
+    "club",
+    "community",
+    "forum",
+    "group",
+    "chat",
+    "work",
+    "office",
+    "timer",
+    "stopwatch",
+    "voice",
+    "recorder",
+    "recording",
+    "notepad",
+    "journal",
+    "diary",
+    "planner",
+    "schedule",
+    "task",
+    "tasks",
+    "to-do",
+    "todo",
+}
 URL = re.compile(r"(https?://|www\.)([A-Za-z0-9.-]+)")
 RESERVED = (".example", "example.com", "example.org", "example.net", ".test", ".invalid")
 MONTH_RE = "|".join(MONTHS)
@@ -95,6 +290,26 @@ DATES = re.compile(
     rf"|(?P<dm>\b(?P<dday>\d{{1,2}})(?P<dsuf>st|nd|rd|th)? (?P<dmon>{MONTH_RE})(?: (?P<dy>20[12]\d))?\b)"
     r"|(?P<year>(?<![\d.\-/])(?P<yy>20(?:2[3-6]))(?![\d]))"
 )
+
+
+def trie(words) -> str:
+    """One regex branch per shared prefix: a flat alternation of ~2,000 app names made a run take over 10 minutes."""
+    root: dict = {}
+    for w in words:
+        node = root
+        for ch in w:
+            node = node.setdefault(ch, {})
+        node[""] = {}
+
+    def walk(node: dict) -> str:
+        end = "" in node
+        parts = [re.escape(ch) + walk(sub) for ch, sub in sorted(node.items()) if ch]
+        if not parts:
+            return ""
+        body = parts[0] if len(parts) == 1 else "(?:" + "|".join(parts) + ")"
+        return f"(?:{body})?" if end else body
+
+    return walk(root)
 
 
 def sha(text: str) -> str:
@@ -109,18 +324,48 @@ class Scrub:
         brands = dict(lists["brands"])
         # Case-sensitive: "Excel" the app, never "excel" the verb.
         self.brands = brands
-        keys = sorted(brands, key=len, reverse=True)
-        self.brand_re = re.compile(r"(?<![\w])(" + "|".join(map(re.escape, keys)) + r")(?![\w])")
         self.source_only = dict(lists["source_only"])
-        so = sorted(self.source_only, key=len, reverse=True)
-        alt = "|".join(map(re.escape, so))
-        self.source_only_re = re.compile(rf"(?<=[\[【])({alt})(?=[\]】])|\b({alt})(?= app\b)")
+        self.app_names: dict[str, str] = {}
+        self.app_listed: dict[str, str] = {}
+        self._compile()
         single = list(lists["single"])
         self.names = {n: single[int(sha(n), 16) % len(single)] for n in dict.fromkeys(lists["names"])}
         self.name_re = re.compile(
             r"(?<![\w])(" + "|".join(map(re.escape, sorted(self.names, key=len, reverse=True))) + r")(?![\w])"
         )
         self.counts: collections.Counter[str] = collections.Counter()
+
+    def _compile(self) -> None:
+        self.brand_re = re.compile(r"(?<![\w])(" + trie(self.brands) + r")(?![\w])")
+        alt = trie(self.source_only)
+        self.source_only_re = re.compile(rf"(?<=[\[【])({alt})(?=[\]】])|\b({alt})(?= app\b)|^({alt})(?=: )", re.M)
+
+    def learn_apps(self, apps: list[str], places: set[str], lower_words: set[str], taken: set[str]) -> None:
+        """Every notification app is a brand unless each of its words is generic or a place (data review
+        2026-12-07: a fixed list missed CapCut, Dangdang, Steam...). Each gets an invented name from its sha1."""
+        keep = GENERIC_APP_WORDS | {p.lower() for p in places}
+        used = set(taken) | set(self.brands.values()) | set(self.source_only.values())
+        for app in sorted(set(apps)):
+            renamed = self.app(app)
+            if renamed != app:
+                self.app_listed[app] = renamed
+                continue
+            if app in used or not app.strip():
+                continue
+            words = re.findall(r"[\w'.+-]+", app)
+            if all(w.lower() in keep for w in words):
+                self.counts["app_kept"] += 1
+                continue
+            new = invented(app, used)
+            used.add(new)
+            self.app_names[app] = new
+            # A one-word app that is also an ordinary word ("Steam", "Calm", "Get") or a number ("1688") changes
+            # only where it stands as the app; "letting off steam" and "1688 yuan" stay.
+            if app.isdigit() or (len(words) == 1 and app == app.capitalize() and app.lower() in lower_words):
+                self.source_only[app] = new
+            else:
+                self.brands[app] = new
+        self._compile()
 
     def brand(self, text: str) -> str:
         def one(m: re.Match[str]) -> str:
@@ -129,7 +374,7 @@ class Scrub:
 
         def word(m: re.Match[str]) -> str:
             self.counts["brand_source_only"] += 1
-            return self.source_only[m.group(1) or m.group(2)]
+            return self.source_only[m.group(1) or m.group(2) or m.group(3)]
 
         return self.source_only_re.sub(word, self.brand_re.sub(one, text))
 
@@ -232,12 +477,50 @@ class Scrub:
         return self.shift(text) if v2 else text
 
 
+HEADS = ["Bram", "Cor", "Dal", "Fen", "Gil", "Hav", "Jor", "Kel", "Lom", "Mar", "Nev", "Orl"]
+HEADS += ["Pell", "Quen", "Ros", "Sel", "Tam", "Ulv", "Ven", "Wyn", "Yar", "Zel", "Brin", "Cald"]
+TAILS = ["ora", "ix", "ly", "ent", "io", "ara", "eo", "um", "ex", "ine", "ova", "ast", "ock", "ery", "ane", "ith"]
+
+
+MIDS = ["", "an", "el", "ov", "ir", "ad", "un", "et", "is", "om"]
+
+
+def invented(seed: str, used: set[str]) -> str:
+    # 24 x 10 x 16 = 3,840 names for ~2,200 apps; each try draws a fresh sha1, so the probe always ends.
+    for attempt in range(20000):
+        n = int(sha(f"{seed}:{attempt}"), 16)
+        name = HEADS[n % 24] + MIDS[(n // 24) % 10] + TAILS[(n // 240) % 16]
+        if name not in used:
+            return name
+    raise SystemExit(f"no free invented name for {seed!r}")
+
+
 def suffix(day: int) -> str:
     return "th" if 10 <= day % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(day % 10, "th")
 
 
+# LifeBench 1.0 kept its translation prompt around some fields (2,006 records, data review 2026-12-07), whole or cut
+# across list items; the field's real value is what is left once both parts are gone, and "None" means empty.
+PROMPT_HEAD = re.compile(
+    r"\s*Please translate the following Chinese text into English, strictly adhering to the (?:following )?"
+    r"requirements(?: below)?:\s*"
+)
+PROMPT_TAIL = re.compile(r"\s*Translation requirements:.*?(?:formatting marks\.?|$)", re.S)
+
+
+def unwrap(value):
+    if isinstance(value, dict):
+        return {k: unwrap(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [unwrap(v) for v in value]
+    if isinstance(value, str) and ("Please translate the following" in value or "Translation requirements:" in value):
+        inner = PROMPT_TAIL.sub("", PROMPT_HEAD.sub("", value)).strip()
+        return "" if inner == "None" else inner
+    return value
+
+
 def items(path: pathlib.Path) -> list[dict]:
-    data = json.loads(path.read_text())
+    data = unwrap(json.loads(path.read_text()))
     return [r for r in data if isinstance(r, dict)] if isinstance(data, list) else []
 
 
@@ -286,7 +569,7 @@ def photo_text(raw: dict) -> tuple[str, str]:
     loc = raw.get("location") or {}
     place = ", ".join(str(loc[k]) for k in ("poi", "district", "city", "province") if loc.get(k))
     faces = raw.get("faceRecognition") or []
-    faces = faces if isinstance(faces, list) else [str(faces)]
+    faces = [f for f in (faces if isinstance(faces, list) else [faces]) if str(f).strip()]
     lines = [str(raw.get("caption") or "")]
     if raw.get("ocrText"):
         lines.append(f"Text in photo: {raw['ocrText']}")
@@ -401,6 +684,16 @@ def main() -> int:
     scrub = Scrub()
     names = personas(v2)
     rows = list(raw_records(v2, v1))
+    places = {
+        w
+        for *_, raw in rows
+        if isinstance(raw.get("location"), dict)
+        for k in ("city", "district", "province")
+        for w in re.findall(r"[A-Z][\w'-]+", str(raw["location"].get(k) or ""))
+    }
+    lower_words = {w for *_, raw in rows for w in re.findall(PROSE_WORD, json.dumps(raw, ensure_ascii=False))}
+    apps = [str(raw.get("source")) for _, _, source, _, raw in rows if source == "push" and raw.get("source")]
+    scrub.learn_apps(apps, places, lower_words, set(names.values()))
     chats = chat_names(rows, scrub, names)
     dropped = collections.Counter()
     kept = []
@@ -417,6 +710,14 @@ def main() -> int:
             dropped["v1 outside 2025"] += 1
             continue
         if ver == "v2":
+            blob = json.dumps(raw, ensure_ascii=False)
+            day = (stamp.month, stamp.day)
+            if any(day == date and re.search(rf"\b{re.escape(h)}", blob) for h, date in FIXED_HOLIDAYS.items()):
+                dropped["2.0 holiday on its own day (moved a day early)"] += 1
+                continue
+            if LUNAR_TODAY.match(blob):
+                dropped["2.0 lunar holiday 'today'"] += 1
+                continue
             stamp += SHIFT
         if stamp.date().isoformat() > LAST_DAY:
             dropped["after 2026-11-30"] += 1
@@ -492,6 +793,11 @@ def main() -> int:
         },
         "scrub_counts": dict(scrub.counts),
         "chats": len(set(chats.values())),
+        "apps_renamed": scrub.app_names,
+        "apps_by_position": sorted(a for a in scrub.app_names if a in scrub.source_only),
+        "apps_renamed_by_list": scrub.app_listed,
+        "apps_raw": sorted(set(apps)),
+        "apps_kept": sorted({a for a in apps if scrub.app(a) == a}),
         "md5": {
             "corpus/10x/corpus.jsonl": hashlib.md5(corpus.encode(), usedforsecurity=False).hexdigest(),
             "lifebench/records.jsonl": hashlib.md5(

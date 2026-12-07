@@ -6,12 +6,14 @@ stdout. Dev flags are printed with ids (dev is not sealed).
 
 Exit 1 when a blocking gate fails: PII (real-domain mail, CN mobile, 18-digit id, street number), a renamed brand or
 name still present, a v3 full name or named org/project in LifeBench, LifeBench calendar or call records, an id clash,
-or the v3 part not byte-identical.
+or the v3 part not byte-identical; the LifeBench translation prompt left in text, a notification app neither
+kept nor renamed, a renamed app left in text, a 2.0 holiday named a day early.
 """
 
 from __future__ import annotations
 
 import collections
+import datetime as dt
 import hashlib
 import json
 import pathlib
@@ -19,6 +21,9 @@ import re
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import lb_assemble as assembler  # noqa: E402
+
 LISTS = json.loads((HERE / "lists.json").read_text())
 EMAIL = re.compile(r"[\w.+-]+@([\w-]+(?:\.[\w-]+)+)")
 CNMOB = re.compile(r"(?<!\d)(?:\+?86[- ]?)?1[3-9]\d{9}(?!\d)")
@@ -128,7 +133,35 @@ def main() -> int:
         if len(s) >= 3
     }
     v3_words |= {a.lower() for o in world["orgs"] + world["projects"] for a in [o["name"], *o.get("aliases", [])]}
+    assembled = json.loads((root / "lifebench" / "assemble.json").read_text())
+    renamed = assembled["apps_renamed"]
     ours = list(LISTS["brands"].values()) + list(LISTS["source_only"].values()) + list(LISTS["single"])
+    ours += list(renamed.values())
+    leak = sum(1 for t in texts if "Translation requirements:" in t or "Please translate the following" in t)
+    out["generator_prompt_left"] = leak
+    fail += ["LifeBench translation prompt left in text"] if leak else []
+    raw_apps, kept_apps = set(assembled["apps_raw"]), set(assembled["apps_kept"])
+    odd = collections.Counter(
+        r["author"]
+        for r in lb
+        if r["kind"] == "notification" and r["author"] in raw_apps and r["author"] not in kept_apps
+    )
+    out["notification_apps_not_kept_or_renamed"] = dict(odd.most_common(20))
+    fail += ["a LifeBench app name neither kept nor renamed"] if odd else []
+    wide = [a for a in renamed if a not in set(assembled["apps_by_position"])]
+    app_re = re.compile(r"(?<![\w])(" + assembler.trie(wide) + r")(?![\w])") if wide else None
+    apps_left = collections.Counter(m.group(1) for t in texts for m in app_re.finditer(t)) if app_re else {}
+    out["renamed_apps_left_in_text"] = dict(collections.Counter(apps_left).most_common(20))
+    # Report only: a hit can span a replacement and the next word ("Tidewell Securities app"); read them by eye.
+    out["apps"] = {"renamed": len(renamed), "kept": len(assembled["apps_kept"])}
+    holiday = collections.Counter()
+    for r in lb:
+        if ":v2:" not in r["metadata"].get("lifebench", ""):
+            continue
+        day = dt.date.fromisoformat(r["timestamp"][:10]) + dt.timedelta(days=1)
+        holiday.update(h for h, md in assembler.FIXED_HOLIDAYS.items() if (day.month, day.day) == md and h in r["text"])
+    out["holiday_a_day_early"] = dict(holiday)
+    fail += ["2.0 holiday named a day early"] if holiday else []
     clash = sorted({w for v in ours for w in [v.lower(), *v.lower().split()] if w in v3_words})
     out["replacement_words_equal_to_v3_names"] = clash
     fail += ["a replacement reuses a v3 name"] if clash else []
