@@ -204,7 +204,7 @@ def describe_pilot_checks():
 
     def it_takes_a_search_with_no_match_for_an_empty_result_not_an_error():
         # ceiling pilot on v3-lb10: rg exits 1 with no output when nothing matches
-        assert gates.error_lines(reply("", 1) + reply("\n", 1)) == {}
+        assert gates.error_lines(reply("", 1) + reply("\n", 1) + reply("/work", 1)) == {}
         assert list(gates.error_lines(reply("rg: regex parse error", 2)).values()) == [1]
 
 
