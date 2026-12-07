@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shlex
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -323,6 +324,23 @@ REFUSAL = "this benchmark allows only reading memory"
 # Within a failed call's output: the line that names the failure. A memory's own text («ошибка в смете») is not one.
 ERROR_LINE = re.compile(r"(?im)^\W*(error|traceback|.*not supported|.*timed out|.*hit its timeout|.*refused).*$")
 LOOP_WARNING = "same_tool_failure_warning"
+# grep and rg exit 1 when nothing matches, also as the last step of `pwd; rg …`: an empty search, not a failed call.
+# Only when the command's last step is one of them: a memory CLI's exit 1 with a usage line still counts.
+SEARCHES = {"rg", "grep", "egrep", "fgrep"}
+
+
+def search_last(command: str) -> bool:
+    """Whether the shell command's last step is a grep or rg, quotes respected (`rg "a|b"` is one step)."""
+    try:
+        lexer = shlex.shlex(command.replace("\n", ";"), posix=True, punctuation_chars=";&|")
+        tokens = list(lexer)
+    except ValueError:
+        return False
+    starts = [i + 1 for i, token in enumerate(tokens) if set(token) <= set(";&|")]
+    first = tokens[max(starts, default=0)] if tokens[max(starts, default=0) :] else ""
+    return first.rsplit("/", 1)[-1] in SEARCHES
+
+
 # A refusal prints about 50 characters and an empty search about as few (zep-a, memory-bank-b).
 EMPTY_OUTPUT = 100
 
@@ -366,9 +384,7 @@ def failure(reply: str) -> str:
         if wrapped.get("exit_code") in (None, 0):
             return ""
         found = ERROR_LINE.search(output)
-        # grep and rg exit 1 when nothing matches, also as the last step of `pwd; rg …`: an empty search, not a
-        # failed call
-        if wrapped.get("exit_code") == 1 and not found:
+        if wrapped.get("exit_code") == 1 and not found and search_last(str(wrapped.get("command") or "")):
             return ""
         lines = [ln for ln in output.splitlines() if ln.strip()]
         return found.group(0) if found else (lines[-1] if lines else f"exit {wrapped.get('exit_code')}")

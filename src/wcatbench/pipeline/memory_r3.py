@@ -1346,14 +1346,43 @@ def transcript(trial: Path) -> Iterator[Path]:
 
 
 def tool_outputs(state_db: Path) -> list[str]:
-    """The text of every tool reply, in order, as Hermes gave it to the model."""
+    """The text of every tool reply, in order, as Hermes gave it to the model. A terminal reply (JSON) also gets the
+    `command` that produced it, so the pilot checks can tell a search with no match from a failed call."""
     if not state_db.exists():
         return []
     db = sqlite3.connect(f"file:{state_db}?mode=ro", uri=True)
     try:
-        return [t for (t,) in db.execute("SELECT coalesce(content, '') FROM messages WHERE role = 'tool' ORDER BY id")]
+        rows = db.execute(
+            "SELECT role, coalesce(content, ''), coalesce(tool_call_id, ''), coalesce(tool_calls, '') FROM messages "
+            "WHERE role IN ('assistant', 'tool') ORDER BY id"
+        ).fetchall()
     finally:
         db.close()
+    commands: dict[str, str] = {}
+    replies = []
+    for role, content, call_id, raw_calls in rows:
+        if role == "assistant":
+            try:
+                items = json.loads(raw_calls) if raw_calls else []
+            except json.JSONDecodeError:
+                items = []
+            for item in items if isinstance(items, list) else []:
+                function = (item.get("function") if isinstance(item, dict) else None) or {}
+                try:
+                    arguments = json.loads(function.get("arguments") or "{}")
+                except (json.JSONDecodeError, TypeError):
+                    arguments = {}
+                if isinstance(arguments, dict) and isinstance(arguments.get("command"), str):
+                    commands[str(item.get("id"))] = arguments["command"]
+            continue
+        try:
+            wrapped = json.loads(content)
+        except json.JSONDecodeError:
+            wrapped = None
+        if isinstance(wrapped, dict) and call_id in commands:
+            content = json.dumps(wrapped | {"command": commands[call_id]}, ensure_ascii=False)
+        replies.append(content)
+    return replies
 
 
 def transcript_calls(state_db: Path) -> list[dict[str, str]]:

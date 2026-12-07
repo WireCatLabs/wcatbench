@@ -140,9 +140,10 @@ def session(question, answer, memory=3, orientation=1, chars=2000, stopped=0, ov
     }
 
 
-def reply(output, code=0, error=None):
-    """A terminal reply as Hermes stores it."""
-    return json.dumps({"output": output, "exit_code": code, "error": error}) + "\n"
+def reply(output, code=0, error=None, command=None):
+    """A terminal reply as Hermes stores it, with the command `tool_outputs` attaches."""
+    wrapped = {"output": output, "exit_code": code, "error": error}
+    return json.dumps(wrapped | ({"command": command} if command else {})) + "\n"
 
 
 ZEP_ERROR = reply("Error: --limit is not supported with scope auto", 1)
@@ -204,8 +205,18 @@ def describe_pilot_checks():
 
     def it_takes_a_search_with_no_match_for_an_empty_result_not_an_error():
         # ceiling pilot on v3-lb10: rg exits 1 with no output when nothing matches
-        assert gates.error_lines(reply("", 1) + reply("\n", 1) + reply("/work", 1)) == {}
-        assert list(gates.error_lines(reply("rg: regex parse error", 2)).values()) == [1]
+        empty = (
+            reply("", 1, command="rg -n 'caffrin' archive")
+            + reply("/work", 1, command="pwd; rg -l x archive | grep -v y")
+            + reply("/work", 1, command='pwd && rg -n -i "change freeze|phase 2.*freeze" archive')
+        )
+        assert gates.error_lines(empty) == {}
+        assert list(gates.error_lines(reply("rg: regex parse error", 2, command="rg '('")).values()) == [1]
+
+    def it_still_counts_a_memory_cli_exit_1_after_a_search():
+        assert gates.error_lines(reply("Usage: bm grep [OPTIONS]", 1, command="rg x archive; bm grep")) != {}
+        assert gates.error_lines(reply("profile required", 1, command="wcat search all x")) != {}
+        assert gates.error_lines(reply("", 1)) != {}
 
 
 def pilot_folder(tmp_path, passed=True):
