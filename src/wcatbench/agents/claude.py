@@ -47,8 +47,13 @@ VOLATILE = ("session_id", "uuid", "written_at", "messaging_socket_path")
 
 
 def token() -> str:
+    # A stage launcher disables D-Bus for every CLI it runs (DBUS_SESSION_BUS_ADDRESS=disabled:); it keeps the real
+    # address here so this one lookup still reaches the keyring.
+    env = dict(os.environ)
+    if bus := os.environ.get("WCATBENCH_KEYRING_BUS"):
+        env["DBUS_SESSION_BUS_ADDRESS"] = bus
     done = subprocess.run(  # noqa: S603  # nosec B603
-        ["/usr/bin/secret-tool", "lookup", *KEYRING], capture_output=True, text=True, check=False
+        ["/usr/bin/secret-tool", "lookup", *KEYRING], capture_output=True, text=True, check=False, env=env
     )
     value = done.stdout.strip()
     if not value:
