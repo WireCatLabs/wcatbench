@@ -827,6 +827,20 @@ def describe_secondary_tables():
         assert setup.label.endswith("heldout-3 only")
         assert r3.RUNTIME_DIR_ROWS[name] == "/run/user/1000"
 
+    def it_runs_the_pilot4_arm_on_its_own_build_and_store_copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(r3, "TOOLS", tmp_path / "tools")
+        monkeypatch.setitem(r3.SKILL_ARMS, "wcat-b-pilot4", ("pilot4-build", r3.SKILL_ARMS["wcat-b-pilot4"][1]))
+        round_ = r3.R3Round.__new__(r3.R3Round)
+        round_.stores = tmp_path / "stores"
+        prefix = r3.wcat_tools("pilot4-build")[0]
+        prefix.mkdir(parents=True)
+        (prefix / "pins.json").write_text(json.dumps({"label": "wcat pilot r4"}))
+        setup = round_.wcat_setup(r3.ROWS["wcat-b-pilot4"])
+        assert setup.store == round_.stores / "wcat-b-pilot4" / "store"
+        assert setup.label.endswith("questions not held out")
+        assert setup.skill_from == ""
+        assert r3.RUNTIME_DIR_ROWS["wcat-b-pilot4"] == "/run/user/1000"
+
     def it_checks_a_whole_build_arms_wirecat_pack_like_its_core_pack(tmp_path: Path):
         pack = tmp_path / "packs-wirecatabc123" / "wirecat-wirecat-3.10.40.tgz"
         pack.parent.mkdir()

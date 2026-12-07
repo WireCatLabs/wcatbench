@@ -314,6 +314,9 @@ ROWS = {
     "wcat-b-d1": Row("wcat-b-d1", "wcat", skill=True),
     "wcat-b-d2": Row("wcat-b-d2", "wcat", skill=True),
     "wcat-b-d3": Row("wcat-b-d3", "wcat", skill=True),
+    # Pilot r4 (coordinator, 2026-12-07): wirecat #1095 with its own skill and cli-core main with #3826 and #3827,
+    # every CLI on that one core pack; against wcat-b-codeonly-ctl, interleaved, each on its own store copy.
+    "wcat-b-pilot4": Row("wcat-b-pilot4", "wcat", skill=True),
 }
 # Release day pins the version here (or in the variable) and syncs wcat-b-new's store; "" refuses the rows that use it.
 WCAT_NEW_VERSION = os.environ.get("WCATBENCH_R3_WCAT_NEW_VERSION", "")
@@ -336,6 +339,7 @@ RUNTIME_DIR_ROWS = {
     "wcat-b-d1": "/run/user/1000",
     "wcat-b-d2": "/run/user/1000",
     "wcat-b-d3": "/run/user/1000",
+    "wcat-b-pilot4": "/run/user/1000",
 }
 # The skill arms' builds: copies of the fixed build with only wcat skill files replaced (each pins.json `skill_arm`
 # block names the replaced files' sha256 prefixes; the stage preflight checks them). Row: (build, label note).
@@ -369,6 +373,11 @@ SKILL_ARMS = {
         "the published skill with fix3c's wcat code and the new cli-core, heldout-3 only",
     ),
     "wcat-b-d3": (os.environ.get("WCATBENCH_R3_WCAT_D3_VERSION", ""), "the published release, heldout-3 only"),
+    "wcat-b-pilot4": (
+        os.environ.get("WCATBENCH_R3_WCAT_PILOT4_VERSION", ""),
+        "pilot r4: general search and skill fixes from the round-3 failure analysis (local build, not on npm); "
+        "questions not held out",
+    ),
 }
 # Arms on their own copy of the code-only store (folder under the size's stores): cli-core 3.15.4+ keys the tokenizer
 # cache on the engine version (#3784) and may write a new cache file into the store's models folder on its first run,
@@ -380,6 +389,7 @@ ARM_STORES = {
     "wcat-b-d1": "wcat-b-d1",
     "wcat-b-d2": "wcat-b-d2",
     "wcat-b-d3": "wcat-b-d3",
+    "wcat-b-pilot4": "wcat-b-pilot4",
     "wcat-b-codeonly-ctl": "wcat-b-codeonly-ctl",
 }
 # Rows that are the code-only arm itself: its build, its skill (checked against the reference), only the store moves.
