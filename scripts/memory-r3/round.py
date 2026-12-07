@@ -442,6 +442,11 @@ def stage_preflight(round_: r3.R3Round, rows: list[str], questions: list[str], a
             versions[name] = local_tool_version(viking.OV, first=("language", "en"))
         elif kind == "wcat":
             versions[name] = session_wcat_version(round_, name)
+        elif kind == "qmd":
+            # qmd predates LOCAL_RIVALS; its version belongs in the record too (stage-3 pilot review, 2026-12-07).
+            # Its bin needs node on PATH, which the clean check withholds: the installed package says the version.
+            package = local_.QMD_HOME / "node_modules" / "@tobilu" / "qmd" / "package.json"
+            versions[name] = f"qmd {json.loads(package.read_text())['version']}"
         elif kind in r3.RIVAL_OF_KIND:
             rival = r3.RIVAL_OF_KIND[kind]
             versions[name] = local_tool_version(rival.venv / "bin" / rival.cli).splitlines()[0]
