@@ -237,6 +237,16 @@ def main() -> int:
     out["sealed_flags_file"] = str(path)
     out["sealed_flagged_questions"] = len(sealed_flags)
     out["sealed_flagged_records"] = len({i for ids in sealed_flags.values() for i in ids})
+    # Every flagged record needs a keep/drop decision: the checks role's in sealed-checks/decisions.json for held-out
+    # sets, the dev reader's in dev-decisions.json. A dropped one must be gone. Ids and keep/drop only, no sealed text.
+    decided_path = private / "decisions.json"
+    decided = json.loads(decided_path.read_text())["decisions"] if decided_path.exists() else {}
+    decided |= json.loads((HERE / "dev-decisions.json").read_text())["decisions"]
+    flagged_ids = {i for ids in [*sealed_flags.values(), *dev_flags.values()] for i in ids}
+    out["collision_flags_undecided"] = len(flagged_ids - decided.keys())
+    out["collision_drops_still_in_corpus"] = sum(decided.get(i) == "drop" for i in flagged_ids)
+    fail += ["a collision flag has no keep/drop decision"] if out["collision_flags_undecided"] else []
+    fail += ["a record decided drop is still in the corpus"] if out["collision_drops_still_in_corpus"] else []
     out["fail"] = fail
     out["lifebench_md5"] = hashlib.md5((root / "lifebench" / "records.jsonl").read_bytes()).hexdigest()  # noqa: S324
     (root / "lifebench" / "checks.json").write_text(json.dumps(out, ensure_ascii=False, indent=1) + "\n")

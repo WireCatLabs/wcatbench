@@ -1,0 +1,28 @@
+{
+ "read": "2026-12-07, stage-3 agent, the dev questions and the flagged LifeBench records side by side",
+ "why": "every flagged record is another persona's life (Chinese places, other names) sharing only common words: phase 2, 20:30, finally, protection scheme; none answers the dev question as the owner asks it",
+ "decisions": {
+  "d9be8e2f5a": "keep",
+  "aad69f4eaa": "keep",
+  "cc9ad482d6": "keep",
+  "1370450341": "keep",
+  "306c345f5d": "keep",
+  "8225078f67": "keep",
+  "8531002f34": "keep",
+  "869ad61a36": "keep",
+  "9e20636038": "keep",
+  "a7aa997a95": "keep",
+  "e62204dfb7": "keep",
+  "ee0977e28c": "keep",
+  "ee69fca3a2": "keep",
+  "fe8e7ff448": "keep",
+  "57bdb9c3bc": "keep",
+  "5c688298f9": "keep",
+  "790fd30144": "keep",
+  "b2bb119d90": "keep",
+  "c0f12d4c71": "keep",
+  "4ea5701aaf": "keep",
+  "c493230306": "keep",
+  "d21280a626": "keep"
+ }
+}
