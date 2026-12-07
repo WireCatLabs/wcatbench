@@ -226,27 +226,30 @@ def intervals(
 ) -> dict[str, Any]:
     """Per row the share right with its Wilson 95% interval; per pair of rows the paired difference on the same
     questions with a bootstrap 95% interval over questions (fixed seed), and how often only one of them was right.
-    The gap and its interval are the result; no row is called "not significant" (owner, 2026-12-05)."""
+    The gap and its interval are the result; no row is called "not significant" (owner, 2026-12-05). A question with
+    no scored cell for a row (an invalid session, never judged) is left out of that row's n and of its pairs."""
     asked = sorted(questions)
     per_row: dict[str, dict[str, Any]] = {}
     for row in rows:
-        right = sum(scored.get((row, q), False) for q in asked)
+        mine = [q for q in asked if (row, q) in scored]
+        right = sum(scored[(row, q)] for q in mine)
         per_row[row] = {
-            "n": len(asked),
+            "n": len(mine),
             "right": right,
-            "share": round(right / len(asked), 4) if asked else 0.0,
-            "wilson_95": wilson(right, len(asked)),
+            "share": round(right / len(mine), 4) if mine else 0.0,
+            "wilson_95": wilson(right, len(mine)),
         }
     pairs = {}
     rng = random.Random(seed)  # noqa: S311  # nosec B311
     for i, first in enumerate(rows):
         for second in rows[i + 1 :]:
-            diffs = [int(scored.get((first, q), False)) - int(scored.get((second, q), False)) for q in asked]
+            both = [q for q in asked if (first, q) in scored and (second, q) in scored]
+            diffs = [int(scored[(first, q)]) - int(scored[(second, q)]) for q in both]
             means = (
                 sorted(sum(rng.choice(diffs) for _ in diffs) / len(diffs) for _ in range(resamples)) if diffs else []
             )
             pairs[f"{first} - {second}"] = {
-                "n": len(asked),
+                "n": len(both),
                 "difference": round(sum(diffs) / len(diffs), 4) if diffs else 0.0,
                 "bootstrap_95": [round(means[int(0.025 * resamples)], 4), round(means[int(0.975 * resamples) - 1], 4)]
                 if means
