@@ -365,6 +365,9 @@ def failure(reply: str) -> str:
             return str(wrapped["error"])
         if wrapped.get("exit_code") in (None, 0):
             return ""
+        # grep and rg exit 1 with no output when nothing matches: an empty search, not a failed call
+        if wrapped.get("exit_code") == 1 and not output.strip():
+            return ""
         found = ERROR_LINE.search(output)
         lines = [ln for ln in output.splitlines() if ln.strip()]
         return found.group(0) if found else (lines[-1] if lines else f"exit {wrapped.get('exit_code')}")

@@ -202,6 +202,11 @@ def describe_pilot_checks():
         loop = "[Tool loop warning: same_tool_failure_warning; count=3; terminal has failed 3 times]\n"
         assert list(gates.error_lines(loop + reply("", 0, "timeout")).values()) == [1, 1]
 
+    def it_takes_a_search_with_no_match_for_an_empty_result_not_an_error():
+        # ceiling pilot on v3-lb10: rg exits 1 with no output when nothing matches
+        assert gates.error_lines(reply("", 1) + reply("\n", 1)) == {}
+        assert list(gates.error_lines(reply("rg: regex parse error", 2)).values()) == [1]
+
 
 def pilot_folder(tmp_path, passed=True):
     folder = tmp_path / "stage-1-rivals"
