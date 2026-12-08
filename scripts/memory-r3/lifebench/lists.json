@@ -283,7 +283,8 @@
   "lb:v1:fenghaoran:push:2305": "sealed collision read (checks role, Codex, 2026-12-07): could read as a second answer",
   "lb:v1:fenghaoran:note:32": "sealed collision read (checks role, Codex, 2026-12-07): could read as a second answer",
   "lb:v2:fenghaoran:agent_chat:3": "sealed collision read (checks role, Codex, 2026-12-07): could read as a second answer",
-  "lb:v1:yuxiaowei:sms:2543": "sealed collision read (checks role, Codex, 2026-12-07): could read as a second answer"
+  "lb:v2:yemingxuan:sms:235": "sealed paraphrase check (checks role, Codex, 2026-12-08): answers an unanswerable question",
+  "lb:v1:yuxiaowei:sms:2543":"sealed collision read (checks role, Codex, 2026-12-07): could read as a second answer"
  },
  "generic_v3_aliases": {
   "advanced course": "a generic phrase in LifeBench study notes; v3 project alias, read by the collision check",
