@@ -1098,7 +1098,7 @@ def describe_prune():
         assert sorted(p.name for p in (trial / "out").iterdir()) == sorted(r3.KEEP_OUT)
         assert sizes["after"] < sizes["before"]
         with r3.transcript(trial) as home:
-            assert r3.tool_outputs(home / "state.db") == [json.dumps({"output": "ok"})]
+            assert r3.tool_outputs(home / "state.db") == [json.dumps({"output": "ok", "command": "ls"})]
         with gzip.open(trial / "transcript.db.gz") as packed:
             assert packed.read(16).startswith(b"SQLite format 3")
 
@@ -1129,7 +1129,9 @@ def describe_prune():
 
         assert counted[0] == counted[1]
         assert counted[0]["memory"] == 2
-        assert r3.tool_outputs(trials[0] / "hermes-home-after" / "state.db") == [json.dumps({"output": "ok"})] * 2
+        assert r3.tool_outputs(trials[0] / "hermes-home-after" / "state.db") == [
+            json.dumps({"output": "ok", "command": c}) for c in commands
+        ]
 
     def it_writes_a_pilot_bundle_from_the_saved_transcript(tmp_path: Path):
         trial = tmp_path / "sessions" / "trials" / "ceiling" / "k1"

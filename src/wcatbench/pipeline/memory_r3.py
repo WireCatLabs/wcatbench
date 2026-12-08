@@ -1346,14 +1346,43 @@ def transcript(trial: Path) -> Iterator[Path]:
 
 
 def tool_outputs(state_db: Path) -> list[str]:
-    """The text of every tool reply, in order, as Hermes gave it to the model."""
+    """The text of every tool reply, in order, as Hermes gave it to the model. A terminal reply (JSON) also gets the
+    `command` that produced it, so the pilot checks can tell a search with no match from a failed call."""
     if not state_db.exists():
         return []
     db = sqlite3.connect(f"file:{state_db}?mode=ro", uri=True)
     try:
-        return [t for (t,) in db.execute("SELECT coalesce(content, '') FROM messages WHERE role = 'tool' ORDER BY id")]
+        rows = db.execute(
+            "SELECT role, coalesce(content, ''), coalesce(tool_call_id, ''), coalesce(tool_calls, '') FROM messages "
+            "WHERE role IN ('assistant', 'tool') ORDER BY id"
+        ).fetchall()
     finally:
         db.close()
+    commands: dict[str, str] = {}
+    replies = []
+    for role, content, call_id, raw_calls in rows:
+        if role == "assistant":
+            try:
+                items = json.loads(raw_calls) if raw_calls else []
+            except json.JSONDecodeError:
+                items = []
+            for item in items if isinstance(items, list) else []:
+                function = (item.get("function") if isinstance(item, dict) else None) or {}
+                try:
+                    arguments = json.loads(function.get("arguments") or "{}")
+                except (json.JSONDecodeError, TypeError):
+                    arguments = {}
+                if isinstance(arguments, dict) and isinstance(arguments.get("command"), str):
+                    commands[str(item.get("id"))] = arguments["command"]
+            continue
+        try:
+            wrapped = json.loads(content)
+        except json.JSONDecodeError:
+            wrapped = None
+        if isinstance(wrapped, dict) and call_id in commands:
+            content = json.dumps(wrapped | {"command": commands[call_id]}, ensure_ascii=False)
+        replies.append(content)
+    return replies
 
 
 def transcript_calls(state_db: Path) -> list[dict[str, str]]:
@@ -1490,7 +1519,9 @@ class R3Round(R2Round):
         """A row's own binary, store and home. wcat-b (and empty-store, which borrows its models) keep the
         per-process settings every earlier stage ran with (WCATBENCH_R3_WCAT_VERSION, WCATBENCH_R3_WCAT_STORE)."""
         home = self.stores / "wcat-b" / "homes" / "wcat-b"
-        old = WcatSetup(WCAT_VERSION, self.PREFIX, WCAT_BIN, self.wcat_root, home)
+        # A local build is pinned under its folder name (wcat-s3pilot-<sha>...) and prints its package version, as
+        # the other local rows do; a release's folder name is its version, so nothing changes for one.
+        old = WcatSetup(installed_version(self.PREFIX) or WCAT_VERSION, self.PREFIX, WCAT_BIN, self.wcat_root, home)
         name = row.name if row else "wcat-b"
         if name in ("wcat-b-fixed", *CODEONLY_ROWS, *SKILL_ARMS, *CORE_ARMS):
             store = Path(WCAT_FIXED_STORE) if WCAT_FIXED_STORE else self.stores / "wcat-b-fixed" / "store"

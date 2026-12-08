@@ -58,6 +58,44 @@ class LocalTool:
     env: Callable[[Path], dict[str, str]]
     build: Callable[[Path, Path], dict[str, Any]]
     export: Callable[[Path, Path], dict[str, str]]
+    # The store keeps absolute paths (project folders, drawer sources) that sessions see through the jail's mount
+    jailed: bool = False
+
+
+def move_paths(root: Path, old: str, new: str) -> int:
+    """Rewrite `old` to `new` in the store's JSON configs and every text column of its SQLite files; returns the
+    values changed. Sessions mount a store at /data/<store> (memory_r3.RIVAL_STORE_INSIDE), so a project list or a
+    drawer's source printed the build's host path and the leak gate rejected the session (stage-3 pilot2,
+    basic-memory-md). Logs keep their host lines, as the round-3 stores did."""
+    changed = 0
+    home = root / "home"
+    for path in (p for p in home.rglob("*.json") if p.is_file()):
+        text = path.read_text()
+        if old in text:
+            changed += text.count(old)
+            path.write_text(text.replace(old, new))
+    for path in (p for p in home.rglob("*") if p.is_file() and p.suffix in (".db", ".sqlite3")):
+        db = sqlite3.connect(path)
+        try:
+            listed = db.execute("SELECT name, coalesce(sql, '') FROM sqlite_master WHERE type = 'table'").fetchall()
+            # A virtual table (Basic Memory's vec0, a full-text index) needs its module and owns its shadow tables:
+            # writing those directly would break the index, and they hold no paths
+            virtual = [name for name, sql in listed if sql.upper().startswith("CREATE VIRTUAL")]
+            tables = [name for name, _ in listed if not any(name == v or name.startswith(f"{v}_") for v in virtual)]
+            for table in tables:
+                for column in [c[1] for c in db.execute(f'PRAGMA table_info("{table}")')]:
+                    try:
+                        changed += db.execute(
+                            f'UPDATE "{table}" SET "{column}" = replace("{column}", ?, ?) WHERE "{column}" LIKE ?',  # noqa: S608  # nosec B608
+                            (old, new, f"%{old}%"),
+                        ).rowcount
+                    except sqlite3.OperationalError:
+                        continue
+            db.commit()
+            db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        finally:
+            db.close()
+    return changed
 
 
 def base_env(root: Path) -> dict[str, str]:
@@ -297,6 +335,7 @@ BM_TOOL = LocalTool(
     env=bm_env,
     build=bm_build,
     export=bm_export,
+    jailed=True,
 )
 
 
@@ -381,6 +420,7 @@ MP_TOOL = LocalTool(
     env=mp_env,
     build=mp_build,
     export=mp_export,
+    jailed=True,
 )
 
 LOCAL_TOOLS = {tool.name: tool for tool in (QMD_TOOL, BM_TOOL, MP_TOOL)}
@@ -477,6 +517,10 @@ def build(round_: Any, name: str, small: bool) -> dict[str, Any]:
     root.mkdir(parents=True, exist_ok=True)
     view = root / VIEW
     given = copy_view(source, view)
+    inside = f"{r3.RIVAL_STORE_INSIDE}/{root.name}"
+    if tool.jailed:
+        # A rerun resumes on host paths, then moves them back below
+        move_paths(root, inside, str(root))
     started = time.monotonic()
     load_before = os.getloadavg()[1]
     result = tool.build(root, view)
@@ -492,6 +536,7 @@ def build(round_: Any, name: str, small: bool) -> dict[str, Any]:
     if r3.native_digest(source) != before:
         raise PermanentError(f"{tool.name} changed the shared folder {source}")
     held = tool.export(root, view)
+    jailed = move_paths(root, str(root), inside) if tool.jailed else 0
     manifest = manifest_of(source)
     indexed = sum(1 for name in manifest if held.get(name, "").strip())
     built = {
@@ -506,6 +551,7 @@ def build(round_: Any, name: str, small: bool) -> dict[str, Any]:
         "given_by_extension": given,
         "units": len(manifest),
         "units_indexed": indexed,
+        "store_paths": {"moved_to": inside, "values": jailed} if tool.jailed else "as built",
         "indexed_characters": sum(len(text) for text in held.values()),
         "seconds": seconds,
         "timing": timing,

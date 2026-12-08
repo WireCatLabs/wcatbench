@@ -174,3 +174,25 @@ def test_build_refuses_a_tool_that_writes_into_the_shared_folder(tmp_path: Path,
     round_ = SimpleNamespace(stores=tmp_path, dataset=tmp_path, size="1x")
     with pytest.raises(PermanentError, match="changed the shared folder"):
         local_.build(round_, "stub", small=False)
+
+
+def test_move_paths_points_configs_and_databases_at_the_jail_mount_and_back(tmp_path: Path) -> None:
+    # stage-3 pilot2: `bm project list` printed the build's host path and the leak gate rejected the session
+    root = tmp_path / "basic-memory-md"
+    (root / "home" / ".basic-memory").mkdir(parents=True)
+    config = root / "home" / ".basic-memory" / "config.json"
+    config.write_text(json.dumps({"projects": {"archive": {"path": f"{root}/raw"}}}))
+    db = sqlite3.connect(root / "home" / ".basic-memory" / "memory.db")
+    db.execute("CREATE TABLE project (name TEXT, path TEXT, n INTEGER)")
+    db.execute("INSERT INTO project VALUES ('archive', ?, 1)", (f"{root}/raw",))
+    db.execute("CREATE VIRTUAL TABLE search USING fts5(body)")
+    db.execute("INSERT INTO search VALUES ('notes')")
+    db.commit()
+    db.close()
+    assert local_.move_paths(root, str(root), "/data/basic-memory-md") == 2
+    assert "/data/basic-memory-md/raw" in config.read_text()
+    db = sqlite3.connect(root / "home" / ".basic-memory" / "memory.db")
+    assert db.execute("SELECT path, n FROM project").fetchone() == ("/data/basic-memory-md/raw", 1)
+    db.close()
+    assert local_.move_paths(root, "/data/basic-memory-md", str(root)) == 2
+    assert str(root) in config.read_text()
