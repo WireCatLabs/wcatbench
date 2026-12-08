@@ -17,9 +17,13 @@ import collections
 import hashlib
 import json
 import math
+import os
 import pathlib
 import re
 import sys
+
+# Read when onnxruntime loads: without it ONNX Runtime writes its usage database under ~/.cache/Microsoft.
+os.environ["ORT_DISABLE_TELEMETRY"] = "1"
 
 import numpy as np
 import onnxruntime as ort

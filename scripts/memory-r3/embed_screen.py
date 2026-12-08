@@ -12,8 +12,13 @@ file, never from a hub. ONNX Runtime's own telemetry is switched off as well, th
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
+
+# Read when onnxruntime loads; `ort.disable_telemetry_events()` still lets it write its usage database under
+# ~/.cache/Microsoft (strace, 1.32.0, cli-testing performance/search/embedding-speed).
+os.environ["ORT_DISABLE_TELEMETRY"] = "1"
 
 import numpy as np
 import onnxruntime as ort
@@ -40,7 +45,6 @@ def embed(session: ort.InferenceSession, tokenizer: Tokenizer, texts: list[str])
 
 
 def main(model: Path, source: Path, target: Path) -> None:
-    ort.disable_telemetry_events()
     request = json.loads(source.read_text())
     tokenizer = Tokenizer.from_file(str(model / "tokenizer.json"))
     tokenizer.enable_truncation(MAX_TOKENS)
