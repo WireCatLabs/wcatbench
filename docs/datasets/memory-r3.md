@@ -18,7 +18,7 @@ The harness is [wcatbench](https://github.com/WireCatLabs/wcatbench).
 | `world/roster.json` | The archive's owner and the people around them (names, relations). The Memory Bank row reads the owner's name from it |
 | `questions/dev/` | The development set: the questions that tools and prompts were tuned on |
 | `sealed/heldout-1/`, `sealed/heldout-2/`, `sealed/heldout-3/` | The three held-out sets the results are measured on. "Sealed" means no tool under test was tuned on them |
-| `sealed/unans-1/` | 20 questions whose answer is in no record. The right answer is "not found" |
+| `sealed/unans-1/` | 18 questions whose answer is in no record. The right answer is "not found" |
 | `READY.json` | The record counts per kind and the frozen corpus md5. The harness checks the corpus against it |
 | `MD5SUMS` | The md5 of every file in the archive |
 
@@ -67,11 +67,11 @@ You need [uv](https://docs.astral.sh/uv/), [Task](https://taskfile.dev), the age
 agent and the judges. The steps:
 
 1. Check the download against its `.sha256` file, then unpack it:
-   `sha256sum -c memory-r3-data-v1.tar.gz.sha256 && tar xzf memory-r3-data-v1.tar.gz`.
-2. Check the files: `cd memory-r3-data-v1 && md5sum -c MD5SUMS`.
+   `sha256sum -c memory-r3-data-v2.tar.gz.sha256 && tar xzf memory-r3-data-v2.tar.gz`.
+2. Check the files: `cd memory-r3-data-v2 && md5sum -c MD5SUMS`.
 3. Clone wcatbench and run `task install`.
 4. Point the harness at the unpacked folder:
-   `export WCATBENCH_R3_DATA=/path/to/memory-r3-data-v1 WCATBENCH_R3_FINAL_DATA=/path/to/memory-r3-data-v1`.
+   `export WCATBENCH_R3_DATA=/path/to/memory-r3-data-v2 WCATBENCH_R3_FINAL_DATA=/path/to/memory-r3-data-v2`.
 5. Build the stores and run one stage per row and set. For example, Basic Memory on heldout-1 with the official keys:
 
    ```sh
