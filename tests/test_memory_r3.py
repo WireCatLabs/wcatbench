@@ -2132,6 +2132,26 @@ def describe_wcat_build():
             other.build(world["native"])
 
 
+def describe_oracle_search():
+    def it_gives_the_search_its_own_time_limit_and_logs_a_failed_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        commands: list[list[str]] = []
+
+        def timed_out(command: list[str], **_: Any) -> SimpleNamespace:
+            commands.append(command)
+            return SimpleNamespace(stdout="", stderr='{"error":{"reason":"command.timed-out"}}', returncode=9)
+
+        monkeypatch.setattr(stores_.subprocess, "run", timed_out)
+        logged: list[str] = []
+        monkeypatch.setattr(stores_.logger, "info", lambda text, *args: logged.append(text.format(*args)))
+        jail = SimpleNamespace(command=lambda argv: argv)
+        round_ = SimpleNamespace(wcat_home=lambda row: tmp_path, wcat_jail=lambda home, row: jail)
+        out = stores_.wcat_search(round_, SimpleNamespace(name="wcat-b-pilot4"))("hosting failover test")
+        assert out == ""
+        assert commands[0][-2:] == ["--timeout", "5m"]
+        assert "wcat-b-pilot4: exit 9" in logged[0]
+        assert "command.timed-out" in logged[0]
+
+
 def describe_store_reading():
     def it_reads_office_files_mail_zips_and_transcripts_as_text(tmp_path: Path):
         docx = tmp_path / "Budget v2.docx"

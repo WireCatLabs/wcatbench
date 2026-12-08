@@ -867,13 +867,27 @@ def wcat_search(round_: Any, row: Any = None) -> Callable[[str], str]:
     def search(query: str) -> str:
         home = round_.wcat_home(row) if row is not None else round_.stores / "wcat-b" / "homes" / "wcat-b"
         jail = round_.wcat_jail(home, row=row)
+        began = time.perf_counter()
         done = subprocess.run(  # noqa: S603  # nosec B603
             # wcat 3.10.21 refuses a bare `wcat search <q>` ("search has all, messages, …"): `search all` is the verb.
-            jail.command([f"{r2.LAUNCHER_INSIDE}/wcat", "search", "all", query, "--limit", "10"]),
+            # wcat ends a command at 60 s (`command.timed-out`, exit 9, no stdout); a first cold search under load
+            # took 84 s, so the gate read a busy machine as a store miss (pilot r4, heldout-2 run 2, 2026-12-08). The
+            # gate asks what the store holds, not what an agent gets in time.
+            jail.command([f"{r2.LAUNCHER_INSIDE}/wcat", "search", "all", query, "--limit", "10", "--timeout", "5m"]),
             capture_output=True,
             text=True,
             timeout=600,
             check=False,
+        )
+        # The oracle scores stdout alone; a failed or cut search would read as a miss with nothing on record
+        # (pilot r4, heldout-2 run 2 blocked three times, 2026-12-08).
+        logger.info(
+            "oracle search {}: exit {} in {:.1f}s, {} chars out, stderr: {}",
+            getattr(row, "name", "wcat-b"),
+            done.returncode,
+            time.perf_counter() - began,
+            len(done.stdout),
+            done.stderr[-600:].replace("\n", " | ") or "(none)",
         )
         return done.stdout
 
