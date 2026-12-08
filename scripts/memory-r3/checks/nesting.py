@@ -67,6 +67,7 @@ def embedding_screen(
             bwrap, "--unshare-net", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
             "--tmpfs", "/tmp",  # noqa: S108
             "--bind", str(folder), str(folder),
+            "--setenv", "ORT_DISABLE_TELEMETRY", "1",
             sys.executable, "-I", str(REPO / "scripts" / "memory-r3" / "embed_screen.py"),
             rules["model"], str(folder / "in.json"), str(folder / "out.json"),
         ]  # fmt: skip
