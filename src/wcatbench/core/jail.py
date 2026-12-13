@@ -9,6 +9,7 @@ folder, no answer key, no other session's files.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -44,6 +45,10 @@ SYSTEM_READ_ONLY = (
 )
 SYSTEM_LINKS = (("usr/bin", "/bin"), ("usr/sbin", "/sbin"), ("usr/lib", "/lib"), ("usr/lib64", "/lib64"))
 INSIDE_HOME = "/home/agent"
+# A folder with a passwd and a group file naming one `agent` user: the host's name the owner (user name and real
+# name), which `whoami` or `ls -l` would show a session (provider-tier design review F1, 2026-12-13).
+FAKE_ETC = os.environ.get("WCATBENCH_FAKE_ETC", "")
+ACCOUNT_FILES = ("/etc/passwd", "/etc/group")
 
 
 @dataclass(frozen=True)
@@ -82,7 +87,9 @@ class Jail:
         if self.network:
             args.append("--share-net")
         for path in SYSTEM_READ_ONLY:
-            if Path(path).exists():
+            if FAKE_ETC and path in ACCOUNT_FILES:
+                args += ["--ro-bind", str(Path(FAKE_ETC) / Path(path).name), path]
+            elif Path(path).exists():
                 args += ["--ro-bind", path, path]
         for target, link in SYSTEM_LINKS:
             args += ["--symlink", target, link]

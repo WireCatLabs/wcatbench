@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any
 
 from wcatbench.agents.claude import ClaudeAgent
+from wcatbench.agents.cli_agents import CodexAgent, OpencodeAgent
 from wcatbench.agents.hermes import HermesAgent
 from wcatbench.core.errors import PermanentError
 from wcatbench.core.relay import Relay
@@ -104,7 +105,21 @@ def heldout(args: argparse.Namespace) -> bool:
     return sealed(args.set)
 
 
-def agent(name: str = "hermes") -> Any:
+def agent(name: str = "hermes", model: str = "", effort: str = "") -> Any:
+    # The provider-tier round: each provider's own agent CLI with the model and effort its cell names.
+    if name == "codex":
+        return CodexAgent(model=model, effort=effort)
+    if name == "opencode":
+        return OpencodeAgent(model=model, effort=effort)
+    if name == "claude" and model:
+        return ClaudeAgent(
+            model=model,
+            timeout=1200,
+            config_dir=f"{r2.INSIDE_HOME}/.claude",
+            setting_sources="user",
+            tools="Bash,Skill",
+            effort=effort,
+        )
     if name == "claude":
         # Bash and Skill are Hermes' `terminal,skills`; the config folder is the session HOME's .claude, where the
         # row's skill is installed and the only place Claude Code reads user skills from.
@@ -135,7 +150,12 @@ def round_of(args: argparse.Namespace, agent_: Any = None, run: Path | None = No
     return r3.R3Round(
         dataset=dataset,
         size=args.size,
-        agent=agent_ or agent(getattr(args, "agent", "hermes") or "hermes"),
+        agent=agent_
+        or agent(
+            getattr(args, "agent", "hermes") or "hermes",
+            getattr(args, "agent_model", "") or "",
+            getattr(args, "effort", "") or "",
+        ),
         run=run,
         native=r3.native_root(args.size, args.pilot),
         counter=count_.counter(judge3.R3Bank(dataset)),
@@ -763,10 +783,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--label", default="", help="stage: the test's label for tables.json and the page")
     parser.add_argument(
         "--agent",
-        choices=("hermes", "claude"),
+        choices=("hermes", "claude", "codex", "opencode"),
         default="hermes",
-        help="stage: hermes = Hermes on Codex; claude = Claude Code on the subscription (the Codex-quota fallback)",
+        help="stage: hermes = Hermes on Codex; claude = Claude Code on the subscription (the Codex-quota fallback); "
+        "codex, opencode = the provider-tier round's agent CLIs",
     )
+    parser.add_argument("--agent-model", default="", help="stage: the agent CLI's model (provider-tier round)")
+    parser.add_argument("--effort", default="", help="stage: the agent CLI's effort; empty = the CLI's own default")
     parser.add_argument(
         "--score-into", default="", help="stage: judge and score into this subfolder (a later key line), sessions kept"
     )
