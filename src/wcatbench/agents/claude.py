@@ -170,9 +170,11 @@ class ClaudeAgent:
         config_dir: str = "/out/claude-config",
         setting_sources: str = "",
         tools: str = "",
+        effort: str = "",
     ) -> None:
         self.model, self.timeout, self.binary = model, timeout, binary
         self.config_dir, self.setting_sources, self.tools = config_dir, setting_sources, tools
+        self.effort = effort
 
     def version(self) -> str:
         return f"claude-code {self.binary.name}"
@@ -199,6 +201,9 @@ class ClaudeAgent:
             "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
             "DBUS_SESSION_BUS_ADDRESS": "disabled:",
             "PATH": "/usr/local/bin:/usr/bin:/bin",
+            # With SHELL cleared Claude Code picks zsh, which rejects the skill's unquoted `date:[A TO B]` ("bad
+            # pattern"); Codex runs bash. One shell for every CLI (provider-tier pilot review, 2026-12-13).
+            "SHELL": "/bin/bash",
             **tools.env,
         }
         # The jail clears the environment; this drops an API key a tool's env might carry, so nothing bills the API.
@@ -229,6 +234,8 @@ class ClaudeAgent:
             "--setting-sources",
             self.setting_sources,
             *(["--tools", self.tools] if self.tools else []),
+            # Claude Code does not print its effort; the provider-tier round passes the documented default.
+            *(["--effort", self.effort] if self.effort else []),
             "--dangerously-skip-permissions",
             "--no-session-persistence",
         ]
