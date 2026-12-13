@@ -208,6 +208,13 @@ def tables(plan: dict[str, Any], out: Path) -> int:
             "ci95_points": [round(100 * low, 1), round(100 * high, 1)],
             "sign_test_p": round(sign_test(diffs), 3),
         }
+    # The design's provider comparison at the top tier is Holm-corrected over its own pairs (plan "holm").
+    family = [f"{a} - {b}" for a, b in plan.get("holm", []) if f"{a} - {b}" in pairs]
+    ordered = sorted(family, key=lambda name: pairs[name]["sign_test_p"])
+    running = 0.0
+    for rank, name in enumerate(ordered):
+        running = max(running, min(1.0, (len(ordered) - rank) * pairs[name]["sign_test_p"]))
+        pairs[name]["holm_p"] = round(running, 3)
     pooled = {}
     for label, members in plan.get("pooled", {}).items():
         diffs = []
