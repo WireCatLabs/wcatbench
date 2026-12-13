@@ -365,7 +365,8 @@ class CodexAgent(JailedCli):
 
     def parse(self, stdout: str, home: Path) -> tuple[list[Step], str, str, Usage, dict[str, Any]]:
         steps: list[Step] = []
-        answer, usage_raw = "", {}
+        answer = ""
+        usage_raw: dict[str, Any] = {}
         started: dict[str, float] = {}
         for at, line in self.timed:
             events = events_of(line)
