@@ -1,5 +1,6 @@
 import json
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 from wcatbench.agents.cli_agents import OpencodeAgent, Step, unwrapped, widened, write_steps
@@ -28,8 +29,9 @@ def describe_widened():
     def it_keeps_the_written_order_of_messages(tmp_path: Path):
         steps = [Step("call", "a", "1", 10.0), Step("call", "b", "2", 10.5), Step("result", "", "1", 11.0)]
         write_steps(steps, "prompt", tmp_path / "state.db")
-        rows = sqlite3.connect(tmp_path / "state.db").execute("SELECT role, timestamp FROM messages ORDER BY id")
-        assert list(rows) == [("assistant", 10.0), ("assistant", 10.0), ("tool", 11.0)]
+        with closing(sqlite3.connect(tmp_path / "state.db")) as db:
+            rows = list(db.execute("SELECT role, timestamp FROM messages ORDER BY id"))
+        assert rows == [("assistant", 10.0), ("assistant", 10.0), ("tool", 11.0)]
 
 
 def describe_opencode_parse():
