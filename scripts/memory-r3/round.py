@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Any
 
 from wcatbench.agents.claude import ClaudeAgent
-from wcatbench.agents.cli_agents import CodexAgent, OpencodeAgent
+from wcatbench.agents.cli_agents import AgyAgent, CodexAgent, OpencodeAgent
 from wcatbench.agents.hermes import HermesAgent
 from wcatbench.core.errors import PermanentError
 from wcatbench.core.relay import Relay
@@ -111,6 +111,8 @@ def agent(name: str = "hermes", model: str = "", effort: str = "") -> Any:
         return CodexAgent(model=model, effort=effort)
     if name == "opencode":
         return OpencodeAgent(model=model, effort=effort)
+    if name == "agy":
+        return AgyAgent(model=model, effort=effort)
     if name == "claude" and model:
         return ClaudeAgent(
             model=model,
@@ -268,8 +270,16 @@ def v3_calls(result: dict[str, Any], stop: int) -> dict[str, Any]:
     return result | {"calls": calls}
 
 
+def web_searched(result: dict[str, Any]) -> bool:
+    """agy 1.5.29's search_web cannot be turned off and runs on Google's side, past the egress gate: a session that
+    called it is not scored (provider-tier ruling, 2026-12-13)."""
+    return any(str(c.get("command") or "").startswith("[search_web]") for c in result.get("per_call") or [])
+
+
 def valid_session(result: dict[str, Any]) -> bool:
-    return result.get("valid") is not False and bool(str(result.get("answer") or "").strip())
+    return (
+        result.get("valid") is not False and bool(str(result.get("answer") or "").strip()) and not web_searched(result)
+    )
 
 
 def joint_sheets(
@@ -783,10 +793,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--label", default="", help="stage: the test's label for tables.json and the page")
     parser.add_argument(
         "--agent",
-        choices=("hermes", "claude", "codex", "opencode"),
+        choices=("hermes", "claude", "codex", "opencode", "agy"),
         default="hermes",
         help="stage: hermes = Hermes on Codex; claude = Claude Code on the subscription (the Codex-quota fallback); "
-        "codex, opencode = the provider-tier round's agent CLIs",
+        "codex, opencode, agy = the provider-tier round's agent CLIs",
     )
     parser.add_argument("--agent-model", default="", help="stage: the agent CLI's model (provider-tier round)")
     parser.add_argument("--effort", default="", help="stage: the agent CLI's effort; empty = the CLI's own default")

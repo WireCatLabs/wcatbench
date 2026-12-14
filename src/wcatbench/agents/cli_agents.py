@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import sqlite3
 import subprocess  # nosec B404
@@ -570,3 +571,158 @@ class OpencodeAgent(JailedCli):
         skills = sorted({s.text for s in steps if s.kind == "skill"})
         system = skills_block(skills, json.dumps({"loaded_skills": skills, "tools": tool_names}))
         return steps, answer, system, usage, {"tools": tool_names, "errors": errors, "tokens": tokens}
+
+
+# ---- Antigravity CLI (agy) with a Google account ----------------------------------------------------------------
+
+AGY_SIGNIN = Path(
+    os.environ.get(
+        "WCATBENCH_AGY_SIGNIN",
+        str(TOOLS.parent / "signin" / "agy-home" / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"),
+    )
+)
+# agy 1.5.29's permission actions are command, read_file, write_file, read_url, mcp, execute_url, download_url and
+# unsandboxed; a denied action drops its tools from the session. Its search_web has no action and stays: the gate
+# counts every call to it (probe, 2026-12-13).
+AGY_DENY = ("read_url(*)", "execute_url(*)", "download_url(*)", "mcp(*)", "write_file(*)")
+SKILL_FILE = re.compile(r"/skills/([\w.-]+)/SKILL\.md$")
+AGY_SPILL = f"{INSIDE_HOME}/.gemini/antigravity-cli/brain"
+
+
+@dataclass
+class AgyAgent(JailedCli):
+    name: str = "agy"
+    provider: str = "google-account"
+    folder: Path = TOOLS / "bin"
+    inside: str = "/opt/agy"
+    binary: str = "agy-1.5.29"
+    # www.googleapis.com serves the sign-in's eligibility check (`/oauth2/v2/userinfo`); without it no session starts
+    # (canary 2026-12-13). aicode and play.googleapis.com are refused and the sessions run.
+    model_hosts: frozenset[str] = frozenset(
+        {"daily-cloudcode-pa.googleapis.com", "oauth2.googleapis.com", "www.googleapis.com"}
+    )
+    signin_sha256: str = ""
+
+    def version(self) -> str:
+        return f"agy {self.binary.removeprefix('agy-')}"
+
+    @property
+    def spill_roots(self) -> tuple[str, ...]:
+        return (AGY_SPILL,)
+
+    def prepare(self, home: Path) -> dict[str, str]:
+        folder = home / ".gemini" / "antigravity-cli"
+        folder.mkdir(parents=True, exist_ok=True)
+        data = AGY_SIGNIN.read_bytes()
+        self.signin_sha256 = hashlib.sha256(data).hexdigest()
+        target = folder / AGY_SIGNIN.name
+        target.write_bytes(data)
+        target.chmod(0o600)
+        config = home / ".gemini" / "config"
+        config.mkdir(parents=True, exist_ok=True)
+        # The swarm plugin runs subagents beside the counted shell.
+        (config / "config.json").write_text(json.dumps({"plugins": {"swarm": {"enabled": False}}}))
+        # agy reads ~/.agents/skills and ~/.gemini/skills, not ~/.claude/skills: the round's .agents copy is the one.
+        return {}
+
+    def secrets(self) -> list[str]:
+        """The sign-in's tokens and account address, read in-process, so the round redacts any that a file holds."""
+        data = json.loads(AGY_SIGNIN.read_bytes())
+        token = data.get("token") or {}
+        values = [token.get("access_token"), token.get("refresh_token"), data.get("id_token_email")]
+        return [str(v) for v in values if v]
+
+    def argv(self, prompt: str) -> list[str]:
+        effort = ["--effort", self.effort] if self.effort else []
+        return [
+            f"{self.inside}/{self.binary}",
+            "--print",
+            prompt,
+            "--output-format",
+            "stream-json",
+            # The bench jail is the sandbox.
+            "--dangerously-skip-permissions",
+            "--disable-slash-commands",
+            "--model",
+            self.model,
+            *effort,
+            "--settings",
+            json.dumps({"permissions": {"deny": list(AGY_DENY)}}),
+        ]
+
+    def cleanup(self, home: Path) -> None:
+        signin = home / ".gemini" / "antigravity-cli" / AGY_SIGNIN.name
+        if signin.exists():
+            changed = hashlib.sha256(signin.read_bytes()).hexdigest() != self.signin_sha256
+            with (TOOLS.parent / "agy-signin-changes.log").open("a") as log:
+                log.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} {home.parent} changed={'yes' if changed else 'no'}\n")
+            signin.unlink()
+
+    def parse(self, stdout: str, home: Path) -> tuple[list[Step], str, str, Usage, dict[str, Any]]:
+        steps: list[Step] = []
+        answer = ""
+        started: dict[str, float] = {}
+        tool_names: dict[str, int] = {}
+        usage_raw: dict[str, Any] = {}
+        status = ""
+        for at, line in self.timed:
+            events = events_of(line)
+            if not events:
+                continue
+            event = events[0]
+            if event.get("event") == "result":
+                result = event.get("result") or {}
+                answer = str(result.get("response") or "")
+                usage_raw = result.get("usage") or {}
+                status = str(result.get("status") or "")
+                continue
+            update = event.get("step_update") or {}
+            if update.get("step_type") != "tool":
+                continue
+            call_id = str(update.get("step_index"))
+            if update.get("state") == "ACTIVE":
+                started.setdefault(call_id, at)
+                continue
+            if update.get("state") != "DONE":
+                continue
+            tool = str(update.get("tool_name") or "")
+            info = update.get("tool_info") or {}
+            given = info.get("parameters") or {}
+            tool_names[tool] = tool_names.get(tool, 0) + 1
+            begin = started.get(call_id, at)
+            path = str(given.get("AbsolutePath") or given.get("Path") or given.get("path") or "")
+            if tool == "run_command":
+                steps.append(Step("call", str(given.get("CommandLine") or ""), call_id, begin))
+            elif tool in ("read_file", "view_file") and (skill := SKILL_FILE.search(path)):
+                steps.append(Step("skill", skill.group(1), call_id, begin))
+            elif tool in ("read_file", "view_file") and path.startswith(f"{AGY_SPILL}/"):
+                # agy saves a long shell output under its brain folder and the model reads the rest there: reading it
+                # is reading what the counted call printed, as Claude Code's spill file is (pilot, 2026-12-13).
+                steps.append(Step("call", f"cat {shlex.quote(path)}", call_id, begin))
+            else:
+                steps.append(Step("call", f"[{tool}] {json.dumps(given, ensure_ascii=False)}", call_id, begin))
+            steps.append(Step("result", str(info.get("output") or ""), call_id, at))
+        # agy's input_tokens leave the cache out (probe: a step of 2,149 input beside 7,734 cache reads, total_tokens =
+        # input + output), and thinking apart from output: the session total adds each once.
+        cache = int(usage_raw.get("cache_read_tokens") or 0)
+        usage = Usage(
+            input_tokens=int(usage_raw.get("input_tokens") or 0) + cache,
+            output_tokens=int(usage_raw.get("output_tokens") or 0) + int(usage_raw.get("thinking_tokens") or 0),
+            cache_read_tokens=cache,
+            cache_write_tokens=0,
+            source="agent-files" if usage_raw else "none",
+        )
+        label = self.model_label(home)
+        skills = sorted({s.text for s in steps if s.kind == "skill"})
+        system = skills_block(skills, json.dumps({"loaded_skills": skills, "tools": tool_names, "model_label": label}))
+        return steps, answer, system, usage, {"tools": tool_names, "status": status, "model_label": label}
+
+    @staticmethod
+    def model_label(home: Path) -> str:
+        """The model and effort agy says it ran, from its own log ("Gemini 4 Hydrogen (High)")."""
+        labels = []
+        for log in sorted((home / ".gemini" / "antigravity-cli" / "log").glob("cli-*.log")):
+            labels += re.findall(
+                r'selected model override to backend: label="([^"]+)"', log.read_text(errors="replace")
+            )
+        return labels[-1] if labels else ""
