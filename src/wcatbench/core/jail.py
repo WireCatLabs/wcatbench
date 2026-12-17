@@ -51,6 +51,16 @@ FAKE_ETC = os.environ.get("WCATBENCH_FAKE_ETC", "")
 ACCOUNT_FILES = ("/etc/passwd", "/etc/group")
 
 
+DATABASE_SUFFIXES = (".db", ".sqlite", ".sqlite3")
+
+
+def database_files(folder: Path) -> list[str]:
+    """The SQLite databases directly in a folder and their write-ahead logs: the files a read-only store binds."""
+    names = sorted(p.name for p in folder.iterdir() if p.is_file()) if folder.is_dir() else []
+    databases = [name for name in names if name.endswith(DATABASE_SUFFIXES)]
+    return [name for name in names if name in databases or name.removesuffix("-wal") in databases]
+
+
 @dataclass(frozen=True)
 class Jail:
     read_only: tuple[Path, ...] = ()
@@ -60,7 +70,14 @@ class Jail:
     # writable folder (a store's database under a fresh HOME).
     read_only_at: tuple[tuple[Path, str], ...] = ()
     # (outside, inside) pairs seen through a throwaway overlay: writes land in memory and vanish with the session.
+    # Never for a large SQLite database: see read_only_stores.
     overlays: tuple[tuple[Path, str], ...] = ()
+    # (outside, inside) SQLite store folders a session reads but must not change (wcat's WireCat folder). A throwaway
+    # overlay of the folder takes the small files written beside a database (its -shm, locks); each database and its
+    # -wal are ro-bound on top. An overlay alone copies a whole database into memory as soon as one connection opens
+    # it read-write, and wcat's search does so once even for a read (2026-12-18: a 213 MB store put 208 MB in the
+    # tmpfs per command; a 10 GB one filled swap). SQLite falls back to a read-only open, so a write fails loudly.
+    read_only_stores: tuple[tuple[Path, str], ...] = ()
     workdir: str = "/work"
     env: dict[str, str] = field(default_factory=dict)
     network: bool = True
@@ -107,6 +124,12 @@ class Jail:
             args += ["--bind", str(outside), inside]
         for outside, inside in self.read_only_at:
             args += ["--ro-bind", str(outside), inside]
+        # Stores before overlays, as the store's overlay came first among them before: an overlay a caller adds
+        # inside the store folder (a reranker model under WireCat/models) is mounted after it and stays visible.
+        for outside, inside in self.read_only_stores:
+            args += ["--overlay-src", str(outside), "--tmp-overlay", inside]
+            for name in database_files(outside):
+                args += ["--ro-bind", str(outside / name), f"{inside}/{name}"]
         for outside, inside in self.overlays:
             args += ["--overlay-src", str(outside), "--tmp-overlay", inside]
         # With secrets, bwrap must be started with env=environ(): that environment holds only them.

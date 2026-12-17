@@ -213,6 +213,7 @@ class ClaudeAgent:
             writable=((workspace, "/work"), (out, "/out"), *tools.writable),
             read_only_at=((self.binary, BINARY_INSIDE), *tools.read_only_at),
             overlays=tools.overlays,
+            read_only_stores=tools.read_only_stores,
             env=env,
             secret_env={"CLAUDE_CODE_OAUTH_TOKEN": secret} if secret else {},
             devices=tools.devices,

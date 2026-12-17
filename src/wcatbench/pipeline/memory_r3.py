@@ -1683,7 +1683,8 @@ class R3Round(R2Round):
         # /dev/dri or libvulkan reference in their installs). Sessions before the ruling ran without it.
         tools = dataclasses.replace(super().tools(row, trial), devices=GPU_DEVICES, device_info=GPU_INFO)
         if row.name == "empty-store":
-            tools = dataclasses.replace(tools, overlays=((self.empty_store(), r2.DB_INSIDE),))
+            # No database in it: the read-only store mount is a plain overlay of models and engines.
+            tools = dataclasses.replace(tools, read_only_stores=((self.empty_store(), r2.DB_INSIDE),))
         if row.name in RUNTIME_DIR_ROWS:
             tools = dataclasses.replace(tools, runtime_dir=RUNTIME_DIR_ROWS[row.name])
         if row.kind == "qmd":

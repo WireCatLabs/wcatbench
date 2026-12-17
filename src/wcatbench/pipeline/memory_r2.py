@@ -469,7 +469,7 @@ class R2Round:
                 (self.SHIM_DIR, SHIM_INSIDE),
             ),
             writable=((home, INSIDE_HOME),),
-            overlays=((database, DB_INSIDE),),
+            read_only_stores=((database, DB_INSIDE),),
             workdir=workdir,
             env={
                 **archive.inside_env(),
@@ -520,7 +520,7 @@ class R2Round:
             "WCATBENCH_MEMORY_GUIDES": ":".join(view.guides),
         }
         read_only_at: tuple[tuple[Path, str], ...] = ((self.SHIM_DIR, SHIM_INSIDE), *self.row_mounts(row))
-        overlays: tuple[tuple[Path, str], ...] = ()
+        stores: tuple[tuple[Path, str], ...] = ()
         if row.kind in RELAYED:
             if self.relay is None:
                 raise PermanentError(f"{row.name}: start the relay (R2Round.relay) before its sessions")
@@ -528,11 +528,13 @@ class R2Round:
         if row.kind == "wcat":
             env |= wcat_env()
             read_only_at += (*self.wcat_mounts(row), NODE_MOUNT, (LAUNCHER, LAUNCHER_INSIDE))
-            overlays = ((self.wcat_database(row), DB_INSIDE),)
+            # Read-only: a build that must migrate the store, or a write in a session, now fails instead of
+            # copying the whole database into memory (core/jail.py read_only_stores).
+            stores = ((self.wcat_database(row), DB_INSIDE),)
         return Tools(
             writable=((home, INSIDE_HOME),),
             read_only_at=read_only_at,
-            overlays=overlays,
+            read_only_stores=stores,
             env=env,
             egress=row.hosts,
         )
@@ -646,6 +648,7 @@ class R2Round:
             "writable": [(named(a), b) for a, b in tools.writable],
             "read_only_at": [(named(a), b) for a, b in tools.read_only_at],
             "overlays": [(named(a), b) for a, b in tools.overlays],
+            "read_only_stores": [(named(a), b) for a, b in tools.read_only_stores],
             "system_prompt_sha256": prompts_digest(prompts),
             "hermes_config_sha256": hashlib.sha256(HERMES_CONFIG.encode()).hexdigest(),
         }
