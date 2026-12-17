@@ -4,6 +4,16 @@
 
 ### Fixed
 
+- **A wcat session no longer copies the whole store into memory.** The jail showed wcat's WireCat folder through a
+  throwaway overlay, and wcat's search opens the database read-write once even for a read, so the kernel copied the
+  whole database (and its -wal) into the overlay's tmpfs on every command. With a 10 GB store that filled swap.
+  Store folders now go through `Jail.read_only_stores`: the folder is still an overlay for the small files written
+  beside a database (its -shm, locks), but each database and its -wal are ro-bound on top. SQLite falls back to a
+  read-only open. On a 213 MB synthetic store, one `wcat search` put 208 MB in the tmpfs before and 128 KB after
+  (wcat 3.15.11, cli-core 3.22.13), and the page did not change. A build that must migrate the store, or a write in a
+  session, now fails with "attempt to write a readonly database" instead of changing a copy in memory: migrate such a
+  store once before its sessions. qmd and the rival stores keep their overlays (qmd writes its llm_cache).
+
 - **A round-3 session with no valid answer no longer counts as wrong.** A gateway that never started, an empty reply,
   a leak or a created file makes the session invalid. `round.py stage` now lists it under `invalid` in
   `tables.json`, does not judge it, and leaves it out of `scored`, the splits, the stage table and every denominator;

@@ -218,6 +218,7 @@ class JailedCli:
             writable=((workspace, "/work"), (out, "/out"), *tools.writable),
             read_only_at=((self.folder, self.inside), *tools.read_only_at),
             overlays=tools.overlays,
+            read_only_stores=tools.read_only_stores,
             env=env,
             secret_env=secret_env,
             devices=tools.devices,

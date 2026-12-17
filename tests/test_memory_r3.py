@@ -512,7 +512,8 @@ def describe_secondary_tables():
         with pytest.raises(PermanentError, match="wcat-b-newskill: its skill is the placeholder"):
             round_script().wcat_preflight(round_, ["gate-key", "wcat-b-newskill"])
         tools = round_.tools(skill, tmp_path / "run" / "trials" / "wcat-b-newskill" / "q1")
-        assert (store / "home" / ".local/share/WireCat", memory_r2.DB_INSIDE) in tools.overlays
+        assert (store / "home" / ".local/share/WireCat", memory_r2.DB_INSIDE) in tools.read_only_stores
+        assert not tools.overlays
         assert (round_.PREFIX, "/opt/wcat") in tools.read_only_at
 
         monkeypatch.setattr(r3, "WCAT_NEW_VERSION", "3.10.40")
@@ -588,7 +589,7 @@ def describe_secondary_tables():
         assert home == store.parent / "homes" / "wcat-b-fixed"
         assert (home / ".agents/skills/wcat/SKILL.md").read_text() == "skill of wcat-main-fixed"
         tools = round_.tools(fixed, tmp_path / "run" / "trials" / "wcat-b-fixed" / "q1")
-        assert (store / "home" / ".local/share/WireCat", memory_r2.DB_INSIDE) in tools.overlays
+        assert (store / "home" / ".local/share/WireCat", memory_r2.DB_INSIDE) in tools.read_only_stores
         assert tools.runtime_dir == "/run/user/1000"
         command = Jail(runtime_dir=tools.runtime_dir).command(["true"])
         at = command.index("/run/user/1000")

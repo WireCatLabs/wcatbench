@@ -79,6 +79,8 @@ class Tools:
     env: dict[str, str] = field(default_factory=dict)
     read_only_at: tuple[tuple[Path, str], ...] = ()
     overlays: tuple[tuple[Path, str], ...] = ()
+    # core/jail.py `read_only_stores`: a store folder whose databases stay on disk, read-only.
+    read_only_stores: tuple[tuple[Path, str], ...] = ()
     # None: the jail shares the host network. A set: no network but the model's hosts and these (core/egress.py).
     egress: frozenset[str] | None = None
     # Host devices and the /sys paths their drivers read (core/jail.py `devices`, `device_info`).
@@ -190,6 +192,7 @@ class HermesAgent:
             ),
             read_only_at=tools.read_only_at,
             overlays=tools.overlays,
+            read_only_stores=tools.read_only_stores,
             env={
                 "HERMES_HOME": str(self.inside_home),
                 "CODEX_HOME": "/tmp/codex-empty",  # nosec B108
